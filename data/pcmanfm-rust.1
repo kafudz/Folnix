@@ -1,0 +1,63 @@
+.TH PCMANFM-RUST 1 "December 2026" "pcmanfm-rust 0.2.0" "User Commands"
+.SH NAME
+pcmanfm-rust \- memory-safe PCManFM-compatible file manager
+.SH SYNOPSIS
+.B pcmanfm-rust
+[\fIOPTIONS\fR] [\fIDIRECTORY\fR...]
+.SH DESCRIPTION
+.B pcmanfm-rust
+is a GTK 3 file manager written in Rust. It opens local directories, provides
+icon and detailed list views, tabs, bookmarks, search, Trash support, and
+forwards later invocations to the running instance.
+.SH OPTIONS
+.TP
+.BR \-d ", " \-\-daemon\-mode
+Run in daemon mode.
+.TP
+.BR \-p " " \fIPROFILE\fR ", " \-\-profile " " \fIPROFILE\fR
+Use the named configuration profile.
+.TP
+.B \-\-no\-desktop
+Do not manage the desktop.
+.TP
+.B \-\-desktop
+Start desktop management.
+.TP
+.B \-\-desktop\-off
+Stop desktop management.
+.TP
+.B \-\-desktop\-pref
+Open desktop preferences.
+.TP
+.B \-\-one\-screen
+Manage only the current X screen.
+.TP
+.BR \-n ", " \-\-new\-win
+Open directories in a new window.
+.TP
+.B \-\-role " " \fIROLE\fR
+Set the X window role.
+.TP
+.BR \-w " " \fIFILE\fR ", " \-\-set\-wallpaper " " \fIFILE\fR
+Set the desktop wallpaper.
+.TP
+.B \-\-wallpaper\-mode " " \fIMODE\fR
+Use color, stretch, fit, center, tile, crop, or screen wallpaper scaling.
+.TP
+.B \-\-show\-pref " " \fIPAGE\fR
+Open the preferences dialog.
+.TP
+.BR \-f ", " \-\-find\-files
+Open the file search bar.
+.TP
+.BR \-h ", " \-\-help
+Show help.
+.TP
+.B \-\-version
+Show the version.
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/pcmanfm/<profile>/pcmanfm.conf
+Profile configuration.
+.SH SEE ALSO
+.BR pcmanfm (1)

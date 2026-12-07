@@ -1,0 +1,2942 @@
+//! GTK 3 file-manager shell.
+//!
+//! The GUI intentionally uses the same model and file-operation modules as the
+//! safe core.  Directory scans and recursive searches run on worker threads and
+//! feed the GTK main loop through bounded, coalescing channels.  Large folders
+//! are inserted into the view in small idle batches so opening a 100k-entry
+//! directory does not freeze the toolkit.
+
+#![allow(deprecated)] // glib 0.18's std-only channel is still the least intrusive option here.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    env,
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    rc::Rc,
+    thread,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use gtk::{
+    gdk, gdk_pixbuf, gio, glib, pango,
+    prelude::*,
+    {
+        Align, ApplicationWindow, Box as GtkBox, Button, CellRendererPixbuf, CellRendererText,
+        DialogFlags, Entry, EntryIconPosition, HeaderBar, IconSize, IconView, Label, ListStore,
+        MessageDialog, MessageType, Notebook, Orientation, Paned, PolicyType, ReliefStyle,
+        ResponseType, ScrolledWindow, SearchEntry, SelectionMode, ShadowType, Stack, TreePath,
+        TreeView, TreeViewColumn,
+    },
+};
+
+use crate::{
+    bookmarks::{self, Bookmarks},
+    cli::CliOptions,
+    config::{AppConfig, SidePaneMode, ViewMode},
+    filter::HiddenFilter,
+    ipc::{self, IpcRequest, IpcServer},
+    model::{
+        scan_directory, DirectoryScan, EntryKind, FileEntry, ScanCancellation, ScanError,
+        SortField, SortOptions,
+    },
+    ops::{self, ExistingTarget},
+    search::{self, SearchOptions},
+    trash::TrashContext,
+};
+
+const ICON_COLUMN: i32 = 0;
+const ICON_NAME_COLUMN: i32 = 1;
+const ICON_PATH_COLUMN: i32 = 2;
+const ICON_SIZE_COLUMN: i32 = 3;
+const ICON_TYPE_COLUMN: i32 = 4;
+const ICON_MODIFIED_COLUMN: i32 = 5;
+
+const LIST_ICON_COLUMN: i32 = 0;
+const LIST_NAME_COLUMN: i32 = 1;
+const LIST_SIZE_COLUMN: i32 = 2;
+const LIST_TYPE_COLUMN: i32 = 3;
+const LIST_MODIFIED_COLUMN: i32 = 4;
+const LIST_PATH_COLUMN: i32 = 5;
+
+const BATCH_SIZE: usize = 128;
+
+type ThumbnailCache = Rc<RefCell<HashMap<PathBuf, (Option<SystemTime>, gdk_pixbuf::Pixbuf)>>>;
+
+const APP_CSS: &str = r#"
+headerbar {
+    min-height: 36px;
+    padding: 0 4px;
+}
+headerbar button {
+    min-height: 26px;
+    min-width: 26px;
+    padding: 1px 4px;
+}
+#pcmanfm-location {
+    min-height: 28px;
+    margin: 2px 6px;
+}
+#pcmanfm-sidebar {
+    background-color: @theme_bg_color;
+    border-right: 1px solid #30343b;
+}
+#pcmanfm-sidebar treeview {
+    padding: 3px 2px;
+}
+#pcmanfm-status {
+    min-height: 24px;
+    padding: 1px 8px;
+    border-top: 1px solid #30343b;
+    color: @theme_fg_color;
+}
+#pcmanfm-path-row {
+    padding: 2px 6px;
+}
+.icon-view {
+    padding: 6px;
+}
+"#;
+
+/// Entry point used by `main.rs`.  Returns an error string only for failures
+/// that happen before the GTK event loop can present its own dialog.
+pub fn run(options: CliOptions) -> Result<(), String> {
+    let socket = ipc::socket_path();
+    if ipc::instance_running(&socket) {
+        let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        let arguments = env::args_os()
+            .skip(1)
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        let request = IpcRequest {
+            cwd,
+            screen: 0,
+            arguments,
+        };
+        return ipc::send_request(&socket, &request)
+            .map_err(|error| format!("cannot contact running instance: {error}"));
+    }
+    if options.desktop_off {
+        // Nothing is running, so there is no desktop manager to stop.
+        return Ok(());
+    }
+
+    let app = gtk::Application::builder()
+        .application_id("org.pcmanfm.Rust")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.connect_startup(|_| install_css());
+
+    let initialized = Rc::new(Cell::new(false));
+    let state_holder: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
+    let options = Rc::new(RefCell::new(Some(options)));
+
+    app.connect_activate({
+        let initialized = Rc::clone(&initialized);
+        let state_holder = Rc::clone(&state_holder);
+        let options = Rc::clone(&options);
+        move |app| {
+            if !initialized.replace(true) {
+                let options = options.borrow_mut().take().unwrap_or_default();
+                let state = AppState::new(app.clone(), &options);
+                *state_holder.borrow_mut() = Some(state.clone());
+                state.install_ipc_server();
+                state.open_startup(&options);
+            } else if let Some(state) = state_holder.borrow().as_ref() {
+                state.focus_or_open(window_default_path(&state.config.borrow()));
+            }
+        }
+    });
+
+    let program = env::args().next().unwrap_or_else(|| "pcmanfm-rust".into());
+    let _ = app.run_with_args(&[program.as_str()]);
+    Ok(())
+}
+
+fn install_css() {
+    let provider = gtk::CssProvider::new();
+    let _ = provider.load_from_data(APP_CSS.as_bytes());
+    if let Some(screen) = gdk::Screen::default() {
+        gtk::StyleContext::add_provider_for_screen(
+            &screen,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+}
+
+#[derive(Clone, Default)]
+struct ClipboardState {
+    paths: Vec<PathBuf>,
+    cut: bool,
+}
+
+#[derive(Clone)]
+struct AppState {
+    app: gtk::Application,
+    config: Rc<RefCell<AppConfig>>,
+    bookmarks: Rc<RefCell<Bookmarks>>,
+    icon_theme: gtk::IconTheme,
+    clipboard: Rc<RefCell<ClipboardState>>,
+    windows: Rc<RefCell<Vec<MainWindow>>>,
+    profile: Option<OsString>,
+    ipc_server: Rc<RefCell<Option<IpcServer>>>,
+    desktop_window: Rc<RefCell<Option<ApplicationWindow>>>,
+    thumbnail_cache: ThumbnailCache,
+}
+
+impl AppState {
+    fn new(app: gtk::Application, options: &CliOptions) -> Self {
+        let config = AppConfig::load_profile(options.profile.as_deref()).unwrap_or_else(|_| {
+            let mut config = AppConfig::default();
+            config.config_dir = crate::config::profile_config_path("default")
+                .parent()
+                .unwrap_or(Path::new("."))
+                .to_path_buf();
+            config
+        });
+        let bookmarks = Bookmarks::load().unwrap_or_default();
+        let icon_theme = gtk::IconTheme::default().unwrap_or_default();
+        Self {
+            app,
+            config: Rc::new(RefCell::new(config)),
+            bookmarks: Rc::new(RefCell::new(bookmarks)),
+            icon_theme,
+            clipboard: Rc::new(RefCell::new(ClipboardState::default())),
+            windows: Rc::new(RefCell::new(Vec::new())),
+            profile: options.profile.clone(),
+            ipc_server: Rc::new(RefCell::new(None)),
+            desktop_window: Rc::new(RefCell::new(None)),
+            thumbnail_cache: Rc::new(RefCell::new(HashMap::new())),
+        }
+    }
+
+    fn install_ipc_server(&self) {
+        if self.ipc_server.borrow().is_some() {
+            return;
+        }
+        let (sender, receiver) = glib::MainContext::channel(glib::Priority::DEFAULT);
+        let state = self.clone();
+        receiver.attach(None, move |request: IpcRequest| {
+            dispatch_ipc_request(&state, request);
+            glib::ControlFlow::Continue
+        });
+        match IpcServer::bind(ipc::socket_path(), move |request| {
+            let _ = sender.send(request);
+        }) {
+            Ok(server) => *self.ipc_server.borrow_mut() = Some(server),
+            Err(error) => eprintln!("pcmanfm-rust: cannot start single-instance socket: {error}"),
+        }
+    }
+
+    fn open_startup(&self, options: &CliOptions) {
+        let wallpaper_action = options.set_wallpaper.is_some() || options.wallpaper_mode.is_some();
+        if let Some(wallpaper) = &options.set_wallpaper {
+            self.config.borrow_mut().wallpaper = Some(wallpaper.clone());
+        }
+        if let Some(mode) = &options.wallpaper_mode {
+            self.config.borrow_mut().wallpaper_mode = parse_wallpaper_mode(mode);
+        }
+        if wallpaper_action {
+            self.save_config();
+            if !options.desktop && !options.one_screen && options.directories.is_empty() {
+                show_error(None, "Desktop manager is not active.");
+                self.app.quit();
+                return;
+            }
+        }
+
+        if options.desktop_off {
+            self.close_desktop();
+            return;
+        }
+        if options.desktop || options.one_screen {
+            self.show_desktop();
+        }
+        if options.desktop_pref {
+            self.show_preferences(None);
+        }
+        if options.show_pref.is_some() {
+            self.show_preferences(None);
+        }
+
+        let preference_only = (options.desktop_pref || options.show_pref.is_some())
+            && !options.desktop
+            && !options.one_screen
+            && options.directories.is_empty();
+
+        if !options.directories.is_empty() {
+            self.open_paths(options.directories.clone(), options.new_window);
+        } else if (!options.desktop || options.new_window) && !preference_only {
+            self.open_paths(
+                vec![window_default_path(&self.config.borrow())],
+                options.new_window,
+            );
+        }
+
+        if options.find_files {
+            if let Some(window) = self.last_window() {
+                window.show_search();
+            }
+        }
+        if preference_only {
+            self.app.quit();
+        }
+    }
+
+    fn last_window(&self) -> Option<MainWindow> {
+        self.windows.borrow().last().cloned()
+    }
+
+    fn focus_or_open(&self, path: PathBuf) {
+        if let Some(window) = self.last_window() {
+            window.window.present();
+            window.open_path(&path, false);
+        } else {
+            self.open_paths(vec![path], false);
+        }
+    }
+
+    fn open_paths(&self, paths: Vec<PathBuf>, new_window: bool) {
+        let mut directories: Vec<PathBuf> = Vec::new();
+        for path in paths {
+            let path = resolve_path(&path);
+            match fs::metadata(&path) {
+                Ok(metadata) if metadata.is_dir() => directories.push(path),
+                Ok(_) => launch_path(None, &path),
+                Err(error) => show_error(None, &format!("Cannot open {}: {error}", path.display())),
+            }
+        }
+        if directories.is_empty() {
+            if new_window || self.windows.borrow().is_empty() {
+                directories.push(window_default_path(&self.config.borrow()));
+            } else {
+                return;
+            }
+        }
+
+        if new_window || self.windows.borrow().is_empty() {
+            let window = MainWindow::new(self.clone());
+            self.windows.borrow_mut().push(window.clone());
+            let mut first = true;
+            for directory in directories {
+                if first {
+                    window.open_path(&directory, false);
+                    first = false;
+                } else {
+                    window.open_path(&directory, true);
+                }
+            }
+        } else if let Some(window) = self.last_window() {
+            let mut first = false;
+            for directory in directories {
+                window.open_path(&directory, first);
+                first = true;
+            }
+            window.window.present();
+        }
+    }
+
+    fn save_config(&self) {
+        let config = self.config.borrow();
+        if let Err(error) = config.save_profile(self.profile.as_deref()) {
+            eprintln!("pcmanfm-rust: cannot save configuration: {error}");
+        }
+    }
+
+    fn save_window_state(&self, window: &ApplicationWindow) {
+        let mut config = self.config.borrow_mut();
+        let maximized = window.is_maximized();
+        config.window_maximized = maximized;
+        if !maximized {
+            let (width, height) = window.size();
+            config.window_width = width.max(320);
+            config.window_height = height.max(240);
+        }
+    }
+
+    fn show_preferences(&self, parent: Option<&ApplicationWindow>) {
+        show_preferences_dialog(self, parent);
+    }
+
+    fn show_desktop(&self) {
+        if self.desktop_window.borrow().is_some() {
+            if let Some(window) = self.desktop_window.borrow().as_ref() {
+                window.present();
+            }
+            return;
+        }
+        let window = create_desktop_window(self.clone());
+        *self.desktop_window.borrow_mut() = Some(window.clone());
+        window.show_all();
+    }
+
+    fn close_desktop(&self) {
+        if let Some(window) = self.desktop_window.borrow_mut().take() {
+            window.close();
+        }
+    }
+}
+
+#[derive(Clone)]
+struct MainWindow {
+    state: AppState,
+    window: ApplicationWindow,
+    notebook: Notebook,
+    pages: Rc<RefCell<Vec<BrowserPage>>>,
+    status: Label,
+    back: Button,
+    forward: Button,
+    up: Button,
+    home: Button,
+    menu_button: Button,
+    search_button: Button,
+    search_entry: SearchEntry,
+    search_revealer: gtk::Revealer,
+    sidebar: TreeView,
+    sidebar_store: ListStore,
+    pane: Paned,
+    status_bar: GtkBox,
+}
+
+impl MainWindow {
+    fn new(state: AppState) -> Self {
+        let config = state.config.borrow();
+        let window = ApplicationWindow::builder()
+            .application(&state.app)
+            .title("PCManFM Rust")
+            .default_width(config.window_width)
+            .default_height(config.window_height)
+            .build();
+        if config.window_maximized {
+            window.maximize();
+        }
+
+        let header = HeaderBar::new();
+        header.set_show_close_button(true);
+        header.set_title(Some("PCManFM Rust"));
+        window.set_titlebar(Some(&header));
+
+        let back = toolbar_button("go-previous-symbolic", "Back (Alt+Left)");
+        let forward = toolbar_button("go-next-symbolic", "Forward (Alt+Right)");
+        let up = toolbar_button("go-up-symbolic", "Up (Alt+Up)");
+        let home = toolbar_button("go-home-symbolic", "Home");
+        header.pack_start(&back);
+        header.pack_start(&forward);
+        header.pack_start(&up);
+        header.pack_start(&home);
+
+        let search_entry = SearchEntry::new();
+        search_entry.set_placeholder_text(Some("Search…"));
+        search_entry.set_width_chars(22);
+        search_entry.set_no_show_all(true);
+        let search_revealer = gtk::Revealer::new();
+        search_revealer.set_transition_type(gtk::RevealerTransitionType::SlideRight);
+        search_revealer.set_reveal_child(false);
+        search_revealer.add(&search_entry);
+        header.pack_end(&search_revealer);
+
+        let menu_button = toolbar_button("open-menu-symbolic", "Menu");
+        let search_button = toolbar_button("edit-find-symbolic", "Find files (Ctrl+F)");
+        header.pack_end(&menu_button);
+        header.pack_end(&search_button);
+
+        let sidebar_store = ListStore::new(&[
+            gdk_pixbuf::Pixbuf::static_type(),
+            glib::Type::STRING,
+            glib::Type::STRING,
+        ]);
+        let sidebar = TreeView::with_model(&sidebar_store);
+        sidebar.set_headers_visible(false);
+        sidebar.set_enable_search(false);
+        sidebar.set_widget_name("pcmanfm-sidebar");
+        let sidebar_column = TreeViewColumn::new();
+        let sidebar_icon = CellRendererPixbuf::new();
+        gtk::prelude::CellLayoutExt::pack_start(&sidebar_column, &sidebar_icon, false);
+        gtk::prelude::CellLayoutExt::add_attribute(&sidebar_column, &sidebar_icon, "pixbuf", 0);
+        let sidebar_text = CellRendererText::new();
+        sidebar_text.set_ellipsize(pango::EllipsizeMode::End);
+        gtk::prelude::CellLayoutExt::pack_start(&sidebar_column, &sidebar_text, true);
+        gtk::prelude::CellLayoutExt::add_attribute(&sidebar_column, &sidebar_text, "text", 1);
+        sidebar.append_column(&sidebar_column);
+
+        let sidebar_scroll =
+            ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        sidebar_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        sidebar_scroll.set_shadow_type(ShadowType::None);
+        sidebar_scroll.add(&sidebar);
+        let sidebar_box = GtkBox::new(Orientation::Vertical, 0);
+        let sidebar_title = Label::new(Some("Places"));
+        sidebar_title.set_halign(Align::Start);
+        sidebar_title.set_margin_start(10);
+        sidebar_title.set_margin_top(6);
+        sidebar_title.set_margin_bottom(4);
+        sidebar_title.style_context().add_class("dim-label");
+        sidebar_box.pack_start(&sidebar_title, false, false, 0);
+        sidebar_box.pack_start(&sidebar_scroll, true, true, 0);
+
+        let notebook = Notebook::new();
+        notebook.set_scrollable(true);
+        notebook.set_show_border(false);
+        notebook.set_widget_name("pcmanfm-notebook");
+
+        let pane = Paned::new(Orientation::Horizontal);
+        pane.set_wide_handle(true);
+        pane.pack1(&sidebar_box, false, false);
+        pane.pack2(&notebook, true, false);
+        pane.set_position(config.side_pane_width);
+
+        let status = Label::new(Some("Ready"));
+        status.set_halign(Align::Start);
+        status.set_ellipsize(pango::EllipsizeMode::End);
+        status.set_widget_name("pcmanfm-status");
+        let status_bar = GtkBox::new(Orientation::Horizontal, 0);
+        status_bar.pack_start(&status, true, true, 0);
+
+        let content = GtkBox::new(Orientation::Vertical, 0);
+        content.pack_start(&pane, true, true, 0);
+        content.pack_end(&status_bar, false, false, 0);
+        window.add(&content);
+        drop(config);
+
+        let main_window = Self {
+            state,
+            window,
+            notebook,
+            pages: Rc::new(RefCell::new(Vec::new())),
+            status,
+            back,
+            forward,
+            up,
+            home,
+            menu_button,
+            search_button,
+            search_entry,
+            search_revealer,
+            sidebar,
+            sidebar_store,
+            pane,
+            status_bar,
+        };
+
+        main_window.connect_signals();
+        main_window.load_sidebar();
+        main_window.window.show_all();
+        main_window.apply_config_visibility();
+        main_window
+    }
+
+    fn connect_signals(&self) {
+        let this = self.clone();
+        self.back.connect_clicked(move |_| {
+            if let Some(page) = this.active_page() {
+                page.go_back();
+            }
+        });
+
+        let this = self.clone();
+        self.forward.connect_clicked(move |_| {
+            if let Some(page) = this.active_page() {
+                page.go_forward();
+            }
+        });
+
+        let this = self.clone();
+        self.up.connect_clicked(move |_| {
+            if let Some(page) = this.active_page() {
+                page.go_up();
+            }
+        });
+
+        let this = self.clone();
+        self.home.connect_clicked(move |_| {
+            if let Some(page) = this.active_page() {
+                page.navigate_to(PathBuf::from("~"), true);
+            }
+        });
+
+        let this = self.clone();
+        self.notebook.connect_switch_page(move |_, _, _| {
+            this.on_page_switch();
+        });
+
+        let this = self.clone();
+        self.pane.connect_button_release_event(move |pane, _| {
+            let position = pane.position();
+            if position > 40 {
+                this.state.config.borrow_mut().side_pane_width = position;
+                this.state.save_config();
+            }
+            glib::Propagation::Proceed
+        });
+
+        let this = self.clone();
+        self.sidebar.connect_row_activated(move |view, path, _| {
+            let model = match view.model() {
+                Some(model) => model,
+                None => return,
+            };
+            let Some(iter) = model.iter(path) else { return };
+            let uri = model.value(&iter, 2).get::<String>().unwrap_or_default();
+            if let Some(path) = bookmarks::uri_to_path(&uri) {
+                if let Some(page) = this.active_page() {
+                    page.navigate_to(path, true);
+                }
+            }
+        });
+
+        let this = self.clone();
+        self.search_button.connect_clicked(move |_| {
+            this.show_search();
+        });
+
+        let this = self.clone();
+        self.search_entry.connect_activate(move |entry| {
+            if let Some(page) = this.active_page() {
+                page.start_search(entry.text().to_string());
+            }
+        });
+
+        let this = self.clone();
+        self.search_entry.connect_stop_search(move |_| {
+            this.hide_search();
+            if let Some(page) = this.active_page() {
+                page.reload();
+            }
+        });
+
+        let this = self.clone();
+        self.window
+            .connect_key_press_event(move |_, event| this.on_key_press(event));
+
+        let this = self.clone();
+        self.menu_button
+            .connect_clicked(move |button| this.show_main_menu(button));
+
+        let this = self.clone();
+        self.window.connect_delete_event(move |window, _| {
+            this.state.save_window_state(window);
+            this.state.save_config();
+            glib::Propagation::Proceed
+        });
+
+        let this = self.clone();
+        self.window.connect_destroy(move |window| {
+            for page in this.pages.borrow().iter() {
+                page.cancel_scan();
+                page.generation.set(page.generation.get().wrapping_add(1));
+            }
+            this.state.save_window_state(window);
+            if let Some(page) = this.active_page() {
+                let path = page.path.borrow().to_string_lossy().into_owned();
+                let _ = this
+                    .state
+                    .config
+                    .borrow_mut()
+                    .set("ui", "last_folder", &path);
+            }
+            this.state.save_config();
+            this.state
+                .windows
+                .borrow_mut()
+                .retain(|candidate| candidate.window != this.window);
+        });
+    }
+
+    fn apply_config_visibility(&self) {
+        let config = self.state.config.borrow();
+        let show_side_pane = config.show_side_pane && config.side_pane_mode != SidePaneMode::None;
+        self.pane.set_position(config.side_pane_width);
+        // The pane is kept logical: hiding the side pane is represented by
+        // shrinking it to its minimum. GTK's Paned has no direct visibility API.
+        if !show_side_pane {
+            self.pane.set_position(1);
+        }
+        self.status_bar.set_visible(config.show_statusbar);
+        for button in [
+            &self.back,
+            &self.forward,
+            &self.up,
+            &self.home,
+            &self.search_button,
+        ] {
+            button.set_visible(config.show_toolbar);
+        }
+        self.notebook
+            .set_show_tabs(config.show_tabs || self.pages.borrow().len() > 1);
+        for page in self.pages.borrow().iter() {
+            page.apply_config_visibility();
+        }
+    }
+
+    fn active_page(&self) -> Option<BrowserPage> {
+        let index = self.notebook.current_page()? as usize;
+        self.pages.borrow().get(index).cloned()
+    }
+
+    fn open_path(&self, path: &Path, new_tab: bool) {
+        let path = resolve_path(path);
+        match fs::metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => {
+                if new_tab || self.pages.borrow().is_empty() {
+                    self.add_tab(path);
+                } else if let Some(page) = self.active_page() {
+                    page.navigate_to(path, true);
+                }
+            }
+            Ok(_) => launch_path(Some(&self.window), &path),
+            Err(error) => show_error(
+                Some(&self.window),
+                &format!("Cannot open {}: {error}", path.display()),
+            ),
+        }
+    }
+
+    fn add_tab(&self, path: PathBuf) {
+        let page = BrowserPage::new(
+            self.state.clone(),
+            self.window.clone(),
+            self.status.clone(),
+            path.clone(),
+        );
+        let index = self.pages.borrow().len();
+        let tab_label = gtk::Box::new(Orientation::Horizontal, 4);
+        let title = page.tab_label.clone();
+        tab_label.pack_start(&title, true, true, 0);
+        let close = Button::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
+        close.set_relief(ReliefStyle::None);
+        close.set_focus_on_click(false);
+        close.set_tooltip_text(Some("Close tab"));
+        close.style_context().add_class("flat");
+        tab_label.pack_end(&close, false, false, 0);
+        tab_label.show_all();
+
+        self.notebook.append_page(&page.root, Some(&tab_label));
+        page.root.show_all();
+        self.pages.borrow_mut().push(page.clone());
+        self.notebook.set_current_page(Some(index as u32));
+        self.notebook.set_tab_reorderable(&page.root, true);
+        self.notebook
+            .set_show_tabs(self.state.config.borrow().show_tabs || self.pages.borrow().len() > 1);
+
+        let this = self.clone();
+        let page_for_close = page.clone();
+        close.connect_clicked(move |_| {
+            this.close_page(&page_for_close);
+        });
+
+        page.navigate_to(path, true);
+        self.on_page_switch();
+    }
+
+    fn close_page(&self, page: &BrowserPage) {
+        let index = {
+            let pages = self.pages.borrow();
+            pages
+                .iter()
+                .position(|candidate| candidate.root == page.root)
+        };
+        let Some(index) = index else { return };
+        page.cancel_scan();
+        page.generation.set(page.generation.get().wrapping_add(1));
+        self.pages.borrow_mut().remove(index);
+        self.notebook.remove_page(Some(index as u32));
+        self.notebook
+            .set_show_tabs(self.state.config.borrow().show_tabs || self.pages.borrow().len() > 1);
+        if self.pages.borrow().is_empty() {
+            self.window.close();
+        } else {
+            self.on_page_switch();
+        }
+    }
+
+    fn on_page_switch(&self) {
+        let current = self.notebook.current_page().unwrap_or(0) as usize;
+        for (index, page) in self.pages.borrow().iter().enumerate() {
+            page.is_active.set(index == current);
+            if index == current {
+                page.show_status();
+                page.update_title();
+            }
+        }
+        self.update_navigation_buttons();
+        self.apply_config_visibility();
+    }
+
+    fn update_navigation_buttons(&self) {
+        let Some(page) = self.active_page() else {
+            self.back.set_sensitive(false);
+            self.forward.set_sensitive(false);
+            self.up.set_sensitive(false);
+            return;
+        };
+        let history = page.history.borrow();
+        let index = page.history_index.get();
+        self.back.set_sensitive(index > 0);
+        self.forward.set_sensitive(index + 1 < history.len());
+        let current = page.path.borrow();
+        self.up
+            .set_sensitive(current.parent().is_some() && current.as_path() != Path::new("/"));
+    }
+
+    fn show_search(&self) {
+        self.search_entry.show();
+        self.search_revealer.set_reveal_child(true);
+        self.search_entry.grab_focus();
+        self.search_entry.select_region(0, -1);
+    }
+
+    fn hide_search(&self) {
+        self.search_revealer.set_reveal_child(false);
+        if let Some(page) = self.active_page() {
+            page.search_mode.set(false);
+            page.search_pattern.borrow_mut().take();
+            page.update_title();
+        }
+    }
+
+    fn rebuild_sidebar(&self) {
+        self.load_sidebar();
+    }
+
+    fn load_sidebar(&self) {
+        self.sidebar_store.clear();
+        let home = home_dir();
+        add_place(
+            &self.sidebar_store,
+            &self.state.icon_theme,
+            "Home",
+            &home,
+            "user-home",
+        );
+        for (label, subdir, icon) in [
+            ("Desktop", "Desktop", "user-desktop"),
+            ("Documents", "Documents", "folder-documents"),
+            ("Downloads", "Downloads", "folder-download"),
+            ("Music", "Music", "folder-music"),
+            ("Pictures", "Pictures", "folder-pictures"),
+            ("Videos", "Videos", "folder-videos"),
+            ("Public", "Public", "folder-publicshare"),
+            ("Templates", "Templates", "folder-templates"),
+        ] {
+            let path = std::env::var_os(format!("XDG_{}", subdir.to_uppercase()))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(subdir));
+            if path.exists() {
+                add_place(
+                    &self.sidebar_store,
+                    &self.state.icon_theme,
+                    label,
+                    &path,
+                    icon,
+                );
+            }
+        }
+        add_place(
+            &self.sidebar_store,
+            &self.state.icon_theme,
+            "File System",
+            Path::new("/"),
+            "drive-harddisk",
+        );
+        let trash = TrashContext::default();
+        let trash_path = trash.files_dir();
+        if trash_path.exists() {
+            add_place(
+                &self.sidebar_store,
+                &self.state.icon_theme,
+                "Trash",
+                &trash_path,
+                "user-trash",
+            );
+        }
+
+        let bookmarks = self.state.bookmarks.borrow();
+        for bookmark in &bookmarks.entries {
+            if sidebar_contains(&self.sidebar_store, &bookmark.path) {
+                continue;
+            }
+            add_place(
+                &self.sidebar_store,
+                &self.state.icon_theme,
+                &bookmark.display_label(),
+                &bookmark.path,
+                "folder-bookmark",
+            );
+        }
+    }
+
+    fn show_main_menu(&self, button: &Button) {
+        let menu = gtk::Menu::new();
+        let page = self.active_page();
+
+        let new_window = menu_item("New Window", "Ctrl+N");
+        let this = self.state.clone();
+        new_window.connect_activate(move |_| {
+            this.open_paths(vec![window_default_path(&this.config.borrow())], true);
+        });
+        menu.append(&new_window);
+
+        let new_tab = menu_item("New Tab", "Ctrl+T");
+        let this = self.clone();
+        new_tab.connect_activate(move |_| {
+            let path = this
+                .active_page()
+                .map(|page| page.path.borrow().clone())
+                .unwrap_or_else(home_dir);
+            this.add_tab(path);
+        });
+        menu.append(&new_tab);
+
+        let new_folder = menu_item("New Folder…", "Ctrl+Shift+N");
+        let this = self.clone();
+        new_folder.connect_activate(move |_| this.new_folder());
+        menu.append(&new_folder);
+        menu.append(&gtk::SeparatorMenuItem::new());
+
+        let open = menu_item("Open", "Return");
+        let this = self.clone();
+        open.connect_activate(move |_| this.open_selection());
+        menu.append(&open);
+
+        let open_new_tab = menu_item("Open in New Tab", "");
+        let this = self.clone();
+        open_new_tab.connect_activate(move |_| {
+            if let Some(page) = this.active_page() {
+                for path in page.selected_paths() {
+                    if path.is_dir() {
+                        this.add_tab(path);
+                    } else {
+                        launch_path(Some(&this.window), &path);
+                    }
+                }
+            }
+        });
+        menu.append(&open_new_tab);
+
+        let open_new_window = menu_item("Open in New Window", "");
+        let this = self.clone();
+        open_new_window.connect_activate(move |_| {
+            if let Some(page) = this.active_page() {
+                let paths = page.selected_paths();
+                if !paths.is_empty() {
+                    this.state.open_paths(paths, true);
+                }
+            }
+        });
+        menu.append(&open_new_window);
+        menu.append(&gtk::SeparatorMenuItem::new());
+
+        let cut = menu_item("Cut", "Ctrl+X");
+        let this = self.clone();
+        cut.connect_activate(move |_| this.cut_selection());
+        menu.append(&cut);
+
+        let copy = menu_item("Copy", "Ctrl+C");
+        let this = self.clone();
+        copy.connect_activate(move |_| this.copy_selection());
+        menu.append(&copy);
+
+        let paste = menu_item("Paste", "Ctrl+V");
+        let this = self.clone();
+        paste.connect_activate(move |_| this.paste_selection());
+        menu.append(&paste);
+
+        let rename = menu_item("Rename…", "F2");
+        let this = self.clone();
+        rename.connect_activate(move |_| this.rename_selection());
+        menu.append(&rename);
+        menu.append(&gtk::SeparatorMenuItem::new());
+
+        if page.as_ref().map(BrowserPage::in_trash).unwrap_or(false) {
+            let restore = menu_item("Restore from Trash", "");
+            let this = self.clone();
+            restore.connect_activate(move |_| this.restore_selection());
+            menu.append(&restore);
+        }
+
+        let trash = menu_item("Move to Trash", "Delete");
+        let this = self.clone();
+        trash.connect_activate(move |_| this.delete_selection(false));
+        menu.append(&trash);
+
+        let delete = menu_item("Delete Permanently", "Shift+Delete");
+        let this = self.clone();
+        delete.connect_activate(move |_| this.delete_selection(true));
+        menu.append(&delete);
+
+        let empty_trash = menu_item("Empty Trash", "");
+        let this = self.clone();
+        empty_trash.connect_activate(move |_| this.empty_trash());
+        menu.append(&empty_trash);
+        menu.append(&gtk::SeparatorMenuItem::new());
+
+        let hidden = gtk::CheckMenuItem::with_label("Show Hidden Files");
+        hidden.set_active(page.as_ref().map(|page| page.hidden.get()).unwrap_or(false));
+        let this = self.clone();
+        hidden.connect_activate(move |item| {
+            let enabled = item.is_active();
+            if let Some(page) = this.active_page() {
+                page.set_hidden(enabled);
+            }
+        });
+        menu.append(&hidden);
+
+        let side_pane = gtk::CheckMenuItem::with_label("Show Side Pane");
+        side_pane.set_active(self.state.config.borrow().show_side_pane);
+        let this = self.clone();
+        side_pane.connect_activate(move |item| {
+            this.state.config.borrow_mut().show_side_pane = item.is_active();
+            this.state.save_config();
+            this.apply_config_visibility();
+        });
+        menu.append(&side_pane);
+
+        let mut radio_group: Option<gtk::RadioMenuItem> = None;
+        for (label, mode) in [
+            ("Icon View", ViewMode::Icon),
+            ("Compact View", ViewMode::Compact),
+            ("Detailed List", ViewMode::Detailed),
+            ("Thumbnails", ViewMode::Thumbnail),
+        ] {
+            let item = if let Some(first) = radio_group.as_ref() {
+                let item = gtk::RadioMenuItem::from_widget(first);
+                item.set_label(label);
+                item
+            } else {
+                let first = gtk::RadioMenuItem::new();
+                first.set_label(label);
+                radio_group = Some(first.clone());
+                first
+            };
+            item.set_active(
+                page.as_ref()
+                    .map(|page| page.view_mode.get() == mode)
+                    .unwrap_or(false),
+            );
+            let this = self.clone();
+            item.connect_activate(move |_| {
+                if let Some(page) = this.active_page() {
+                    page.set_view_mode(mode);
+                }
+            });
+            menu.append(&item);
+        }
+
+        let sort_menu = gtk::Menu::new();
+        for (label, field) in [
+            ("Name", SortField::Name),
+            ("Size", SortField::Size),
+            ("Modified", SortField::Modified),
+            ("Type", SortField::Type),
+        ] {
+            let item = menu_item(label, "");
+            let this = self.clone();
+            item.connect_activate(move |_| {
+                if let Some(page) = this.active_page() {
+                    let mut sort = page.sort.get();
+                    sort.field = field;
+                    page.set_sort(sort);
+                }
+            });
+            sort_menu.append(&item);
+        }
+        sort_menu.append(&gtk::SeparatorMenuItem::new());
+        let ascending = gtk::CheckMenuItem::with_label("Ascending");
+        ascending.set_active(
+            page.as_ref()
+                .map(|page| page.sort.get().ascending)
+                .unwrap_or(true),
+        );
+        let this = self.clone();
+        ascending.connect_activate(move |item| {
+            if let Some(page) = this.active_page() {
+                let mut sort = page.sort.get();
+                sort.ascending = item.is_active();
+                page.set_sort(sort);
+            }
+        });
+        sort_menu.append(&ascending);
+        let sort_item = gtk::MenuItem::with_label("Sort By");
+        sort_item.set_submenu(Some(&sort_menu));
+        menu.append(&sort_item);
+        menu.append(&gtk::SeparatorMenuItem::new());
+
+        let bookmark = menu_item("Add Bookmark", "");
+        let this = self.clone();
+        bookmark.connect_activate(move |_| {
+            if let Some(page) = this.active_page() {
+                let path = page.path.borrow().clone();
+                let label = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .filter(|name| !name.is_empty());
+                let mut bookmarks = this.state.bookmarks.borrow_mut();
+                if bookmarks.add(path, label) {
+                    let _ = bookmarks.save();
+                    drop(bookmarks);
+                    this.rebuild_sidebar();
+                }
+            }
+        });
+        menu.append(&bookmark);
+
+        let preferences = menu_item("Preferences", "");
+        let this = self.clone();
+        preferences.connect_activate(move |_| this.state.show_preferences(Some(&this.window)));
+        menu.append(&preferences);
+        menu.append(&gtk::SeparatorMenuItem::new());
+
+        let find = menu_item("Find Files…", "Ctrl+F");
+        let this = self.clone();
+        find.connect_activate(move |_| this.show_search());
+        menu.append(&find);
+
+        let reload = menu_item("Reload", "F5");
+        let this = self.clone();
+        reload.connect_activate(move |_| {
+            if let Some(page) = this.active_page() {
+                page.reload();
+            }
+        });
+        menu.append(&reload);
+
+        let close_tab = menu_item("Close Tab", "Ctrl+W");
+        let this = self.clone();
+        close_tab.connect_activate(move |_| {
+            if let Some(page) = this.active_page() {
+                this.close_page(&page);
+            }
+        });
+        menu.append(&close_tab);
+
+        let quit = menu_item("Quit", "Ctrl+Q");
+        let this = self.clone();
+        quit.connect_activate(move |_| this.state.app.quit());
+        menu.append(&quit);
+
+        menu.show_all();
+        menu.popup_easy(1, gtk::current_event_time());
+        let _ = button;
+    }
+
+    fn on_key_press(&self, event: &gdk::EventKey) -> glib::Propagation {
+        let key = event.keyval();
+        let state = event.state();
+        let control = state.contains(gdk::ModifierType::CONTROL_MASK);
+        let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+        let alt = state.contains(gdk::ModifierType::MOD1_MASK);
+        let focus_is_entry = self
+            .window
+            .focused_widget()
+            .map(|widget| widget.is::<Entry>())
+            .unwrap_or(false);
+
+        use gdk::keys::constants as keyname;
+        if control && key == keyname::l {
+            if let Some(page) = self.active_page() {
+                page.location.grab_focus();
+                page.location.select_region(0, -1);
+            }
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::f {
+            self.show_search();
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::q {
+            self.state.app.quit();
+            return glib::Propagation::Stop;
+        }
+        if focus_is_entry {
+            return glib::Propagation::Proceed;
+        }
+
+        if control && key == keyname::h {
+            if let Some(page) = self.active_page() {
+                page.set_hidden(!page.hidden.get());
+            }
+            return glib::Propagation::Stop;
+        }
+        if control && shift && key == keyname::n {
+            self.new_folder();
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::t {
+            let path = self
+                .active_page()
+                .map(|page| page.path.borrow().clone())
+                .unwrap_or_else(home_dir);
+            self.add_tab(path);
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::w {
+            if let Some(page) = self.active_page() {
+                self.close_page(&page);
+            }
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::n {
+            self.state.open_paths(vec![home_dir()], true);
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::c {
+            self.copy_selection();
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::x {
+            self.cut_selection();
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::v {
+            self.paste_selection();
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::a {
+            if let Some(page) = self.active_page() {
+                page.select_all();
+            }
+            return glib::Propagation::Stop;
+        }
+        if alt && key == keyname::Left {
+            if let Some(page) = self.active_page() {
+                page.go_back();
+            }
+            return glib::Propagation::Stop;
+        }
+        if alt && key == keyname::Right {
+            if let Some(page) = self.active_page() {
+                page.go_forward();
+            }
+            return glib::Propagation::Stop;
+        }
+        if alt && key == keyname::Up {
+            if let Some(page) = self.active_page() {
+                page.go_up();
+            }
+            return glib::Propagation::Stop;
+        }
+        if key == keyname::F2 {
+            self.rename_selection();
+            return glib::Propagation::Stop;
+        }
+        if key == keyname::F5 || (control && key == keyname::r) {
+            if let Some(page) = self.active_page() {
+                page.reload();
+            }
+            return glib::Propagation::Stop;
+        }
+        if key == keyname::Delete {
+            self.delete_selection(shift);
+            return glib::Propagation::Stop;
+        }
+        if key == keyname::Return || key == keyname::KP_Enter {
+            self.open_selection();
+            return glib::Propagation::Stop;
+        }
+        if key == keyname::Escape {
+            let was_searching = self
+                .active_page()
+                .map(|page| page.search_mode.get())
+                .unwrap_or(false);
+            self.hide_search();
+            if was_searching {
+                if let Some(page) = self.active_page() {
+                    page.reload();
+                }
+            }
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    }
+
+    fn selected_page(&self) -> Option<(BrowserPage, Vec<PathBuf>)> {
+        let page = self.active_page()?;
+        let paths = page.selected_paths();
+        Some((page, paths))
+    }
+
+    fn copy_selection(&self) {
+        if let Some((page, paths)) = self.selected_page() {
+            if !paths.is_empty() {
+                self.state.clipboard.borrow_mut().paths = paths.clone();
+                self.state.clipboard.borrow_mut().cut = false;
+                set_clipboard_paths(&page.window, &paths);
+                page.set_status(&format!("Copied {} item(s)", paths.len()));
+            }
+        }
+    }
+
+    fn cut_selection(&self) {
+        if let Some((page, paths)) = self.selected_page() {
+            if !paths.is_empty() {
+                self.state.clipboard.borrow_mut().paths = paths.clone();
+                self.state.clipboard.borrow_mut().cut = true;
+                set_clipboard_paths(&page.window, &paths);
+                page.set_status(&format!("Cut {} item(s)", paths.len()));
+            }
+        }
+    }
+
+    fn paste_selection(&self) {
+        let Some(page) = self.active_page() else {
+            return;
+        };
+        let destination = page.path.borrow().clone();
+        let mut clipboard = self.state.clipboard.borrow().clone();
+        if clipboard.paths.is_empty() {
+            let clipboard_widget = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+            if let Some(text) = clipboard_widget.wait_for_text() {
+                clipboard.paths = text
+                    .lines()
+                    .filter_map(|line| bookmarks::uri_to_path(line.trim()))
+                    .collect();
+                clipboard.cut = false;
+            }
+        }
+        if clipboard.paths.is_empty() {
+            page.set_status("Clipboard is empty");
+            return;
+        }
+
+        let paths = clipboard.paths;
+        let cut = clipboard.cut;
+        if cut {
+            self.state.clipboard.borrow_mut().paths.clear();
+        }
+        page.spawn_operation(if cut { "Moving…" } else { "Copying…" }, move || {
+            let mut copied = 0usize;
+            for source in paths {
+                if source.parent() == Some(destination.as_path()) {
+                    continue;
+                }
+                let name = source
+                    .file_name()
+                    .ok_or_else(|| format!("{} has no file name", source.display()))?;
+                let candidate = destination.join(name);
+                let candidate = if candidate.exists() {
+                    ops::unique_sibling_path(&candidate, "copy")
+                        .map_err(|error| error.to_string())?
+                } else {
+                    candidate
+                };
+                if cut {
+                    ops::move_path(&source, &candidate).map_err(|error| error.to_string())?;
+                } else {
+                    ops::copy_path(&source, &candidate, ExistingTarget::Refuse)
+                        .map_err(|error| error.to_string())?;
+                }
+                copied += 1;
+            }
+            Ok(format!("{} item(s) pasted", copied))
+        });
+    }
+
+    fn delete_selection(&self, permanent: bool) {
+        let Some((page, paths)) = self.selected_page() else {
+            return;
+        };
+        if paths.is_empty() {
+            return;
+        }
+        let in_trash = page.in_trash();
+        let confirm = self.state.config.borrow().confirm_delete;
+        if confirm {
+            let message = if permanent || in_trash {
+                format!(
+                    "Permanently delete {} item(s)? This cannot be undone.",
+                    paths.len()
+                )
+            } else {
+                format!("Move {} item(s) to Trash?", paths.len())
+            };
+            if !confirm_dialog(&self.window, &message) {
+                return;
+            }
+        }
+        let use_trash = self.state.config.borrow().use_trash && !permanent && !in_trash;
+        page.spawn_operation(
+            if use_trash {
+                "Moving to Trash…"
+            } else {
+                "Deleting…"
+            },
+            move || {
+                let context = TrashContext::default();
+                let mut count = 0usize;
+                if in_trash {
+                    let entries = context.list().map_err(|error| error.to_string())?;
+                    for path in paths {
+                        let entry = entries
+                            .iter()
+                            .find(|entry| entry.trash_path == path)
+                            .ok_or_else(|| format!("{} is not a Trash entry", path.display()))?;
+                        context
+                            .remove_permanently(entry)
+                            .map_err(|error| error.to_string())?;
+                        count += 1;
+                    }
+                } else {
+                    for path in paths {
+                        if use_trash {
+                            context.trash(&path).map_err(|error| error.to_string())?;
+                        } else {
+                            ops::remove_path(&path).map_err(|error| error.to_string())?;
+                        }
+                        count += 1;
+                    }
+                }
+                Ok(format!("{} item(s) deleted", count))
+            },
+        );
+    }
+
+    fn restore_selection(&self) {
+        let Some((page, paths)) = self.selected_page() else {
+            return;
+        };
+        if paths.is_empty() || !page.in_trash() {
+            return;
+        }
+        page.spawn_operation("Restoring…", move || {
+            let context = TrashContext::default();
+            let entries = context.list().map_err(|error| error.to_string())?;
+            let mut count = 0usize;
+            for path in paths {
+                let entry = entries
+                    .iter()
+                    .find(|entry| entry.trash_path == path)
+                    .ok_or_else(|| format!("{} is not a Trash entry", path.display()))?;
+                context.restore(entry).map_err(|error| error.to_string())?;
+                count += 1;
+            }
+            Ok(format!("{count} item(s) restored"))
+        });
+    }
+
+    fn rename_selection(&self) {
+        let Some((page, paths)) = self.selected_page() else {
+            return;
+        };
+        if paths.len() != 1 {
+            page.set_status("Select one item to rename");
+            return;
+        }
+        let source = paths.into_iter().next().unwrap();
+        let Some(name) = ask_text(
+            &self.window,
+            "Rename",
+            "New name:",
+            &source.file_name().unwrap_or_default().to_string_lossy(),
+        ) else {
+            return;
+        };
+        if name.trim().is_empty() {
+            return;
+        }
+        let destination = source.with_file_name(name.trim());
+        if destination == source {
+            return;
+        }
+        if destination.exists() {
+            show_error(Some(&self.window), "A file with that name already exists.");
+            return;
+        }
+        match ops::rename_path(&source, &destination) {
+            Ok(()) => page.reload(),
+            Err(error) => show_error(Some(&self.window), &format!("Rename failed: {error}")),
+        }
+    }
+
+    fn new_folder(&self) {
+        let Some(page) = self.active_page() else {
+            return;
+        };
+        let Some(name) = ask_text(&self.window, "New Folder", "Folder name:", "New Folder") else {
+            return;
+        };
+        if name.trim().is_empty() {
+            return;
+        }
+        let path = page.path.borrow().join(name.trim());
+        match fs::create_dir(&path) {
+            Ok(()) => page.reload(),
+            Err(error) => show_error(
+                Some(&self.window),
+                &format!("Cannot create folder: {error}"),
+            ),
+        }
+    }
+
+    fn open_selection(&self) {
+        let Some(page) = self.active_page() else {
+            return;
+        };
+        for path in page.selected_paths() {
+            if path.is_dir() {
+                page.navigate_to(path, true);
+            } else {
+                launch_path(Some(&self.window), &path);
+            }
+        }
+    }
+
+    fn empty_trash(&self) {
+        if !confirm_dialog(&self.window, "Empty the Trash permanently?") {
+            return;
+        }
+        match TrashContext::default().empty() {
+            Ok(()) => {
+                if let Some(page) = self.active_page() {
+                    page.reload();
+                    page.set_status("Trash emptied");
+                }
+            }
+            Err(error) => show_error(Some(&self.window), &format!("Cannot empty Trash: {error}")),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct BrowserPage {
+    state: AppState,
+    window: ApplicationWindow,
+    root: GtkBox,
+    stack: Stack,
+    icon_view: IconView,
+    icon_store: ListStore,
+    list_view: TreeView,
+    list_store: ListStore,
+    location: Entry,
+    path_row: GtkBox,
+    path: Rc<RefCell<PathBuf>>,
+    history: Rc<RefCell<Vec<PathBuf>>>,
+    history_index: Rc<Cell<usize>>,
+    hidden: Rc<Cell<bool>>,
+    sort: Rc<Cell<SortOptions>>,
+    view_mode: Rc<Cell<ViewMode>>,
+    cancel: Rc<RefCell<Option<ScanCancellation>>>,
+    generation: Rc<Cell<u64>>,
+    entries: Rc<RefCell<Vec<FileEntry>>>,
+    entry_index: Rc<RefCell<HashMap<PathBuf, usize>>>,
+    populate_index: Rc<Cell<usize>>,
+    search_mode: Rc<Cell<bool>>,
+    search_pattern: Rc<RefCell<Option<String>>>,
+    status_text: Rc<RefCell<String>>,
+    status_extra: Rc<RefCell<Option<String>>>,
+    is_active: Rc<Cell<bool>>,
+    status: Label,
+    tab_label: Label,
+}
+
+impl BrowserPage {
+    fn new(state: AppState, window: ApplicationWindow, status: Label, initial: PathBuf) -> Self {
+        let config = state.config.borrow();
+        let hidden = Rc::new(Cell::new(false));
+        let sort = Rc::new(Cell::new(config.sort));
+        let view_mode = Rc::new(Cell::new(config.view_mode));
+        let path = Rc::new(RefCell::new(initial));
+        let history = Rc::new(RefCell::new(Vec::new()));
+        let history_index = Rc::new(Cell::new(0));
+        let cancel = Rc::new(RefCell::new(None));
+        let generation = Rc::new(Cell::new(0));
+        let entries = Rc::new(RefCell::new(Vec::new()));
+        let entry_index = Rc::new(RefCell::new(HashMap::new()));
+        let populate_index = Rc::new(Cell::new(0));
+        let search_mode = Rc::new(Cell::new(false));
+        let search_pattern = Rc::new(RefCell::new(None));
+        let status_text = Rc::new(RefCell::new("Loading…".to_owned()));
+        let status_extra = Rc::new(RefCell::new(None));
+        let is_active = Rc::new(Cell::new(false));
+
+        let icon_store = ListStore::new(&[
+            gdk_pixbuf::Pixbuf::static_type(),
+            glib::Type::STRING,
+            glib::Type::STRING,
+            glib::Type::STRING,
+            glib::Type::STRING,
+            glib::Type::STRING,
+        ]);
+        let icon_view = IconView::with_model(&icon_store);
+        icon_view.set_text_column(ICON_NAME_COLUMN);
+        icon_view.set_pixbuf_column(ICON_COLUMN);
+        icon_view.set_selection_mode(SelectionMode::Multiple);
+        icon_view.set_item_width(96);
+        icon_view.set_spacing(6);
+        icon_view.set_row_spacing(6);
+        icon_view.set_column_spacing(6);
+        gtk::prelude::WidgetExt::set_margin(&icon_view, 6);
+        icon_view.set_activate_on_single_click(config.single_click);
+        icon_view.style_context().add_class("icon-view");
+
+        let list_store = ListStore::new(&[
+            gdk_pixbuf::Pixbuf::static_type(),
+            glib::Type::STRING,
+            glib::Type::STRING,
+            glib::Type::STRING,
+            glib::Type::STRING,
+            glib::Type::STRING,
+        ]);
+        let list_view = TreeView::with_model(&list_store);
+        list_view.set_headers_visible(true);
+        list_view.set_enable_search(false);
+        list_view.set_rubber_banding(true);
+        list_view.selection().set_mode(SelectionMode::Multiple);
+        list_view
+            .selection()
+            .set_select_function(Some(Box::new(|_, _, _, _| true)));
+        add_column(&list_view, "Name", LIST_ICON_COLUMN, LIST_NAME_COLUMN, true);
+        add_column(&list_view, "Size", -1, LIST_SIZE_COLUMN, false);
+        add_column(&list_view, "Type", -1, LIST_TYPE_COLUMN, false);
+        add_column(&list_view, "Modified", -1, LIST_MODIFIED_COLUMN, false);
+
+        let icon_scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        icon_scroll.set_policy(PolicyType::Automatic, PolicyType::Automatic);
+        icon_scroll.set_shadow_type(ShadowType::In);
+        icon_scroll.add(&icon_view);
+
+        let list_scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        list_scroll.set_policy(PolicyType::Automatic, PolicyType::Automatic);
+        list_scroll.set_shadow_type(ShadowType::In);
+        list_scroll.add(&list_view);
+
+        let stack = Stack::new();
+        stack.add_named(&icon_scroll, "icons");
+        stack.add_named(&list_scroll, "list");
+
+        let location = Entry::new();
+        location.set_widget_name("pcmanfm-location");
+        location.set_icon_from_icon_name(EntryIconPosition::Primary, Some("folder"));
+        location.set_icon_tooltip_text(EntryIconPosition::Primary, Some("Current location"));
+        location.set_placeholder_text(Some("Location"));
+        location.set_width_chars(48);
+        location.set_hexpand(true);
+
+        let path_row = GtkBox::new(Orientation::Horizontal, 4);
+        path_row.set_widget_name("pcmanfm-path-row");
+        path_row.pack_start(&location, true, true, 0);
+
+        let root = GtkBox::new(Orientation::Vertical, 0);
+        root.pack_start(&path_row, false, false, 0);
+        root.pack_start(&stack, true, true, 0);
+
+        let tab_label = Label::new(Some("Home"));
+        tab_label.set_ellipsize(pango::EllipsizeMode::End);
+        tab_label.set_max_width_chars(18);
+        tab_label.set_width_chars(12);
+        drop(config);
+
+        let page = Self {
+            state,
+            window,
+            root,
+            stack,
+            icon_view,
+            icon_store,
+            list_view,
+            list_store,
+            location,
+            path_row,
+            path,
+            history,
+            history_index,
+            hidden,
+            sort,
+            view_mode,
+            cancel,
+            generation,
+            entries,
+            entry_index,
+            populate_index,
+            search_mode,
+            search_pattern,
+            status_text,
+            status_extra,
+            is_active,
+            status,
+            tab_label,
+        };
+        page.connect_signals();
+        page.apply_view_mode();
+        page
+    }
+
+    fn connect_signals(&self) {
+        let this = self.clone();
+        self.icon_view.connect_item_activated(move |_, path| {
+            this.activate_path(path);
+        });
+
+        let this = self.clone();
+        self.list_view.connect_row_activated(move |_, path, _| {
+            this.activate_path(path);
+        });
+
+        let this = self.clone();
+        self.icon_view.connect_selection_changed(move |_| {
+            this.update_selection_status();
+        });
+
+        let this = self.clone();
+        self.list_view.selection().connect_changed(move |_| {
+            this.update_selection_status();
+        });
+
+        let this = self.clone();
+        self.location.connect_activate(move |entry| {
+            let text = entry.text().to_string();
+            if text.trim().is_empty() {
+                return;
+            }
+            let path = PathBuf::from(text.trim());
+            if let Some(uri_path) = bookmarks::uri_to_path(text.trim()) {
+                this.navigate_to(uri_path, true);
+            } else {
+                this.navigate_to(path, true);
+            }
+        });
+
+        let this = self.clone();
+        self.icon_view
+            .connect_button_press_event(move |view, event| this.on_button_press(view, event));
+        let this = self.clone();
+        self.list_view
+            .connect_button_press_event(move |view, event| this.on_button_press(view, event));
+    }
+
+    fn main_window(&self) -> Option<MainWindow> {
+        self.state
+            .windows
+            .borrow()
+            .iter()
+            .find(|candidate| candidate.window == self.window)
+            .cloned()
+    }
+
+    fn on_button_press(
+        &self,
+        widget: &impl IsA<gtk::Widget>,
+        event: &gdk::EventButton,
+    ) -> glib::Propagation {
+        if event.button() != 3 {
+            return glib::Propagation::Proceed;
+        }
+        let menu = gtk::Menu::new();
+        let open = menu_item("Open", "Return");
+        let this = self.clone();
+        open.connect_activate(move |_| {
+            for path in this.selected_paths() {
+                if path.is_dir() {
+                    this.navigate_to(path, true);
+                } else {
+                    launch_path(Some(&this.window), &path);
+                }
+            }
+        });
+        menu.append(&open);
+        menu.append(&gtk::SeparatorMenuItem::new());
+        let copy = menu_item("Copy", "Ctrl+C");
+        let this = self.clone();
+        copy.connect_activate(move |_| {
+            let paths = this.selected_paths();
+            if !paths.is_empty() {
+                this.state.clipboard.borrow_mut().paths = paths.clone();
+                this.state.clipboard.borrow_mut().cut = false;
+                set_clipboard_paths(&this.window, &paths);
+            }
+        });
+        menu.append(&copy);
+        let cut = menu_item("Cut", "Ctrl+X");
+        let this = self.clone();
+        cut.connect_activate(move |_| {
+            let paths = this.selected_paths();
+            if !paths.is_empty() {
+                this.state.clipboard.borrow_mut().paths = paths.clone();
+                this.state.clipboard.borrow_mut().cut = true;
+                set_clipboard_paths(&this.window, &paths);
+            }
+        });
+        menu.append(&cut);
+        let rename = menu_item("Rename…", "F2");
+        let this = self.clone();
+        rename.connect_activate(move |_| {
+            if let Some(main) = this.main_window() {
+                main.rename_selection();
+            }
+        });
+        menu.append(&rename);
+        let in_trash = self.in_trash();
+        if in_trash {
+            let restore = menu_item("Restore from Trash", "");
+            let this = self.clone();
+            restore.connect_activate(move |_| {
+                if let Some(main) = this.main_window() {
+                    main.restore_selection();
+                }
+            });
+            menu.append(&restore);
+        }
+        let delete = menu_item(
+            if in_trash {
+                "Delete Permanently"
+            } else {
+                "Move to Trash"
+            },
+            "Delete",
+        );
+        let this = self.clone();
+        delete.connect_activate(move |_| {
+            if let Some(main) = this.main_window() {
+                main.delete_selection(in_trash);
+            }
+        });
+        menu.append(&delete);
+        menu.append(&gtk::SeparatorMenuItem::new());
+        let properties = menu_item("Properties", "");
+        let this = self.clone();
+        properties.connect_activate(move |_| {
+            let paths = this.selected_paths();
+            if let Some(path) = paths.first() {
+                show_properties(&this.window, path);
+            }
+        });
+        menu.append(&properties);
+        menu.show_all();
+        let _ = widget;
+        menu.popup_easy(event.button(), event.time());
+        glib::Propagation::Stop
+    }
+
+    fn activate_path(&self, tree_path: &TreePath) {
+        let Some(entry) = self.entry_at(tree_path) else {
+            return;
+        };
+        if entry.is_directory {
+            self.navigate_to(entry.path.clone(), true);
+        } else {
+            launch_path(Some(&self.window), &entry.path);
+        }
+    }
+
+    fn entry_at(&self, tree_path: &TreePath) -> Option<FileEntry> {
+        let index = tree_path.indices().first().copied()? as usize;
+        self.entries.borrow().get(index).cloned()
+    }
+
+    fn in_trash(&self) -> bool {
+        self.path.borrow().as_path() == TrashContext::default().files_dir()
+    }
+
+    fn selected_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        if self.stack.visible_child_name().as_deref() == Some("list") {
+            let (rows, model) = self.list_view.selection().selected_rows();
+            for path in rows {
+                if let Some(iter) = model.iter(&path) {
+                    if let Ok(value) = model.value(&iter, LIST_PATH_COLUMN).get::<String>() {
+                        if let Some(path) = bookmarks::uri_to_path(&value) {
+                            paths.push(path);
+                        }
+                    }
+                }
+            }
+        } else {
+            for tree_path in self.icon_view.selected_items() {
+                if let Some(iter) = self.icon_store.iter(&tree_path) {
+                    if let Ok(value) = self
+                        .icon_store
+                        .value(&iter, ICON_PATH_COLUMN)
+                        .get::<String>()
+                    {
+                        if let Some(path) = bookmarks::uri_to_path(&value) {
+                            paths.push(path);
+                        }
+                    }
+                }
+            }
+        }
+        paths
+    }
+
+    fn select_all(&self) {
+        if self.stack.visible_child_name().as_deref() == Some("list") {
+            self.list_view.selection().select_all();
+        } else {
+            self.icon_view.select_all();
+        }
+    }
+
+    fn navigate_to(&self, target: PathBuf, record_history: bool) {
+        let target = resolve_path_for(&self.path.borrow(), &target);
+        let metadata = match fs::metadata(&target) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                show_error(
+                    Some(&self.window),
+                    &format!("Cannot open {}: {error}", target.display()),
+                );
+                return;
+            }
+        };
+        if !metadata.is_dir() {
+            launch_path(Some(&self.window), &target);
+            return;
+        }
+
+        self.cancel_scan();
+        let generation = self.generation.get().wrapping_add(1);
+        self.generation.set(generation);
+        *self.path.borrow_mut() = target.clone();
+        self.search_mode.set(false);
+        self.search_pattern.borrow_mut().take();
+        *self.status_extra.borrow_mut() = None;
+        self.location.set_text(&target.to_string_lossy());
+        self.location.set_position(-1);
+
+        if record_history {
+            let mut history = self.history.borrow_mut();
+            let index = self.history_index.get();
+            if index + 1 < history.len() {
+                history.truncate(index + 1);
+            }
+            if history.last() != Some(&target) {
+                history.push(target.clone());
+                self.history_index.set(history.len().saturating_sub(1));
+            }
+        }
+        self.update_title();
+        self.load_directory(target, generation);
+    }
+
+    fn load_directory(&self, directory: PathBuf, generation: u64) {
+        self.clear_models();
+        self.set_status("Loading…");
+        let token = ScanCancellation::default();
+        *self.cancel.borrow_mut() = Some(token.clone());
+        let hidden = if self.hidden.get() {
+            let mut filter = HiddenFilter::default();
+            filter.set(true);
+            filter
+        } else {
+            HiddenFilter::default()
+        };
+        let sort = self.sort.get();
+        let page = self.clone();
+        let directory_for_error = directory.clone();
+        let (sender, receiver) = glib::MainContext::channel(glib::Priority::DEFAULT);
+        receiver.attach(None, move |result: Result<DirectoryScan, ScanError>| {
+            if page.generation.get() != generation || token2_cancelled(&page) {
+                return glib::ControlFlow::Break;
+            }
+            match result {
+                Ok(scan) => {
+                    let count = scan.entries.len();
+                    page.apply_entries(scan.entries, None);
+                    if count == 0 {
+                        page.set_status("Empty folder");
+                    }
+                }
+                Err(ScanError::Cancelled) => {}
+                Err(ScanError::Io(error)) => {
+                    page.set_status(&format!("Cannot read folder: {error}"));
+                    show_error(
+                        Some(&page.window),
+                        &format!("Cannot read {}: {error}", directory_for_error.display()),
+                    );
+                }
+            }
+            glib::ControlFlow::Break
+        });
+        thread::spawn(move || {
+            let result = scan_directory(&directory, hidden, sort, &token);
+            let _ = sender.send(result);
+        });
+    }
+
+    fn start_search(&self, pattern: String) {
+        let pattern = pattern.trim().to_owned();
+        if pattern.is_empty() {
+            self.reload();
+            return;
+        }
+        self.cancel_scan();
+        let generation = self.generation.get().wrapping_add(1);
+        self.generation.set(generation);
+        self.search_mode.set(true);
+        *self.search_pattern.borrow_mut() = Some(pattern.clone());
+        self.clear_models();
+        self.set_status(&format!("Searching for “{pattern}”…"));
+        self.update_title();
+
+        let root = self.path.borrow().clone();
+        let token = ScanCancellation::default();
+        *self.cancel.borrow_mut() = Some(token.clone());
+        let options = SearchOptions {
+            pattern,
+            case_sensitive: false,
+            show_hidden: self.hidden.get(),
+            max_depth: 64,
+            max_results: 20_000,
+            sort: self.sort.get(),
+        };
+        let page = self.clone();
+        let (sender, receiver) = glib::MainContext::channel(glib::Priority::DEFAULT);
+        receiver.attach(
+            None,
+            move |result: Result<search::SearchOutcome, search::SearchError>| {
+                if page.generation.get() != generation || token2_cancelled(&page) {
+                    return glib::ControlFlow::Break;
+                }
+                match result {
+                    Ok(outcome) => {
+                        let mut extra = format!(
+                            "Search results: {} item(s){}",
+                            outcome.entries.len(),
+                            if outcome.truncated {
+                                " (limit reached)"
+                            } else {
+                                ""
+                            }
+                        );
+                        if outcome.skipped_errors > 0 {
+                            extra.push_str(&format!(" — {} unreadable", outcome.skipped_errors));
+                        }
+                        page.apply_entries(outcome.entries, Some(extra));
+                    }
+                    Err(search::SearchError::Cancelled) => {}
+                    Err(search::SearchError::InvalidPattern) => {
+                        page.set_status("Invalid search pattern")
+                    }
+                    Err(search::SearchError::Io(error)) => {
+                        page.set_status(&format!("Search failed: {error}"))
+                    }
+                }
+                glib::ControlFlow::Break
+            },
+        );
+        thread::spawn(move || {
+            let result = search::search(&root, &options, &token);
+            let _ = sender.send(result);
+        });
+    }
+
+    fn apply_entries(&self, entries: Vec<FileEntry>, extra: Option<String>) {
+        self.clear_models();
+        *self.entries.borrow_mut() = entries;
+        {
+            let entries = self.entries.borrow();
+            let mut index = self.entry_index.borrow_mut();
+            index.clear();
+            index.reserve(entries.len());
+            for (position, entry) in entries.iter().enumerate() {
+                index.insert(entry.path.clone(), position);
+            }
+        }
+        self.populate_index.set(0);
+        *self.status_extra.borrow_mut() = extra;
+        let page = self.clone();
+        let generation = self.generation.get();
+        if page.entries.borrow().is_empty() {
+            page.update_status();
+            return;
+        }
+        glib::idle_add_local(move || {
+            if page.generation.get() != generation {
+                return glib::ControlFlow::Break;
+            }
+            let start = page.populate_index.get();
+            let total = page.entries.borrow().len();
+            let batch = if page.view_mode.get() == ViewMode::Thumbnail {
+                24
+            } else {
+                BATCH_SIZE
+            };
+            let end = (start + batch).min(total);
+            let entries = page.entries.borrow();
+            for entry in entries.iter().take(end).skip(start) {
+                page.append_row(entry);
+            }
+            drop(entries);
+            page.populate_index.set(end);
+            if end >= total {
+                page.update_status();
+                glib::ControlFlow::Break
+            } else {
+                page.set_status(&format!("Loading… {end}/{total}"));
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+
+    fn append_row(&self, entry: &FileEntry) {
+        let icon = load_icon(
+            &self.state,
+            entry,
+            self.view_mode.get() == ViewMode::Thumbnail,
+        );
+        let name = entry.name.to_string_lossy().into_owned();
+        let uri = bookmarks::path_to_uri(&entry.path);
+        let size = if entry.is_directory {
+            String::from("—")
+        } else {
+            format_size(entry.size)
+        };
+        let kind = type_description(entry);
+        let modified = entry
+            .modified
+            .map(format_time)
+            .unwrap_or_else(|| String::from("—"));
+
+        self.icon_store.insert_with_values(
+            None,
+            &[
+                (ICON_COLUMN as u32, &icon),
+                (ICON_NAME_COLUMN as u32, &name),
+                (ICON_PATH_COLUMN as u32, &uri),
+                (ICON_SIZE_COLUMN as u32, &size),
+                (ICON_TYPE_COLUMN as u32, &kind),
+                (ICON_MODIFIED_COLUMN as u32, &modified),
+            ],
+        );
+        self.list_store.insert_with_values(
+            None,
+            &[
+                (LIST_ICON_COLUMN as u32, &icon),
+                (LIST_NAME_COLUMN as u32, &name),
+                (LIST_SIZE_COLUMN as u32, &size),
+                (LIST_TYPE_COLUMN as u32, &kind),
+                (LIST_MODIFIED_COLUMN as u32, &modified),
+                (LIST_PATH_COLUMN as u32, &uri),
+            ],
+        );
+    }
+
+    fn clear_models(&self) {
+        self.icon_store.clear();
+        self.list_store.clear();
+        self.entries.borrow_mut().clear();
+        self.entry_index.borrow_mut().clear();
+        self.populate_index.set(0);
+    }
+
+    fn cancel_scan(&self) {
+        if let Some(token) = self.cancel.borrow_mut().take() {
+            token.cancel();
+        }
+    }
+
+    fn reload(&self) {
+        if self.search_mode.get() {
+            if let Some(pattern) = self.search_pattern.borrow().clone() {
+                self.start_search(pattern);
+            }
+        } else {
+            let path = self.path.borrow().clone();
+            let generation = self.generation.get().wrapping_add(1);
+            self.generation.set(generation);
+            self.load_directory(path, generation);
+        }
+    }
+
+    fn go_back(&self) {
+        let index = self.history_index.get();
+        if index == 0 {
+            return;
+        }
+        let target = self.history.borrow().get(index - 1).cloned();
+        if let Some(target) = target {
+            self.history_index.set(index - 1);
+            self.navigate_to(target, false);
+        }
+    }
+
+    fn go_forward(&self) {
+        let index = self.history_index.get();
+        let target = self.history.borrow().get(index + 1).cloned();
+        if let Some(target) = target {
+            self.history_index.set(index + 1);
+            self.navigate_to(target, false);
+        }
+    }
+
+    fn go_up(&self) {
+        let parent = self.path.borrow().parent().map(Path::to_path_buf);
+        if let Some(parent) = parent {
+            self.navigate_to(parent, true);
+        }
+    }
+
+    fn set_hidden(&self, enabled: bool) {
+        if self.hidden.get() == enabled {
+            return;
+        }
+        self.hidden.set(enabled);
+        self.reload();
+    }
+
+    fn set_sort(&self, sort: SortOptions) {
+        self.sort.set(sort);
+        {
+            let mut config = self.state.config.borrow_mut();
+            config.sort = sort;
+        }
+        self.state.save_config();
+        self.reload();
+    }
+
+    fn set_view_mode(&self, mode: ViewMode) {
+        let previous = self.view_mode.get();
+        if previous == mode {
+            return;
+        }
+        self.view_mode.set(mode);
+        self.state.config.borrow_mut().view_mode = mode;
+        self.state.save_config();
+        self.apply_view_mode();
+        if previous == ViewMode::Thumbnail || mode == ViewMode::Thumbnail {
+            self.reload();
+        }
+    }
+
+    fn apply_view_mode(&self) {
+        let mode = self.view_mode.get();
+        if mode == ViewMode::Icon || mode == ViewMode::Thumbnail {
+            self.stack.set_visible_child_name("icons");
+            self.icon_view
+                .set_item_width(if mode == ViewMode::Thumbnail { 128 } else { 96 });
+        } else {
+            self.stack.set_visible_child_name("list");
+        }
+        self.apply_config_visibility();
+        self.update_selection_status();
+    }
+
+    fn apply_config_visibility(&self) {
+        let config = self.state.config.borrow();
+        self.path_row.set_visible(config.show_location_bar);
+        let single_click = config.single_click;
+        drop(config);
+        self.icon_view.set_activate_on_single_click(single_click);
+        self.list_view.set_activate_on_single_click(single_click);
+    }
+
+    fn update_title(&self) {
+        let label = if self.search_mode.get() {
+            format!(
+                "Search: {}",
+                self.search_pattern.borrow().as_deref().unwrap_or("")
+            )
+        } else {
+            let path = self.path.borrow();
+            if path.as_path() == Path::new("/") {
+                "File System".to_owned()
+            } else {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned())
+            }
+        };
+        self.tab_label.set_text(&label);
+        self.tab_label
+            .set_tooltip_text(Some(&self.path.borrow().to_string_lossy()));
+        if self.is_active.get() {
+            self.window.set_title(&format!("{label} — PCManFM Rust"));
+        }
+    }
+
+    fn set_status(&self, text: &str) {
+        *self.status_text.borrow_mut() = text.to_owned();
+        if self.is_active.get() {
+            self.status.set_text(text);
+        }
+    }
+
+    fn show_status(&self) {
+        self.update_status();
+    }
+
+    fn update_status(&self) {
+        let count = self.entries.borrow().len();
+        let base = if let Some(extra) = self.status_extra.borrow().as_ref() {
+            format!("{extra} — {count} item(s)")
+        } else {
+            format!("{count} item(s)")
+        };
+        let selected = self.selected_paths();
+        let text = if selected.is_empty() {
+            base
+        } else {
+            let entries = self.entries.borrow();
+            let index = self.entry_index.borrow();
+            let mut total = 0u64;
+            let mut selected_count = 0usize;
+            for path in &selected {
+                if let Some(position) = index.get(path) {
+                    let entry = &entries[*position];
+                    if !entry.is_directory {
+                        total = total.saturating_add(entry.size);
+                    }
+                    selected_count += 1;
+                }
+            }
+            format!(
+                "{base} — {selected_count} selected ({})",
+                format_size(total)
+            )
+        };
+        self.set_status(&text);
+    }
+
+    fn update_selection_status(&self) {
+        if self.is_active.get() {
+            self.update_status();
+        }
+    }
+
+    fn spawn_operation<F>(&self, label: &str, operation: F)
+    where
+        F: FnOnce() -> Result<String, String> + Send + 'static,
+    {
+        self.set_status(label);
+        let page = self.clone();
+        let (sender, receiver) = glib::MainContext::channel(glib::Priority::DEFAULT);
+        receiver.attach(None, move |result: Result<String, String>| {
+            match result {
+                Ok(message) => {
+                    page.set_status(&message);
+                    page.reload();
+                }
+                Err(error) => {
+                    page.set_status("Operation failed");
+                    show_error(Some(&page.window), &error);
+                }
+            }
+            glib::ControlFlow::Break
+        });
+        thread::spawn(move || {
+            let _ = sender.send(operation());
+        });
+    }
+}
+
+fn token2_cancelled(page: &BrowserPage) -> bool {
+    page.cancel
+        .borrow()
+        .as_ref()
+        .map(ScanCancellation::is_cancelled)
+        .unwrap_or(false)
+}
+
+fn add_column(view: &TreeView, title: &str, icon_column: i32, text_column: i32, expand: bool) {
+    let column = TreeViewColumn::new();
+    column.set_title(title);
+    column.set_expand(expand);
+    column.set_resizable(true);
+    if icon_column >= 0 {
+        let icon = CellRendererPixbuf::new();
+        gtk::prelude::CellLayoutExt::pack_start(&column, &icon, false);
+        gtk::prelude::CellLayoutExt::add_attribute(&column, &icon, "pixbuf", icon_column);
+    }
+    let text = CellRendererText::new();
+    text.set_ellipsize(pango::EllipsizeMode::End);
+    gtk::prelude::CellLayoutExt::pack_start(&column, &text, true);
+    gtk::prelude::CellLayoutExt::add_attribute(&column, &text, "text", text_column);
+    view.append_column(&column);
+}
+
+fn toolbar_button(icon: &str, tooltip: &str) -> Button {
+    let button = Button::from_icon_name(Some(icon), IconSize::Button);
+    button.set_relief(ReliefStyle::None);
+    button.set_focus_on_click(false);
+    button.set_tooltip_text(Some(tooltip));
+    button.style_context().add_class("flat");
+    button
+}
+
+fn menu_item(label: &str, accelerator: &str) -> gtk::MenuItem {
+    let item = gtk::MenuItem::with_label(label);
+    if !accelerator.is_empty() {
+        item.set_tooltip_text(Some(accelerator));
+    }
+    item
+}
+
+fn add_place(store: &ListStore, theme: &gtk::IconTheme, label: &str, path: &Path, icon_name: &str) {
+    let icon = load_theme_icon(theme, icon_name, 16)
+        .or_else(|| load_theme_icon(theme, "folder", 16))
+        .unwrap_or_else(|| blank_pixbuf(16));
+    let uri = bookmarks::path_to_uri(path);
+    store.insert_with_values(None, &[(0, &icon), (1, &label), (2, &uri)]);
+}
+
+fn sidebar_contains(store: &ListStore, path: &Path) -> bool {
+    let uri = bookmarks::path_to_uri(path);
+    // Index-based iteration avoids relying on `iter_next` mutating a borrowed
+    // `TreeIter`; that pattern was observed to spin under release builds.
+    let count = store.iter_n_children(None);
+    for index in 0..count.max(0) {
+        let Some(current) = store.iter_nth_child(None, index) else {
+            break;
+        };
+        if store.value(&current, 2).get::<String>().ok().as_deref() == Some(uri.as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn load_theme_icon(theme: &gtk::IconTheme, name: &str, size: i32) -> Option<gdk_pixbuf::Pixbuf> {
+    theme
+        .load_icon(name, size, gtk::IconLookupFlags::empty())
+        .ok()
+        .flatten()
+}
+
+fn load_icon(state: &AppState, entry: &FileEntry, thumbnail: bool) -> gdk_pixbuf::Pixbuf {
+    if thumbnail && !entry.is_directory && is_image(&entry.path) {
+        let cached = state
+            .thumbnail_cache
+            .borrow()
+            .get(&entry.path)
+            .filter(|(modified, _)| *modified == entry.modified)
+            .map(|(_, pixbuf)| pixbuf.clone());
+        if let Some(pixbuf) = cached {
+            return pixbuf;
+        }
+        if let Ok(pixbuf) = gdk_pixbuf::Pixbuf::from_file_at_scale(&entry.path, 96, 96, true) {
+            let mut cache = state.thumbnail_cache.borrow_mut();
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            cache.insert(entry.path.clone(), (entry.modified, pixbuf.clone()));
+            return pixbuf;
+        }
+    }
+    let name = icon_name_for(entry);
+    let size = if thumbnail { 48 } else { 32 };
+    let theme = &state.icon_theme;
+    load_theme_icon(theme, name, size)
+        .or_else(|| load_theme_icon(theme, "text-x-generic", size))
+        .or_else(|| load_theme_icon(theme, "folder", size))
+        .unwrap_or_else(|| blank_pixbuf(size))
+}
+
+fn blank_pixbuf(size: i32) -> gdk_pixbuf::Pixbuf {
+    let pixbuf = gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, true, 8, size, size)
+        .expect("pixbuf allocation cannot fail for small icons");
+    pixbuf.fill(0xffffff00);
+    pixbuf
+}
+
+fn icon_name_for(entry: &FileEntry) -> &'static str {
+    if entry.kind == EntryKind::Symlink && entry.is_directory {
+        return "folder-symbolic";
+    }
+    if entry.kind == EntryKind::Symlink {
+        return "emblem-symbolic-link";
+    }
+    if entry.is_directory {
+        return "folder";
+    }
+    let extension = entry
+        .path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "tif" | "tiff" | "ico" => {
+            "image-x-generic"
+        }
+        "mp3" | "flac" | "ogg" | "wav" | "m4a" | "opus" | "aac" => "audio-x-generic",
+        "mp4" | "mkv" | "avi" | "webm" | "mov" | "mpg" | "mpeg" => "video-x-generic",
+        "pdf" => "application-pdf",
+        "zip" | "tar" | "gz" | "xz" | "bz2" | "7z" | "rar" | "zst" => "package-x-generic",
+        "txt" | "md" | "log" | "ini" | "conf" | "cfg" => "text-x-generic",
+        "rs" | "c" | "h" | "cpp" | "py" | "js" | "ts" | "sh" | "html" | "css" | "json" | "toml"
+        | "yaml" | "yml" => "text-x-generic",
+        "deb" | "rpm" | "pkg" | "appimage" => "application-x-executable",
+        _ => "text-x-generic",
+    }
+}
+
+fn is_image(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "tif" | "tiff" | "ico"
+    )
+}
+
+fn type_description(entry: &FileEntry) -> String {
+    match entry.kind {
+        EntryKind::Directory => "Folder".to_owned(),
+        EntryKind::Symlink if entry.is_directory => "Link to folder".to_owned(),
+        EntryKind::Symlink => "Link".to_owned(),
+        EntryKind::Other => "Special file".to_owned(),
+        EntryKind::File => entry
+            .path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| format!("{} file", extension.to_ascii_uppercase()))
+            .unwrap_or_else(|| "File".to_owned()),
+    }
+}
+
+fn format_size(size: u64) -> String {
+    if size < 1024 {
+        return format!("{size} B");
+    }
+    let units = ["KiB", "MiB", "GiB", "TiB", "PiB"];
+    let mut value = size as f64;
+    let mut unit = 0usize;
+    while value >= 1024.0 && unit + 1 < units.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", units[unit])
+}
+
+fn format_time(time: SystemTime) -> String {
+    let seconds = time
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_secs() as i64);
+    let Some(seconds) = seconds else {
+        return "—".to_owned();
+    };
+    match glib::DateTime::from_unix_local(seconds) {
+        Ok(date) => date
+            .format("%Y-%m-%d %H:%M")
+            .map(|value| value.to_string())
+            .unwrap_or_else(|_| "—".into()),
+        Err(_) => "—".to_owned(),
+    }
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+fn window_default_path(config: &AppConfig) -> PathBuf {
+    config
+        .get("last_folder")
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .unwrap_or_else(home_dir)
+}
+
+fn resolve_path(path: &Path) -> PathBuf {
+    let path = expand_tilde(path);
+    if path.is_absolute() {
+        path
+    } else {
+        env::current_dir()
+            .map(|cwd| cwd.join(&path))
+            .unwrap_or(path)
+    }
+}
+
+fn resolve_path_for(current: &Path, path: &Path) -> PathBuf {
+    let path = expand_tilde(path);
+    if path.is_absolute() {
+        path
+    } else if path == Path::new("~") {
+        home_dir()
+    } else {
+        current.join(path)
+    }
+}
+
+fn expand_tilde(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if text == "~" {
+        home_dir()
+    } else if let Some(rest) = text.strip_prefix("~/") {
+        home_dir().join(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn parse_wallpaper_mode(mode: &str) -> crate::config::WallpaperMode {
+    match mode {
+        "color" => crate::config::WallpaperMode::Color,
+        "stretch" => crate::config::WallpaperMode::Stretch,
+        "fit" => crate::config::WallpaperMode::Fit,
+        "center" => crate::config::WallpaperMode::Center,
+        "tile" => crate::config::WallpaperMode::Tile,
+        "crop" => crate::config::WallpaperMode::Crop,
+        "screen" => crate::config::WallpaperMode::Screen,
+        _ => crate::config::WallpaperMode::Fill,
+    }
+}
+
+fn set_clipboard_paths(window: &ApplicationWindow, paths: &[PathBuf]) {
+    let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+    let text = paths
+        .iter()
+        .map(|path| bookmarks::path_to_uri(path))
+        .collect::<Vec<_>>()
+        .join("\n");
+    clipboard.set_text(&text);
+    let _ = window;
+}
+
+fn launch_path(parent: Option<&ApplicationWindow>, path: &Path) {
+    let uri = bookmarks::path_to_uri(path);
+    if let Err(error) = gtk::show_uri_on_window(parent, &uri, gtk::current_event_time()) {
+        show_error(parent, &format!("Cannot open {}: {error}", path.display()));
+    }
+}
+
+fn show_error(parent: Option<&ApplicationWindow>, message: &str) {
+    let dialog = MessageDialog::new(
+        parent,
+        DialogFlags::MODAL,
+        MessageType::Error,
+        gtk::ButtonsType::Close,
+        message,
+    );
+    dialog.set_title("PCManFM Rust");
+    dialog.run();
+    dialog.close();
+}
+
+fn confirm_dialog(parent: &ApplicationWindow, message: &str) -> bool {
+    let dialog = MessageDialog::new(
+        Some(parent),
+        DialogFlags::MODAL,
+        MessageType::Question,
+        gtk::ButtonsType::Cancel,
+        message,
+    );
+    dialog.set_title("PCManFM Rust");
+    dialog.add_button("Continue", ResponseType::Ok);
+    let response = dialog.run();
+    dialog.close();
+    response == ResponseType::Ok
+}
+
+fn ask_text(
+    parent: &ApplicationWindow,
+    title: &str,
+    prompt: &str,
+    initial: &str,
+) -> Option<String> {
+    let dialog = gtk::Dialog::with_buttons(
+        Some(title),
+        Some(parent),
+        DialogFlags::MODAL,
+        &[("Cancel", ResponseType::Cancel), ("OK", ResponseType::Ok)],
+    );
+    dialog.set_default_size(360, 100);
+    let content = dialog.content_area();
+    let label = Label::new(Some(prompt));
+    label.set_halign(Align::Start);
+    let entry = Entry::new();
+    entry.set_text(initial);
+    entry.set_activates_default(true);
+    entry.select_region(0, -1);
+    content.add(&label);
+    content.add(&entry);
+    dialog.show_all();
+    dialog.set_default_response(ResponseType::Ok);
+    let response = dialog.run();
+    let text = entry.text().to_string();
+    dialog.close();
+    if response == ResponseType::Ok {
+        Some(text)
+    } else {
+        None
+    }
+}
+
+fn show_properties(parent: &ApplicationWindow, path: &Path) {
+    let metadata = fs::symlink_metadata(path);
+    let text = match metadata {
+        Ok(metadata) => {
+            let kind = if metadata.is_dir() {
+                "Folder"
+            } else if metadata.file_type().is_symlink() {
+                "Symbolic link"
+            } else {
+                "File"
+            };
+            let size = if metadata.is_dir() {
+                "—".to_owned()
+            } else {
+                format_size(metadata.len())
+            };
+            let modified = metadata
+                .modified()
+                .map(format_time)
+                .unwrap_or_else(|_| "—".into());
+            let readonly = if metadata.permissions().readonly() {
+                "yes"
+            } else {
+                "no"
+            };
+            format!(
+                "Name: {}\nLocation: {}\nType: {}\nSize: {}\nModified: {}\nRead-only: {}",
+                path.file_name().unwrap_or_default().to_string_lossy(),
+                path.parent()
+                    .map(|parent| parent.display().to_string())
+                    .unwrap_or_default(),
+                kind,
+                size,
+                modified,
+                readonly
+            )
+        }
+        Err(error) => format!("Cannot read properties: {error}"),
+    };
+    let dialog = MessageDialog::new(
+        Some(parent),
+        DialogFlags::MODAL,
+        MessageType::Info,
+        gtk::ButtonsType::Close,
+        &text,
+    );
+    dialog.set_title("Properties");
+    dialog.run();
+    dialog.close();
+}
+
+fn show_preferences_dialog(state: &AppState, parent: Option<&ApplicationWindow>) {
+    let fallback = state.last_window().map(|window| window.window.clone());
+    let parent = parent.or(fallback.as_ref());
+    let dialog = gtk::Dialog::with_buttons(
+        Some("Preferences"),
+        parent,
+        DialogFlags::MODAL,
+        &[("Close", ResponseType::Close)],
+    );
+    dialog.set_default_size(420, 260);
+    let content = dialog.content_area();
+    content.set_spacing(8);
+    content.set_margin(12);
+
+    let config = state.config.borrow();
+    let hidden = gtk::CheckButton::with_label("Show hidden files");
+    hidden.set_active(
+        state
+            .last_window()
+            .and_then(|window| window.active_page())
+            .map(|page| page.hidden.get())
+            .unwrap_or(false),
+    );
+    let use_trash = gtk::CheckButton::with_label("Move deleted files to Trash");
+    use_trash.set_active(config.use_trash);
+    let confirm_delete = gtk::CheckButton::with_label("Ask before deleting");
+    confirm_delete.set_active(config.confirm_delete);
+    let single_click = gtk::CheckButton::with_label("Open items with a single click");
+    single_click.set_active(config.single_click);
+    let show_sidebar = gtk::CheckButton::with_label("Show side pane");
+    show_sidebar.set_active(config.show_side_pane);
+    let show_toolbar = gtk::CheckButton::with_label("Show toolbar buttons");
+    show_toolbar.set_active(config.show_toolbar);
+    let show_location = gtk::CheckButton::with_label("Show location bar");
+    show_location.set_active(config.show_location_bar);
+    let show_status = gtk::CheckButton::with_label("Show status bar");
+    show_status.set_active(config.show_statusbar);
+    let show_tabs = gtk::CheckButton::with_label("Always show tab bar");
+    show_tabs.set_active(config.show_tabs);
+    for button in [
+        &hidden,
+        &use_trash,
+        &confirm_delete,
+        &single_click,
+        &show_sidebar,
+        &show_toolbar,
+        &show_location,
+        &show_status,
+        &show_tabs,
+    ] {
+        content.add(button);
+    }
+    let note = Label::new(Some(
+        "These preferences are stored in the current PCManFM profile.",
+    ));
+    note.set_line_wrap(true);
+    note.set_halign(Align::Start);
+    note.style_context().add_class("dim-label");
+    content.add(&note);
+    drop(config);
+
+    dialog.show_all();
+    dialog.run();
+    let mut config = state.config.borrow_mut();
+    config.use_trash = use_trash.is_active();
+    config.confirm_delete = confirm_delete.is_active();
+    config.single_click = single_click.is_active();
+    config.show_side_pane = show_sidebar.is_active();
+    config.show_toolbar = show_toolbar.is_active();
+    config.show_location_bar = show_location.is_active();
+    config.show_statusbar = show_status.is_active();
+    config.show_tabs = show_tabs.is_active();
+    drop(config);
+    dialog.close();
+    state.save_config();
+
+    for window in state.windows.borrow().iter() {
+        window.apply_config_visibility();
+        for page in window.pages.borrow().iter().cloned().collect::<Vec<_>>() {
+            page.set_hidden(hidden.is_active());
+        }
+    }
+}
+
+fn create_desktop_window(state: AppState) -> ApplicationWindow {
+    let window = ApplicationWindow::builder()
+        .application(&state.app)
+        .title("PCManFM Desktop")
+        .decorated(false)
+        .skip_taskbar_hint(true)
+        .skip_pager_hint(true)
+        .build();
+    window.set_type_hint(gdk::WindowTypeHint::Desktop);
+    window.set_keep_below(true);
+    window.set_accept_focus(false);
+    let desktop_dir = home_dir().join("Desktop");
+    let store = ListStore::new(&[
+        gdk_pixbuf::Pixbuf::static_type(),
+        glib::Type::STRING,
+        glib::Type::STRING,
+    ]);
+    let view = IconView::with_model(&store);
+    view.set_text_column(1);
+    view.set_pixbuf_column(0);
+    view.set_selection_mode(SelectionMode::Single);
+    view.set_item_width(112);
+    view.set_spacing(10);
+    gtk::prelude::WidgetExt::set_margin(&view, 20);
+    view.set_activate_on_single_click(false);
+
+    if desktop_dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(&desktop_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let icon = match entry.metadata() {
+                    Ok(metadata) if metadata.is_dir() => {
+                        load_theme_icon(&state.icon_theme, "folder", 48)
+                            .unwrap_or_else(|| blank_pixbuf(48))
+                    }
+                    _ => load_theme_icon(&state.icon_theme, "text-x-generic", 48)
+                        .unwrap_or_else(|| blank_pixbuf(48)),
+                };
+                let uri = bookmarks::path_to_uri(&path);
+                store.insert_with_values(None, &[(0, &icon), (1, &name), (2, &uri)]);
+            }
+        }
+    }
+
+    let this_store = store.clone();
+    let this_window = window.clone();
+    view.connect_item_activated(move |_, tree_path| {
+        if let Some(iter) = this_store.iter(tree_path) {
+            if let Ok(uri) = this_store.value(&iter, 2).get::<String>() {
+                if let Some(path) = bookmarks::uri_to_path(&uri) {
+                    if path.is_dir() {
+                        let _ = gtk::show_uri_on_window(
+                            Some(&this_window),
+                            &bookmarks::path_to_uri(&path),
+                            0,
+                        );
+                    } else {
+                        launch_path(Some(&this_window), &path);
+                    }
+                }
+            }
+        }
+    });
+
+    let background = gtk::EventBox::new();
+    background.add(&view);
+    let config = state.config.borrow();
+    if let Some(wallpaper) = &config.wallpaper {
+        if let Ok(pixbuf) = gdk_pixbuf::Pixbuf::from_file(wallpaper) {
+            let image = gtk::Image::from_pixbuf(Some(&pixbuf));
+            image.set_halign(Align::Fill);
+            image.set_valign(Align::Fill);
+            let overlay = gtk::Overlay::new();
+            overlay.add(&image);
+            overlay.add_overlay(&background);
+            window.add(&overlay);
+            window.show_all();
+            return window;
+        }
+    }
+    window.add(&background);
+    window.show_all();
+    window
+}
+
+fn dispatch_ipc_request(state: &AppState, request: IpcRequest) {
+    let mut arguments: Vec<OsString> = Vec::with_capacity(request.arguments.len());
+    for argument in &request.arguments {
+        arguments.push(OsString::from(argument));
+    }
+    let parsed = crate::cli::parse_args(arguments);
+    let Ok(crate::cli::CliAction::Run(options)) = parsed else {
+        return;
+    };
+    if options.desktop_off {
+        state.close_desktop();
+        return;
+    }
+    if options.desktop || options.one_screen {
+        state.show_desktop();
+    }
+    if options.desktop_pref || options.show_pref.is_some() {
+        state.show_preferences(None);
+    }
+    if options.set_wallpaper.is_some() || options.wallpaper_mode.is_some() {
+        let mut config = state.config.borrow_mut();
+        if let Some(wallpaper) = options.set_wallpaper {
+            config.wallpaper = Some(wallpaper);
+        }
+        if let Some(mode) = options.wallpaper_mode {
+            config.wallpaper_mode = parse_wallpaper_mode(&mode);
+        }
+        drop(config);
+        state.save_config();
+    }
+
+    let mut paths = options.directories;
+    for path in &mut paths {
+        if path.is_relative() {
+            *path = request.cwd.join(&*path);
+        }
+    }
+    let wants_desktop = options.desktop || options.one_screen;
+    if !paths.is_empty() {
+        let new_window = options.new_window || options.desktop;
+        state.open_paths(paths, new_window);
+    } else if options.new_window {
+        state.open_paths(vec![window_default_path(&state.config.borrow())], true);
+    } else if !wants_desktop && !options.desktop_pref && options.show_pref.is_none() {
+        if let Some(window) = state.last_window() {
+            window.window.present();
+        } else {
+            state.open_paths(vec![home_dir()], false);
+        }
+    } else if let Some(window) = state.last_window() {
+        window.window.present();
+    }
+
+    if options.find_files {
+        if let Some(window) = state.last_window() {
+            window.show_search();
+        }
+    }
+}

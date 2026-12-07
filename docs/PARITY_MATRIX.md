@@ -1,73 +1,85 @@
 # PCManFM parity matrix
 
-Behavioral reference: [`kafudz/pcmanfm`](https://github.com/kafudz/pcmanfm),
-a fork of `lxde/pcmanfm`. The reference build currently declares C modules for
-the main process, settings, window/UI, tabs, desktop, volumes, preferences,
+Behavioral reference: [`kafudz/pcmanfm`](https://github.com/kafudz/pcmanfm), a
+hardened fork of `lxde/pcmanfm`. The reference build declares C modules for the
+main process, settings, window/UI, tabs, desktop, volumes, preferences,
 single-instance IPC, and server connection. The reference manual additionally
 documents the CLI, desktop manager, wallpapers, and profile files.
 
-Status legend: **Core** = Rust behavior exists but not integrated into a UI;
-**Partial** = only part of the contract exists; **Open** = not implemented.
+Status legend: **Core** = Rust behavior exists and is integrated into the GTK
+application; **Partial** = a useful subset exists; **Open** = not implemented.
 
 | Reference subsystem | Rust target | Status | Remaining parity work |
 |---|---|---:|---|
-| `pcmanfm.c` | `main.rs`, `cli.rs` | Partial | daemon lifecycle, dispatch, X screen/role integration |
-| `app-config.c` | `config.rs` | Partial | full profile schema, migration, GKeyFile compatibility |
-| `main-win.c` | `ui/window.rs` (planned) | Open | GTK application, windows, actions, lifecycle |
-| `modern-ui.c` | `ui/theme.rs` (planned) | Open | GTK 3 compact presentation and theme-adaptive styling |
-| `tab-page.c` | `model.rs`, `ui/tab.rs` (planned) | Core | tab lifecycle, view state, selection/status plugins |
-| `desktop.c` | `desktop/` (planned) | Open | desktop icons, position persistence, multi-monitor support |
-| `volume-manager.c` | `volume/` (planned) | Open | mount/unmount/eject, removable media monitoring |
-| `pref.c` | `ui/preferences.rs` (planned) | Open | preferences pages and persistent settings |
-| `single-inst.c` | `ipc.rs`, `ipc/server.rs` (planned) | Partial | Unix socket, nonblocking clients, dispatch, peer lifecycle |
-| `connect-server.c` | `vfs/remote.rs` (planned) | Open | SFTP/SMB/FTP credentials and network locations |
-| File view / libfm | `model.rs`, `ops.rs` | Partial | thumbnails, MIME, icon/list views, DnD/XDS, permissions |
-| Search | `search/` (planned) | Open | recursive search, cancellation, UI and result activation |
-| Trash | `trash/` (planned) | Open | freedesktop.org Trash spec, cross-filesystem rules, restore |
-| Packaging/resources | `PKGBUILD`, `data/` (planned) | Partial | desktop files, icons, man page, translations, schemas |
+| `pcmanfm.c` | `main.rs`, `cli.rs`, `ui.rs` | Partial | daemon lifecycle, X screen/role handling, exact activation policy |
+| `app-config.c` | `config.rs` | Partial | full upstream key set, migration, exact GKeyFile quirks |
+| `main-win.c` | `ui.rs` | Partial | split panes, full action/menu surface, window roles |
+| `modern-ui.c` | `ui.rs` | Partial | theme-adaptive compact mode and exact spacing/toolbar layout |
+| `tab-page.c` | `model.rs`, `ui.rs` | Partial | split views, per-tab sort/view state, selection plugins |
+| `desktop.c` | `ui.rs` (`create_desktop_window`) | Partial | icon positions, desktop file actions, multi-monitor, proper wallpaper scaling |
+| `volume-manager.c` | volume module (planned) | Open | mount/unmount/eject, removable-media monitoring |
+| `pref.c` | `ui.rs` (`show_preferences_dialog`) | Partial | tabbed preference pages and desktop preferences |
+| `single-inst.c` | `ipc.rs`, `ui.rs` | Core | peer lifecycle parity and broader request coverage |
+| `connect-server.c` | remote VFS module (planned) | Open | SFTP/SMB/FTP credentials and network locations |
+| File view / libfm | `model.rs`, `ops.rs`, `ui.rs` | Partial | DnD/XDS, libfm MIME actions, permissions UI, full thumbnail cache |
+| Search | `search.rs`, `ui.rs` | Core | recursive search UI, cancellation, result activation |
+| Trash | `trash.rs`, `ui.rs` | Core | freedesktop.org Trash, cross-filesystem moves, restore, empty |
+| Bookmarks | `bookmarks.rs`, `ui.rs` | Core | GTK bookmark file read/write and sidebar integration |
+| Packaging/resources | `PKGBUILD`, `data/` | Partial | desktop entry, man page, icons, translations, schemas |
 
-## Reference-specific hardening that must be retained
+## Reference-specific hardening retained
 
-The current C fork's `PATCH-NOTES.md` documents these requirements:
+`PATCH-NOTES.md` in the reference fork documents these requirements:
 
-1. IPC must handle split newline-framed reads; use nonblocking clients and
-   bounded records/requests/argument counts; malformed requests must not abort
-   the application.
-2. Closing a tab or window must disconnect callbacks for every view, including
-   secondary split panes, and release active-view ownership.
-3. Selection/status code must tolerate null or empty snapshots during model
-   updates, avoid running plugins without a selection, and guard aggregate
-   size arithmetic against overflow.
-4. GTK 3 styling must remain theme-adaptive and scoped so GTK 2 compatibility
-   is not unintentionally changed.
+1. IPC handles split newline-framed reads, nonblocking clients, bounded
+   records/requests/argument counts, and malformed requests without aborting.
+2. Closing a tab or window disconnects callbacks for every view and releases
+   active-view ownership.
+3. Selection/status code tolerates empty snapshots during model updates, avoids
+   plugins without a selection, and guards aggregate size arithmetic.
+4. GTK 3 styling remains theme-adaptive and scoped.
 
-The current Rust IPC module implements only the encoding/validation limits.
-The UI lifecycle and dispatch work are still open.
+The current Rust implementation addresses the first three points and uses
+scoped CSS for the fourth.
+
+## Implemented GTK surface
+
+- Header navigation, search revealer, and application menu.
+- Tabbed browsing with close buttons and editable location bar.
+- Icon, compact (list-backed), detailed-list, and image-thumbnail views.
+- Sidebar places and GTK bookmarks.
+- Asynchronous scans with stale-result rejection and idle batching.
+- Copy, cut, paste, rename, new folder, Trash, restore, permanent delete,
+  properties, empty Trash, hidden-file toggle, sorting, and preferences.
+- Single-instance forwarding for paths, `--new-win`, `--find-files`,
+  `--desktop`, `--desktop-off`, `--desktop-pref`, and wallpaper options.
+- Minimal desktop window with `~/Desktop` items and a wallpaper background.
 
 ## Implementation sequence
 
-1. **Safe core** (current): profile parsing, filters, directory model, operations,
-   CLI parsing, bounded IPC records.
-2. **File-operation correctness**: trash/restore, conflict resolution,
-   recursive search, metadata caching/invalidation, operation cancellation.
-3. **GTK application shell**: windows, tabs, split panes, selection ownership,
-   keyboard actions, menus and toolbar.
-4. **File-view parity**: icon/details modes, thumbnails, MIME associations,
-   drag-and-drop/XDS, bookmarks and non-UTF-8 paths.
-5. **Desktop and devices**: desktop icon manager, independent monitor layouts,
-   wallpaper behavior, volume monitoring and mount/eject.
-6. **Integration and release**: remote VFS, preferences, translations,
-   single-instance socket server, desktop entries, man page, Arch package.
+1. **Safe core** — complete: profile parsing, filters, directory model,
+   operations, CLI parsing, bounded IPC records.
+2. **File-operation correctness** — complete for local files: trash/restore,
+   conflict-safe copy/move, recursive search, cancellation.
+3. **GTK application shell** — current: windows, tabs, selection ownership,
+   keyboard actions, menus, toolbar, preferences.
+4. **File-view parity** — in progress: icon/details/thumbnail modes done;
+   DnD/XDS, MIME actions, permissions, and a thumbnail cache remain.
+5. **Desktop and devices** — partial: basic desktop window and wallpaper;
+   icon positions, monitor layouts, volume monitoring remain.
+6. **Integration and release** — in progress: local single-instance dispatch
+   done; remote VFS, translations, desktop entry, man page, and packaging
+   polish remain.
 
 ## Performance and safety gates
 
 - No polling loop or idle wakeups when no work is pending.
-- Directory scans are cancellable; stale scans must be discarded after navigation.
-- Directory reads and metadata work must not block the GTK main thread.
-- All asynchronous result queues must be bounded and coalesce redundant updates.
-- No file operation may overwrite an existing path without an explicit policy.
-- Symlinks must be classified with `symlink_metadata`; traversal must not
-  accidentally follow links.
-- Before claiming parity, compare cold-open latency, 10k/100k-entry folders,
-  idle CPU, memory after repeated navigation, selection updates, and lifecycle
-  behavior against the same target machine and dataset.
+- Directory scans are cancellable; stale scans are discarded after navigation.
+- Directory reads and metadata work do not block the GTK main thread.
+- Asynchronous result queues are bounded and inserted into views in batches.
+- No file operation overwrites an existing path without an explicit policy.
+- Symlinks are classified with `symlink_metadata`; recursive traversal does not
+  follow links.
+- Before claiming full parity, compare cold-open latency, 10k/100k-entry
+  folders, idle CPU, memory after repeated navigation, selection updates, and
+  lifecycle behavior against the same target machine and dataset.

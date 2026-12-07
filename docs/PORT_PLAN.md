@@ -33,4 +33,9 @@ A release is not a Rust-only rewrite while the application links to libfm/libfm-
 - Compare to baseline on same machine and dataset; do not claim performance wins without measurements.
 
 ## Status
-This is a buildable Rust library foundation, **not yet a PCManFM replacement**. No GUI, file manager process, desktop manager or VFS is shipped in this phase. The remaining modules are listed above; claiming the full conversion now would be misleading.
+Phases 0–4 are represented in the tree: the safe core, config/profile model,
+cancellable directory model, GTK 3 application shell, tabs, views, local file
+operations, search, Trash, bookmarks, preferences, and single-instance IPC.
+Phase 5 is partially complete (minimal desktop and wallpaper); volume management,
+full desktop behavior, remote VFS, DnD/XDS, and localization remain open. This is
+a usable local file manager, not yet a full PCManFM replacement.

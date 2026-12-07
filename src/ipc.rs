@@ -1,12 +1,31 @@
-//! Bounded IPC framing primitives corresponding to the target's hardened
-//! single-instance protocol. Socket lifecycle and GUI dispatch are separate
-//! integration work; this module is deliberately transport-independent.
+//! Single-instance IPC for the Rust file manager.
+//!
+//! The transport is a Unix stream socket with the same family of hardening
+//! requirements as the target C implementation: newline framing survives split
+//! reads, every record/request is bounded, malformed control bytes are
+//! discarded, and a bad peer can never abort the application.
+//!
+//! The first two records are the peer working directory and screen number;
+//! remaining records are command-line arguments for the live instance.
 
-use std::io;
+use std::{
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
 
 pub const MAX_RECORD_BYTES: usize = 1024 * 1024;
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_ARGUMENTS: usize = 4096;
+const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IpcError {
@@ -16,13 +35,19 @@ pub enum IpcError {
     InvalidControlByte,
     InvalidUtf8,
     MissingFinalNewline,
+    InvalidScreen,
 }
 
 impl IpcError {
     pub fn as_io_error(&self) -> io::Error {
         let kind = match self {
-            Self::RequestTooLarge | Self::RecordTooLarge | Self::TooManyArguments => io::ErrorKind::InvalidData,
-            Self::InvalidControlByte | Self::InvalidUtf8 | Self::MissingFinalNewline => io::ErrorKind::InvalidInput,
+            Self::RequestTooLarge
+            | Self::RecordTooLarge
+            | Self::TooManyArguments
+            | Self::InvalidScreen => io::ErrorKind::InvalidData,
+            Self::InvalidControlByte | Self::InvalidUtf8 | Self::MissingFinalNewline => {
+                io::ErrorKind::InvalidInput
+            }
         };
         io::Error::new(kind, format!("{self:?}"))
     }
@@ -88,6 +113,199 @@ pub fn decode_arguments(request: &[u8]) -> Result<Vec<String>, IpcError> {
     Ok(arguments)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IpcRequest {
+    pub cwd: PathBuf,
+    pub screen: i32,
+    pub arguments: Vec<String>,
+}
+
+impl IpcRequest {
+    pub fn encode(&self) -> Result<Vec<u8>, IpcError> {
+        let cwd = self.cwd.to_str().ok_or(IpcError::InvalidUtf8)?.to_owned();
+        let screen = self.screen.to_string();
+        let mut records = Vec::with_capacity(self.arguments.len() + 2);
+        records.push(cwd);
+        records.push(screen);
+        records.extend(self.arguments.iter().cloned());
+        encode_arguments(&records)
+    }
+
+    pub fn decode(records: &[String]) -> Result<Self, IpcError> {
+        if records.len() < 2 || records.len() > MAX_ARGUMENTS + 2 {
+            return Err(IpcError::TooManyArguments);
+        }
+        let screen = records[1]
+            .parse::<i32>()
+            .map_err(|_| IpcError::InvalidScreen)?;
+        if screen < 0 {
+            return Err(IpcError::InvalidScreen);
+        }
+        Ok(Self {
+            cwd: PathBuf::from(&records[0]),
+            screen,
+            arguments: records[2..].to_vec(),
+        })
+    }
+}
+
+/// Stable per-display socket path, matching the reference naming convention.
+pub fn socket_path() -> PathBuf {
+    let display = std::env::var("DISPLAY").unwrap_or_default();
+    let (host, number) = match display.rsplit_once(':') {
+        Some((host, number)) => (host.to_owned(), number.parse::<u32>().unwrap_or(0)),
+        None => (String::new(), 0),
+    };
+    let host = host.replace(['/', '\\', ':'], "_");
+    let name = format!("pcmanfm-rust-socket-{host}-{number}");
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+        let runtime = PathBuf::from(runtime);
+        if runtime.is_dir() {
+            return runtime.join(name);
+        }
+    }
+    let user = std::env::var("USER").unwrap_or_else(|_| "user".to_owned());
+    std::env::temp_dir().join(format!(".{name}-{user}"))
+}
+
+pub fn send_request(path: &Path, request: &IpcRequest) -> io::Result<()> {
+    let data = request.encode().map_err(|error| error.as_io_error())?;
+    #[cfg(unix)]
+    {
+        let mut stream = UnixStream::connect(path)?;
+        stream.set_write_timeout(Some(CLIENT_READ_TIMEOUT))?;
+        stream.write_all(&data)?;
+        stream.flush()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, data);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "single-instance IPC requires Unix",
+        ))
+    }
+}
+
+pub fn instance_running(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        UnixStream::connect(path).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Background Unix-socket server. The callback runs on the server's client
+/// thread; a GUI caller should marshal it onto the toolkit main loop.
+#[derive(Debug)]
+pub struct IpcServer {
+    path: PathBuf,
+    shutdown: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl IpcServer {
+    pub fn bind<F>(path: PathBuf, callback: F) -> io::Result<Self>
+    where
+        F: Fn(IpcRequest) + Send + Sync + 'static,
+    {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path)?;
+        listener.set_nonblocking(false)?;
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let callback = Arc::new(callback);
+        let thread_shutdown = Arc::clone(&shutdown);
+        let socket_path = path.clone();
+        let thread = thread::Builder::new()
+            .name("pcmanfm-rust-ipc".into())
+            .spawn(move || {
+                for incoming in listener.incoming() {
+                    if thread_shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match incoming {
+                        Ok(stream) => {
+                            let callback = Arc::clone(&callback);
+                            let _ = thread::Builder::new()
+                                .name("pcmanfm-rust-ipc-client".into())
+                                .spawn(move || handle_client(stream, callback));
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+                let _ = std::fs::remove_file(&socket_path);
+            })?;
+
+        Ok(Self {
+            path,
+            shutdown,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for IpcServer {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        // Wake the blocking accept() without relying on a polling interval.
+        #[cfg(unix)]
+        {
+            let _ = UnixStream::connect(&self.path);
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(unix)]
+fn handle_client(mut stream: UnixStream, callback: Arc<dyn Fn(IpcRequest) + Send + Sync>) {
+    let _ = stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT));
+    let mut request = Vec::with_capacity(1024);
+    let mut buffer = [0u8; 4096];
+
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => {
+                if request.len() + count > MAX_REQUEST_BYTES {
+                    return;
+                }
+                request.extend_from_slice(&buffer[..count]);
+            }
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock
+                    || error.kind() == io::ErrorKind::TimedOut =>
+            {
+                break
+            }
+            Err(_) => break,
+        }
+    }
+    if !request.is_empty() && request.last() != Some(&b'\n') {
+        // A final record without a newline is tolerated, like the reference.
+        request.push(b'\n');
+    }
+    if let Ok(records) = decode_arguments(&request) {
+        if let Ok(request) = IpcRequest::decode(&records) {
+            callback(request);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,7 +319,33 @@ mod tests {
 
     #[test]
     fn rejects_unterminated_or_control_injected_requests() {
-        assert_eq!(decode_arguments(b"--desktop"), Err(IpcError::MissingFinalNewline));
-        assert_eq!(encode_arguments(&["bad\nargument".into()]), Err(IpcError::InvalidControlByte));
+        assert_eq!(
+            decode_arguments(b"--desktop"),
+            Err(IpcError::MissingFinalNewline)
+        );
+        assert_eq!(
+            encode_arguments(&["bad\nargument".into()]),
+            Err(IpcError::InvalidControlByte)
+        );
+    }
+
+    #[test]
+    fn request_protocol_carries_cwd_and_screen() {
+        let request = IpcRequest {
+            cwd: PathBuf::from("/tmp/work"),
+            screen: 1,
+            arguments: vec!["--desktop".into(), "/tmp".into()],
+        };
+        let encoded = request.encode().unwrap();
+        let records = decode_arguments(&encoded).unwrap();
+        assert_eq!(IpcRequest::decode(&records).unwrap(), request);
+    }
+
+    #[test]
+    fn request_decoder_rejects_bad_screen() {
+        assert_eq!(
+            IpcRequest::decode(&["/tmp".into(), "not-a-number".into()]),
+            Err(IpcError::InvalidScreen)
+        );
     }
 }

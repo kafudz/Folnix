@@ -11,7 +11,10 @@ pub struct WorkBudget {
 
 impl Default for WorkBudget {
     fn default() -> Self {
-        Self { max_items_per_batch: 128, max_elapsed: Duration::from_millis(8) }
+        Self {
+            max_items_per_batch: 128,
+            max_elapsed: Duration::from_millis(8),
+        }
     }
 }
 

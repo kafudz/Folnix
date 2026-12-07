@@ -7,8 +7,12 @@ pub struct HiddenFilter {
 }
 
 impl HiddenFilter {
-    pub fn is_enabled(self) -> bool { self.enabled }
-    pub fn set(&mut self, enabled: bool) { self.enabled = enabled; }
+    pub fn is_enabled(self) -> bool {
+        self.enabled
+    }
+    pub fn set(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
     pub fn toggle(&mut self) -> bool {
         self.enabled = !self.enabled;
         self.enabled

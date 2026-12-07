@@ -3,8 +3,7 @@
 
 use std::{
     cmp::Ordering,
-    fs,
-    io,
+    fs, io,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering as AtomicOrdering},
@@ -39,8 +38,20 @@ pub struct FileEntry {
 
 impl FileEntry {
     fn from_dir_entry(entry: fs::DirEntry) -> io::Result<Self> {
-        let path = entry.path();
-        let name = entry.file_name();
+        Self::from_path_and_name(entry.path(), entry.file_name())
+    }
+
+    /// Build an entry for an arbitrary path.  This is used by recursive search
+    /// results, which do not originate from a single `read_dir` iterator.
+    pub fn from_path(path: PathBuf) -> io::Result<Self> {
+        let name = path
+            .file_name()
+            .map(std::ffi::OsStr::to_os_string)
+            .unwrap_or_else(|| path.as_os_str().to_os_string());
+        Self::from_path_and_name(path, name)
+    }
+
+    fn from_path_and_name(path: PathBuf, name: std::ffi::OsString) -> io::Result<Self> {
         let metadata = fs::symlink_metadata(&path)?;
         let file_type = metadata.file_type();
         let kind = if file_type.is_symlink() {
@@ -54,7 +65,9 @@ impl FileEntry {
         };
         let is_directory = match kind {
             EntryKind::Directory => true,
-            EntryKind::Symlink => fs::metadata(&path).map(|target| target.is_dir()).unwrap_or(false),
+            EntryKind::Symlink => fs::metadata(&path)
+                .map(|target| target.is_dir())
+                .unwrap_or(false),
             EntryKind::File | EntryKind::Other => false,
         };
         let is_hidden = name.to_string_lossy().starts_with('.');
@@ -158,12 +171,16 @@ pub fn scan_directory(
     })
 }
 
-fn compare_entries(a: &FileEntry, b: &FileEntry, options: SortOptions) -> Ordering {
+pub(crate) fn compare_entries(a: &FileEntry, b: &FileEntry, options: SortOptions) -> Ordering {
     if options.directories_first {
         let a_dir = a.is_directory;
         let b_dir = b.is_directory;
         if a_dir != b_dir {
-            return if a_dir { Ordering::Less } else { Ordering::Greater };
+            return if a_dir {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
         }
     }
 
@@ -201,11 +218,19 @@ fn kind_rank(kind: EntryKind) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     fn temp_dir() -> PathBuf {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("pcmanfm-rs-model-{}-{stamp}", std::process::id()));
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("pcmanfm-rs-model-{}-{stamp}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
         path
     }
@@ -222,7 +247,8 @@ mod tests {
             HiddenFilter::default(),
             SortOptions::default(),
             &ScanCancellation::default(),
-        ).unwrap();
+        )
+        .unwrap();
 
         assert_eq!(result.entries.len(), 2);
         assert_eq!(result.entries[0].name.to_string_lossy(), "z-dir");
@@ -236,7 +262,12 @@ mod tests {
         let token = ScanCancellation::default();
         token.cancel();
         assert!(matches!(
-            scan_directory(&dir, HiddenFilter::default(), SortOptions::default(), &token),
+            scan_directory(
+                &dir,
+                HiddenFilter::default(),
+                SortOptions::default(),
+                &token
+            ),
             Err(ScanError::Cancelled)
         ));
         fs::remove_dir_all(dir).unwrap();

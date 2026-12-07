@@ -3,19 +3,27 @@
 //! PCManFM stores settings in profile-scoped INI files. This parser accepts
 //! section headers and comments, preserves unknown keys, and deliberately keeps
 //! `show_hidden` as session state (the default is off at a new launch).
+//!
+//! Profile layout follows the C application: `$XDG_CONFIG_HOME/pcmanfm/<name>/
+//! pcmanfm.conf`.  The legacy flat `<name>.conf` file is accepted as a fallback
+//! so existing installations keep working.
 
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::model::{SortField, SortOptions};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
     InvalidLine { line: usize },
     InvalidSection { line: usize },
+    Io(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +32,21 @@ pub struct AppConfig {
     pub show_hidden: bool,
     pub wallpaper: Option<PathBuf>,
     pub wallpaper_mode: WallpaperMode,
+    pub view_mode: ViewMode,
+    pub sort: SortOptions,
+    pub window_width: i32,
+    pub window_height: i32,
+    pub window_maximized: bool,
+    pub side_pane_mode: SidePaneMode,
+    pub side_pane_width: i32,
+    pub show_side_pane: bool,
+    pub show_toolbar: bool,
+    pub show_location_bar: bool,
+    pub show_statusbar: bool,
+    pub show_tabs: bool,
+    pub single_click: bool,
+    pub use_trash: bool,
+    pub confirm_delete: bool,
     values: BTreeMap<String, String>,
 }
 
@@ -39,15 +62,85 @@ pub enum WallpaperMode {
     Screen,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    Icon,
+    Compact,
+    Detailed,
+    Thumbnail,
+}
+
+impl ViewMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Icon => "icon",
+            Self::Compact => "compact",
+            Self::Detailed => "detailed",
+            Self::Thumbnail => "thumbnail",
+        }
+    }
+
+    pub fn from_config(value: &str) -> Self {
+        match value {
+            "compact" => Self::Compact,
+            "detailed" | "list" => Self::Detailed,
+            "thumbnail" | "thumbnails" => Self::Thumbnail,
+            _ => Self::Icon,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidePaneMode {
+    Places,
+    DirectoryTree,
+    None,
+}
+
+impl SidePaneMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Places => "places",
+            Self::DirectoryTree => "directory-tree",
+            Self::None => "none",
+        }
+    }
+
+    pub fn from_config(value: &str) -> Self {
+        match value {
+            "directory-tree" | "tree" => Self::DirectoryTree,
+            "none" => Self::None,
+            _ => Self::Places,
+        }
+    }
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
-        Self {
-            config_dir: default_config_dir(),
+        let mut config = Self {
+            config_dir: default_profile_dir("default"),
             show_hidden: false,
             wallpaper: None,
             wallpaper_mode: WallpaperMode::Fill,
+            view_mode: ViewMode::Icon,
+            sort: SortOptions::default(),
+            window_width: 960,
+            window_height: 620,
+            window_maximized: false,
+            side_pane_mode: SidePaneMode::Places,
+            side_pane_width: 180,
+            show_side_pane: true,
+            show_toolbar: true,
+            show_location_bar: true,
+            show_statusbar: true,
+            show_tabs: true,
+            single_click: false,
+            use_trash: true,
+            confirm_delete: true,
             values: BTreeMap::new(),
-        }
+        };
+        config.write_defaults();
+        config
     }
 }
 
@@ -100,39 +193,82 @@ impl AppConfig {
                 continue;
             }
 
-            match key {
-                "wallpaper" if !value.is_empty() => {
-                    cfg.wallpaper = Some(PathBuf::from(value));
-                }
-                "wallpaper_mode" => cfg.wallpaper_mode = parse_mode(&value),
-                _ => {
-                    cfg.values.insert(qualified_key, value);
-                }
+            cfg.apply_known(&section, key, &value);
+            if !matches!(key, "wallpaper" | "wallpaper_mode") {
+                cfg.values.insert(qualified_key, value);
             }
         }
 
         Ok(cfg)
     }
 
+    pub fn load_profile(profile: Option<&OsStr>) -> Result<Self, ConfigError> {
+        let name = profile_name(profile);
+        let path = profile_config_path(&name);
+        let mut config = if path.exists() {
+            let text =
+                fs::read_to_string(&path).map_err(|error| ConfigError::Io(error.to_string()))?;
+            Self::parse(&text, path.parent().unwrap_or(Path::new(".")).to_path_buf())?
+        } else {
+            let legacy = legacy_profile_config_path(&name);
+            if legacy.exists() {
+                let text = fs::read_to_string(&legacy)
+                    .map_err(|error| ConfigError::Io(error.to_string()))?;
+                let mut config = Self::parse(
+                    &text,
+                    legacy.parent().unwrap_or(Path::new(".")).to_path_buf(),
+                )?;
+                config.config_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+                config
+            } else {
+                Self {
+                    config_dir: path.parent().unwrap_or(Path::new(".")).to_path_buf(),
+                    ..Self::default()
+                }
+            }
+        };
+        config.write_defaults();
+        Ok(config)
+    }
+
+    pub fn save_profile(&self, profile: Option<&OsStr>) -> io::Result<()> {
+        let path = profile_config_path(&profile_name(profile));
+        self.write_atomic(&path)
+    }
+
     pub fn get(&self, key: &str) -> Option<&str> {
         self.values
             .get(key)
-            .or_else(|| self.values.iter().find_map(|(k, v)| k.ends_with(&format!(".{key}")).then_some(v)))
+            .or_else(|| {
+                self.values
+                    .iter()
+                    .find_map(|(k, v)| k.ends_with(&format!(".{key}")).then_some(v))
+            })
             .map(String::as_str)
     }
 
     pub fn set(&mut self, section: &str, key: &str, value: &str) -> io::Result<()> {
         if key.trim().is_empty() || key.chars().any(|c| matches!(c, '=' | '\n' | '\r')) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid configuration key"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid configuration key",
+            ));
         }
-        if section.chars().any(|c| matches!(c, '[' | ']' | '\n' | '\r')) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid configuration section"));
+        if section
+            .chars()
+            .any(|c| matches!(c, '[' | ']' | '\n' | '\r'))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid configuration section",
+            ));
         }
         let full_key = if section.is_empty() {
             key.to_owned()
         } else {
             format!("{section}.{key}")
         };
+        self.apply_known(section, key, value);
         self.values.insert(full_key, value.to_owned());
         Ok(())
     }
@@ -141,10 +277,16 @@ impl AppConfig {
     /// A temporary file is synced before rename, so interruption cannot leave
     /// a partially written destination file.
     pub fn write_atomic(&self, path: &Path) -> io::Result<()> {
-        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         fs::create_dir_all(parent)?;
         let file_name = path.file_name().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "configuration path has no filename")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "configuration path has no filename",
+            )
         })?;
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -158,7 +300,10 @@ impl AppConfig {
         ));
 
         let result = (|| {
-            let mut file = OpenOptions::new().write(true).create_new(true).open(&temp_path)?;
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp_path)?;
             file.write_all(self.serialize().as_bytes())?;
             file.sync_all()?;
             fs::rename(&temp_path, path)?;
@@ -175,30 +320,215 @@ impl AppConfig {
     }
 
     pub fn serialize(&self) -> String {
-        let mut out = String::from("# PCManFM Rust configuration\n");
-        let mut current_section = String::new();
+        let mut values = self.values.clone();
+        values.insert("ui.view_mode".into(), self.view_mode.as_str().into());
+        values.insert("ui.sort".into(), sort_to_config(self.sort));
+        values.insert("ui.win_width".into(), self.window_width.to_string());
+        values.insert("ui.win_height".into(), self.window_height.to_string());
+        values.insert(
+            "ui.maximized".into(),
+            bool_int(self.window_maximized).to_string(),
+        );
+        values.insert(
+            "ui.side_pane_mode".into(),
+            self.side_pane_mode.as_str().into(),
+        );
+        values.insert(
+            "ui.side_pane_width".into(),
+            self.side_pane_width.to_string(),
+        );
+        values.insert(
+            "ui.show_side_pane".into(),
+            bool_int(self.show_side_pane).to_string(),
+        );
+        values.insert(
+            "ui.show_toolbar".into(),
+            bool_int(self.show_toolbar).to_string(),
+        );
+        values.insert(
+            "ui.show_location_bar".into(),
+            bool_int(self.show_location_bar).to_string(),
+        );
+        values.insert(
+            "ui.show_statusbar".into(),
+            bool_int(self.show_statusbar).to_string(),
+        );
+        values.insert("ui.show_tabs".into(), bool_int(self.show_tabs).to_string());
+        values.insert(
+            "ui.single_click".into(),
+            bool_int(self.single_click).to_string(),
+        );
+        values.insert("ui.use_trash".into(), bool_int(self.use_trash).to_string());
+        values.insert(
+            "ui.confirm_delete".into(),
+            bool_int(self.confirm_delete).to_string(),
+        );
 
-        for (full_key, value) in &self.values {
+        let mut out = String::from("# PCManFM Rust configuration\n");
+        let mut current_section: Option<String> = None;
+
+        for (full_key, value) in &values {
             let (section, key) = match full_key.rsplit_once('.') {
                 Some((section, key)) => (section, key),
                 None => ("", full_key.as_str()),
             };
-            if section != current_section {
-                if !current_section.is_empty() || !section.is_empty() {
+            if current_section.as_deref() != Some(section) {
+                if current_section.is_some() || !section.is_empty() {
                     out.push_str(&format!("[{section}]\n"));
                 }
-                current_section.clear();
-                current_section.push_str(section);
+                current_section = Some(section.to_owned());
             }
             out.push_str(&format!("{key}={}\n", quote_value(value)));
         }
 
         if let Some(wallpaper) = &self.wallpaper {
-            out.push_str(&format!("wallpaper={}\n", quote_value(&wallpaper.to_string_lossy())));
+            out.push_str(&format!(
+                "wallpaper={}\n",
+                quote_value(&wallpaper.to_string_lossy())
+            ));
         }
-        out.push_str(&format!("wallpaper_mode={}\n", mode_name(self.wallpaper_mode)));
+        out.push_str(&format!(
+            "wallpaper_mode={}\n",
+            mode_name(self.wallpaper_mode)
+        ));
         out
     }
+
+    fn apply_known(&mut self, section: &str, key: &str, value: &str) {
+        match (section, key) {
+            ("", "wallpaper") if !value.is_empty() => self.wallpaper = Some(PathBuf::from(value)),
+            ("", "wallpaper_mode") | ("desktop", "wallpaper_mode") => {
+                self.wallpaper_mode = parse_mode(value);
+            }
+            ("ui", "view_mode") => self.view_mode = ViewMode::from_config(value),
+            ("ui", "sort") => self.sort = sort_from_config(value),
+            ("ui", "win_width") => {
+                if let Ok(value) = value.parse::<i32>() {
+                    self.window_width = value.clamp(320, 16_384);
+                }
+            }
+            ("ui", "win_height") => {
+                if let Ok(value) = value.parse::<i32>() {
+                    self.window_height = value.clamp(240, 16_384);
+                }
+            }
+            ("ui", "maximized") => self.window_maximized = parse_bool(value),
+            ("ui", "side_pane_mode") => self.side_pane_mode = SidePaneMode::from_config(value),
+            ("ui", "side_pane_width") | ("ui", "splitter_pos") => {
+                if let Ok(value) = value.parse::<i32>() {
+                    self.side_pane_width = value.clamp(80, 4096);
+                }
+            }
+            ("ui", "show_side_pane") => self.show_side_pane = parse_bool(value),
+            ("ui", "show_toolbar") => self.show_toolbar = parse_bool(value),
+            ("ui", "show_location_bar") => self.show_location_bar = parse_bool(value),
+            ("ui", "show_statusbar") => self.show_statusbar = parse_bool(value),
+            ("ui", "show_tabs") | ("ui", "always_show_tabs") => self.show_tabs = parse_bool(value),
+            ("ui", "single_click") => self.single_click = parse_bool(value),
+            ("ui", "use_trash") => self.use_trash = parse_bool(value),
+            ("ui", "confirm_delete") => self.confirm_delete = parse_bool(value),
+            _ => {}
+        }
+    }
+
+    fn write_defaults(&mut self) {
+        self.set("ui", "view_mode", self.view_mode.as_str()).ok();
+        self.set("ui", "sort", &sort_to_config(self.sort)).ok();
+        self.set("ui", "win_width", &self.window_width.to_string())
+            .ok();
+        self.set("ui", "win_height", &self.window_height.to_string())
+            .ok();
+        self.set(
+            "ui",
+            "maximized",
+            &bool_int(self.window_maximized).to_string(),
+        )
+        .ok();
+        self.set("ui", "side_pane_mode", self.side_pane_mode.as_str())
+            .ok();
+        self.set("ui", "side_pane_width", &self.side_pane_width.to_string())
+            .ok();
+        self.set(
+            "ui",
+            "show_side_pane",
+            &bool_int(self.show_side_pane).to_string(),
+        )
+        .ok();
+        self.set(
+            "ui",
+            "show_toolbar",
+            &bool_int(self.show_toolbar).to_string(),
+        )
+        .ok();
+        self.set(
+            "ui",
+            "show_location_bar",
+            &bool_int(self.show_location_bar).to_string(),
+        )
+        .ok();
+        self.set(
+            "ui",
+            "show_statusbar",
+            &bool_int(self.show_statusbar).to_string(),
+        )
+        .ok();
+        self.set("ui", "show_tabs", &bool_int(self.show_tabs).to_string())
+            .ok();
+        self.set(
+            "ui",
+            "single_click",
+            &bool_int(self.single_click).to_string(),
+        )
+        .ok();
+        self.set("ui", "use_trash", &bool_int(self.use_trash).to_string())
+            .ok();
+        self.set(
+            "ui",
+            "confirm_delete",
+            &bool_int(self.confirm_delete).to_string(),
+        )
+        .ok();
+    }
+}
+
+fn profile_name(profile: Option<&OsStr>) -> String {
+    profile
+        .and_then(OsStr::to_str)
+        .filter(|name| !name.trim().is_empty())
+        .map(sanitize_profile_name)
+        .unwrap_or_else(|| "default".to_owned())
+}
+
+fn sanitize_profile_name(name: &str) -> String {
+    name.chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn default_config_root() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .unwrap_or_else(|| PathBuf::from(".config"))
+        .join("pcmanfm")
+}
+
+pub fn default_profile_dir(profile: &str) -> PathBuf {
+    default_config_root().join(sanitize_profile_name(profile))
+}
+
+pub fn profile_config_path(profile: &str) -> PathBuf {
+    default_profile_dir(profile).join("pcmanfm.conf")
+}
+
+fn legacy_profile_config_path(profile: &str) -> PathBuf {
+    default_config_root().join(format!("{profile}.conf"))
 }
 
 fn unquote(value: &str) -> String {
@@ -217,7 +547,10 @@ fn quote_value(value: &str) -> String {
     if value.contains('\n') || value.contains('\r') {
         // Multiline values are rejected by the writer; preserve a single-line
         // representation rather than producing a malformed file.
-        value.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect()
+        value
+            .chars()
+            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+            .collect()
     } else {
         value.to_owned()
     }
@@ -250,11 +583,45 @@ fn mode_name(mode: WallpaperMode) -> &'static str {
     }
 }
 
-fn default_config_dir() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_else(|| PathBuf::from(".config"))
+fn parse_bool(value: &str) -> bool {
+    matches!(value.trim(), "1" | "true" | "yes" | "on")
+}
+
+fn bool_int(value: bool) -> u8 {
+    u8::from(value)
+}
+
+fn sort_to_config(sort: SortOptions) -> String {
+    let field = match sort.field {
+        SortField::Name => "name",
+        SortField::Size => "size",
+        SortField::Modified => "mtime",
+        SortField::Type => "type",
+    };
+    format!(
+        "{field};{};",
+        if sort.ascending {
+            "ascending"
+        } else {
+            "descending"
+        }
+    )
+}
+
+fn sort_from_config(value: &str) -> SortOptions {
+    let mut parts = value.split(';');
+    let field = match parts.next().unwrap_or("name") {
+        "size" => SortField::Size,
+        "mtime" | "modified" => SortField::Modified,
+        "type" => SortField::Type,
+        _ => SortField::Name,
+    };
+    let ascending = !matches!(parts.next(), Some("descending") | Some("desc"));
+    SortOptions {
+        field,
+        ascending,
+        directories_first: true,
+    }
 }
 
 #[cfg(test)]
@@ -264,7 +631,7 @@ mod tests {
     #[test]
     fn parses_sections_and_keeps_unknown_keys() {
         let cfg = AppConfig::parse(
-            "[config]\nprofile=test\n[ui]\nshow_hidden=1\nicon_size=48\n[desktop]\nwallpaper_mode=crop\n",
+            "[config]\nprofile=test\n[ui]\nshow_hidden=1\nicon_size=48\nview_mode=detailed\nsort=mtime;descending;\n[desktop]\nwallpaper_mode=crop\n",
             PathBuf::from("/tmp/config"),
         )
         .unwrap();
@@ -272,6 +639,26 @@ mod tests {
         assert_eq!(cfg.get("icon_size"), Some("48"));
         assert!(!cfg.show_hidden);
         assert_eq!(cfg.wallpaper_mode, WallpaperMode::Crop);
+        assert_eq!(cfg.view_mode, ViewMode::Detailed);
+        assert_eq!(cfg.sort.field, SortField::Modified);
+        assert!(!cfg.sort.ascending);
+    }
+
+    #[test]
+    fn parses_upstream_geometry_and_tab_aliases() {
+        let cfg = AppConfig::parse(
+            "[ui]\nwin_width=1000\nwin_height=700\nsplitter_pos=227\nalways_show_tabs=0\nside_pane_mode=places\nview_mode=thumbnail\nsort=size;descending;\n",
+            PathBuf::from("/tmp/config"),
+        )
+        .unwrap();
+        assert_eq!(cfg.window_width, 1000);
+        assert_eq!(cfg.window_height, 700);
+        assert_eq!(cfg.side_pane_width, 227);
+        assert!(!cfg.show_tabs);
+        assert_eq!(cfg.side_pane_mode, SidePaneMode::Places);
+        assert_eq!(cfg.view_mode, ViewMode::Thumbnail);
+        assert_eq!(cfg.sort.field, SortField::Size);
+        assert!(!cfg.sort.ascending);
     }
 
     #[test]
@@ -287,11 +674,30 @@ mod tests {
     }
 
     #[test]
-    fn serializes_ini_sections() {
+    fn serializes_ini_sections_and_round_trips_known_fields() {
         let mut cfg = AppConfig::default();
         cfg.set("ui", "icon_size", "48").unwrap();
+        cfg.view_mode = ViewMode::Compact;
+        cfg.sort = SortOptions {
+            field: SortField::Size,
+            ascending: false,
+            directories_first: true,
+        };
+        cfg.window_width = 1234;
         let text = cfg.serialize();
         assert!(text.contains("[ui]\n"));
         assert!(text.contains("icon_size=48"));
+        assert!(text.contains("view_mode=compact"));
+        assert!(text.contains("sort=size;descending;"));
+        let parsed = AppConfig::parse(&text, PathBuf::from("/tmp")).unwrap();
+        assert_eq!(parsed.view_mode, ViewMode::Compact);
+        assert_eq!(parsed.window_width, 1234);
+        assert_eq!(parsed.sort.field, SortField::Size);
+        assert!(!parsed.sort.ascending);
+    }
+
+    #[test]
+    fn profile_names_cannot_escape_the_config_directory() {
+        assert_eq!(sanitize_profile_name("../etc/passwd"), ".._etc_passwd");
     }
 }

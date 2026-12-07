@@ -1,46 +1,94 @@
 # PCManFM Rust — parity work
 
-This repository is an incremental Rust implementation targeting behavioral
-compatibility with [`kafudz/pcmanfm`](https://github.com/kafudz/pcmanfm).
+This repository is a memory-safe Rust file manager targeting behavioral
+compatibility with [`kafudz/pcmanfm`](https://github.com/kafudz/pcmanfm), a
+hardened fork of PCManFM 1.4. The project is developed in parity milestones;
+the current milestone is the first usable GTK 3 build.
 
-**This is not yet a GUI file manager.** The current release is a safe-core
-milestone. It does not claim full PCManFM parity and deliberately reports
-unimplemented GUI operations instead of silently doing nothing.
+## Current status
 
-## Included in this milestone
+The application launches a GTK 3 file-manager window and is usable for everyday
+local browsing. It is not yet a complete replacement for PCManFM: remote VFS,
+volume management, drag-and-drop, translation, and the full desktop-manager
+feature set remain open.
 
-- Rust 2021 crate with `#![forbid(unsafe_code)]`.
-- INI-style configuration sections, unknown-key preservation, wallpaper modes,
-  and atomic config writes.
-- Reversible hidden-file filtering.
-- Native `PathBuf`/`OsString` directory model, hidden-file filtering, stable
-  sorting, symlink-aware classification, and cancellable directory scans.
-- Conservative file copy/move/rename/remove primitives. Copy preserves symlinks
-  and refuses existing destinations by default.
-- Upstream-style command-line option parsing and help/version entry point.
-- Bounded newline-framed IPC argument codec (1 MiB record, 16 MiB request,
-  4,096 arguments).
+Implemented:
 
-## Build and test
+- GTK 3 application shell with a header bar, side pane, tabs, icon view,
+  detailed list view, thumbnails for common image formats, and a status bar.
+- Back/forward/up/home navigation, editable location entry, history, and
+  `--new-win` dispatch through a single-instance Unix socket.
+- Places sidebar with `$HOME`, XDG user directories, filesystem root, Trash, and
+  GTK bookmarks. Bookmarks are read and written in the standard GTK format.
+- Context menus and keyboard actions for open, copy, cut, paste, rename, new
+  folder, move to Trash, permanent delete, properties, reload, hidden files,
+  sorting, view mode, search, and preferences.
+- Asynchronous, cancellable directory scans and recursive search. Results are
+  delivered to the GTK main loop in batches so large directories remain
+  responsive.
+- freedesktop.org Trash support, including cross-filesystem moves, `.trashinfo`
+  metadata, collision handling, restore, and empty.
+- Profile-compatible configuration under
+  `$XDG_CONFIG_HOME/pcmanfm/<profile>/pcmanfm.conf`, with atomic writes and
+  preservation of unknown keys.
+- Safe-Rust-only implementation: the crate forbids `unsafe_code` and uses GTK
+  through the `gtk-rs` bindings rather than C FFI written in this repository.
+
+## Build
+
+Runtime requirements: GTK 3.24 or newer and a working X11 or Wayland session.
+
+```sh
+cargo build --release
+cargo run --release -- --help
+cargo run --release -- .
+```
+
+On Arch Linux the runtime package is `gtk3`; `pkgconf` is needed at build time.
 
 ```sh
 cargo fmt --check
 cargo test --all-targets
 cargo clippy --all-targets -- -D warnings
-cargo run -- --help
 ```
 
-No `unsafe` blocks or C FFI are permitted. The project currently has no
-third-party crate dependencies.
+## Command line
+
+The option set follows PCManFM's manual: `--profile`, `--new-win`, `--desktop`,
+`--desktop-off`, `--desktop-pref`, `--one-screen`, `--set-wallpaper`,
+`--wallpaper-mode`, `--show-pref`, `--find-files`, and directory arguments.
+`--role` and `--daemon-mode` are parsed for compatibility. A second invocation
+forwards its working directory and arguments to the running instance over a
+bounded, hardened Unix socket.
+
+## Configuration
+
+Configuration uses the upstream-compatible layout:
+
+```text
+$XDG_CONFIG_HOME/pcmanfm/<profile>/pcmanfm.conf
+```
+
+Unknown sections and keys are preserved. View mode, sort order, window size,
+side-pane width, toolbar/location/status-bar visibility, tab visibility,
+single-click behavior, delete confirmation, Trash usage, wallpaper, and
+wallpaper mode are persisted. The `show_hidden` key is intentionally reset at
+startup, following the hardened reference behavior.
 
 ## Important limitations
 
-The following PCManFM systems are not implemented yet: GTK windows and tabs,
-split panes, drag-and-drop/XDS, MIME associations and thumbnails, trash
-specification, desktop icons and multi-monitor wallpapers, volume management,
-GVFS/SFTP/SMB/FTP, preferences UI, search UI, translations, and live Unix-socket
-single-instance dispatch. The IPC module in this milestone validates bounded
-framing only; it is not yet a socket server.
+- No libfm, GVFS, SFTP, SMB, FTP, or MTP integration. Only local paths are
+  handled.
+- No volume manager: removable devices are not mounted, unmounted, or ejected.
+- No drag-and-drop or XDS clipboard protocol; copying uses URI text plus an
+  internal clipboard.
+- The desktop manager is intentionally minimal: it displays items from
+  `~/Desktop` behind other windows and supports a basic wallpaper, but does not
+  persist icon positions, support multiple monitors, or handle desktop file
+  operations.
+- MIME handling is delegated to `Gtk::show_uri`; there is no `libfm` MIME
+  action configuration or custom application chooser.
+- No translations or GSettings schemas yet.
 
-See [`docs/PARITY_MATRIX.md`](docs/PARITY_MATRIX.md) for the subsystem mapping,
-priority order, and test gates.
+See [`docs/PARITY_MATRIX.md`](docs/PARITY_MATRIX.md) for the subsystem mapping
+and the remaining work.

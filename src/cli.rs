@@ -2,7 +2,7 @@
 
 use std::{ffi::OsString, path::PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CliOptions {
     pub daemon_mode: bool,
     pub profile: Option<OsString>,
@@ -18,27 +18,6 @@ pub struct CliOptions {
     pub show_pref: Option<OsString>,
     pub find_files: bool,
     pub directories: Vec<PathBuf>,
-}
-
-impl Default for CliOptions {
-    fn default() -> Self {
-        Self {
-            daemon_mode: false,
-            profile: None,
-            no_desktop: false,
-            desktop: false,
-            desktop_off: false,
-            desktop_pref: false,
-            one_screen: false,
-            new_window: false,
-            role: None,
-            wallpaper_mode: None,
-            set_wallpaper: None,
-            show_pref: None,
-            find_files: false,
-            directories: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,7 +52,9 @@ where
             "-h" | "--help" => return Ok(CliAction::Help),
             "--version" => return Ok(CliAction::Version),
             "-d" | "--daemon-mode" => options.daemon_mode = true,
-            "-p" | "--profile" => options.profile = Some(next_value(&mut iter, name, inline_value)?),
+            "-p" | "--profile" => {
+                options.profile = Some(next_value(&mut iter, name, inline_value)?)
+            }
             "--no-desktop" => options.no_desktop = true,
             "--desktop" => options.desktop = true,
             "--desktop-off" => options.desktop_off = true,
@@ -82,12 +63,18 @@ where
             "-n" | "--new-win" | "--new-window" => options.new_window = true,
             "--role" => options.role = Some(next_value(&mut iter, name, inline_value)?),
             "-w" | "--set-wallpaper" => {
-                options.set_wallpaper = Some(PathBuf::from(next_value(&mut iter, name, inline_value)?));
+                options.set_wallpaper =
+                    Some(PathBuf::from(next_value(&mut iter, name, inline_value)?));
             }
             "--wallpaper-mode" => {
                 let value = next_value(&mut iter, name, inline_value)?;
-                let value = value.into_string().map_err(|_| CliError("wallpaper mode must be UTF-8".into()))?;
-                if !matches!(value.as_str(), "color" | "stretch" | "fit" | "center" | "tile" | "crop" | "screen") {
+                let value = value
+                    .into_string()
+                    .map_err(|_| CliError("wallpaper mode must be UTF-8".into()))?;
+                if !matches!(
+                    value.as_str(),
+                    "color" | "stretch" | "fit" | "center" | "tile" | "crop" | "screen"
+                ) {
                     return Err(CliError(format!("invalid wallpaper mode: {value}")));
                 }
                 options.wallpaper_mode = Some(value);
@@ -100,16 +87,14 @@ where
     }
 
     if options.desktop && options.desktop_off {
-        return Err(CliError("--desktop and --desktop-off cannot be used together".into()));
+        return Err(CliError(
+            "--desktop and --desktop-off cannot be used together".into(),
+        ));
     }
     Ok(CliAction::Run(options))
 }
 
-fn next_value<I>(
-    iter: &mut I,
-    option: &str,
-    inline: Option<String>,
-) -> Result<OsString, CliError>
+fn next_value<I>(iter: &mut I, option: &str, inline: Option<String>) -> Result<OsString, CliError>
 where
     I: Iterator<Item = OsString>,
 {
@@ -119,7 +104,8 @@ where
         }
         return Ok(OsString::from(value));
     }
-    iter.next().ok_or_else(|| CliError(format!("{option} requires a value")))
+    iter.next()
+        .ok_or_else(|| CliError(format!("{option} requires a value")))
 }
 
 pub const HELP: &str = r#"pcmanfm-rust - Rust PCManFM implementation
@@ -146,8 +132,8 @@ Instance options:
   -h, --help                 Show this help
       --version              Show version
 
-This development build contains the safe Rust core; full GUI and desktop
-integration are still in progress.
+The GTK 3 interface supports local file management, tabs, search, Trash,
+bookmarks, preferences, and single-instance dispatch.
 "#;
 
 #[cfg(test)]
@@ -161,15 +147,27 @@ mod tests {
     #[test]
     fn parses_upstream_style_aliases_and_paths() {
         let parsed = parse_args(os(&[
-            "-d", "-p", "work", "--new-win", "--wallpaper-mode=crop",
-            "--set-wallpaper", "/tmp/wall paper.jpg", "/home/user",
-        ])).unwrap();
-        let CliAction::Run(options) = parsed else { panic!("expected run options") };
+            "-d",
+            "-p",
+            "work",
+            "--new-win",
+            "--wallpaper-mode=crop",
+            "--set-wallpaper",
+            "/tmp/wall paper.jpg",
+            "/home/user",
+        ]))
+        .unwrap();
+        let CliAction::Run(options) = parsed else {
+            panic!("expected run options")
+        };
         assert!(options.daemon_mode);
         assert!(options.new_window);
         assert_eq!(options.profile, Some(OsString::from("work")));
         assert_eq!(options.wallpaper_mode.as_deref(), Some("crop"));
-        assert_eq!(options.set_wallpaper, Some(PathBuf::from("/tmp/wall paper.jpg")));
+        assert_eq!(
+            options.set_wallpaper,
+            Some(PathBuf::from("/tmp/wall paper.jpg"))
+        );
         assert_eq!(options.directories, vec![PathBuf::from("/home/user")]);
     }
 

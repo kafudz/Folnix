@@ -15,3 +15,4 @@ name = "pcmanfm-rust"
 path = "src/main.rs"
 
 [dependencies]
+gtk = { version = "0.18", features = ["v3_24"] }
