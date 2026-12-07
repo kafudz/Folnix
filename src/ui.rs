@@ -63,6 +63,17 @@ const LIST_PATH_COLUMN: i32 = 5;
 
 const BATCH_SIZE: usize = 128;
 
+/// Icon sizes in pixels.  Icon view uses large icons, thumbnail view uses
+/// even larger ones, and the compact list/sidebar keep small icons so rows
+/// stay tight.
+const ICON_VIEW_PX: i32 = 64;
+const ICON_VIEW_ITEM_WIDTH: i32 = 112;
+const THUMB_VIEW_ICON_PX: i32 = 96;
+const THUMB_VIEW_IMAGE_PX: i32 = 160;
+const THUMB_VIEW_ITEM_WIDTH: i32 = 176;
+const LIST_ICON_PX: i32 = 22;
+const SIDEBAR_ICON_PX: i32 = 24;
+
 type ThumbnailCache = Rc<RefCell<HashMap<PathBuf, (Option<SystemTime>, gdk_pixbuf::Pixbuf)>>>;
 
 const APP_CSS: &str = r#"
@@ -84,7 +95,10 @@ headerbar button {
     border-right: 1px solid #30343b;
 }
 #pcmanfm-sidebar treeview {
-    padding: 3px 2px;
+    padding: 4px 4px;
+}
+#pcmanfm-sidebar treeview:hover {
+    background-color: alpha(@theme_fg_color, 0.06);
 }
 #pcmanfm-status {
     min-height: 24px;
@@ -96,7 +110,7 @@ headerbar button {
     padding: 2px 6px;
 }
 .icon-view {
-    padding: 6px;
+    padding: 10px;
 }
 "#;
 
@@ -396,6 +410,7 @@ struct MainWindow {
     search_entry: SearchEntry,
     search_revealer: gtk::Revealer,
     sidebar: TreeView,
+    sidebar_box: GtkBox,
     sidebar_store: ListStore,
     pane: Paned,
     status_bar: GtkBox,
@@ -452,12 +467,22 @@ impl MainWindow {
         sidebar.set_headers_visible(false);
         sidebar.set_enable_search(false);
         sidebar.set_widget_name("pcmanfm-sidebar");
+        // TreeView only emits `row-activated` on a double-click by default,
+        // which made the Places panel feel dead.  Navigate on a single click.
+        sidebar.set_activate_on_single_click(true);
+        sidebar.set_hover_selection(false);
+        sidebar.set_can_focus(true);
+        sidebar.add_events(gdk::EventMask::BUTTON_PRESS_MASK | gdk::EventMask::BUTTON_RELEASE_MASK);
         let sidebar_column = TreeViewColumn::new();
         let sidebar_icon = CellRendererPixbuf::new();
+        glib::object::ObjectExt::set_property(&sidebar_icon, "xpad", 6u32);
+        glib::object::ObjectExt::set_property(&sidebar_icon, "ypad", 5u32);
         gtk::prelude::CellLayoutExt::pack_start(&sidebar_column, &sidebar_icon, false);
         gtk::prelude::CellLayoutExt::add_attribute(&sidebar_column, &sidebar_icon, "pixbuf", 0);
         let sidebar_text = CellRendererText::new();
         sidebar_text.set_ellipsize(pango::EllipsizeMode::End);
+        glib::object::ObjectExt::set_property(&sidebar_text, "xpad", 4u32);
+        glib::object::ObjectExt::set_property(&sidebar_text, "ypad", 5u32);
         gtk::prelude::CellLayoutExt::pack_start(&sidebar_column, &sidebar_text, true);
         gtk::prelude::CellLayoutExt::add_attribute(&sidebar_column, &sidebar_text, "text", 1);
         sidebar.append_column(&sidebar_column);
@@ -516,6 +541,7 @@ impl MainWindow {
             search_entry,
             search_revealer,
             sidebar,
+            sidebar_box,
             sidebar_store,
             pane,
             status_bar,
@@ -648,11 +674,11 @@ impl MainWindow {
     fn apply_config_visibility(&self) {
         let config = self.state.config.borrow();
         let show_side_pane = config.show_side_pane && config.side_pane_mode != SidePaneMode::None;
-        self.pane.set_position(config.side_pane_width);
-        // The pane is kept logical: hiding the side pane is represented by
-        // shrinking it to its minimum. GTK's Paned has no direct visibility API.
-        if !show_side_pane {
-            self.pane.set_position(1);
+        // Hide the whole Places box rather than squeezing the paned handle;
+        // a 1px-wide pane stayed on screen and swallowed clicks.
+        self.sidebar_box.set_visible(show_side_pane);
+        if show_side_pane {
+            self.pane.set_position(config.side_pane_width);
         }
         self.status_bar.set_visible(config.show_statusbar);
         for button in [
@@ -1563,10 +1589,11 @@ impl BrowserPage {
         icon_view.set_text_column(ICON_NAME_COLUMN);
         icon_view.set_pixbuf_column(ICON_COLUMN);
         icon_view.set_selection_mode(SelectionMode::Multiple);
-        icon_view.set_item_width(96);
+        icon_view.set_item_width(ICON_VIEW_ITEM_WIDTH);
+        icon_view.set_item_padding(6);
         icon_view.set_spacing(6);
-        icon_view.set_row_spacing(6);
-        icon_view.set_column_spacing(6);
+        icon_view.set_row_spacing(10);
+        icon_view.set_column_spacing(10);
         gtk::prelude::WidgetExt::set_margin(&icon_view, 6);
         icon_view.set_activate_on_single_click(config.single_click);
         icon_view.style_context().add_class("icon-view");
@@ -2076,6 +2103,7 @@ impl BrowserPage {
             entry,
             self.view_mode.get() == ViewMode::Thumbnail,
         );
+        let list_icon = load_list_icon(&self.state, entry);
         let name = entry.name.to_string_lossy().into_owned();
         let uri = bookmarks::path_to_uri(&entry.path);
         let size = if entry.is_directory {
@@ -2103,7 +2131,7 @@ impl BrowserPage {
         self.list_store.insert_with_values(
             None,
             &[
-                (LIST_ICON_COLUMN as u32, &icon),
+                (LIST_ICON_COLUMN as u32, &list_icon),
                 (LIST_NAME_COLUMN as u32, &name),
                 (LIST_SIZE_COLUMN as u32, &size),
                 (LIST_TYPE_COLUMN as u32, &kind),
@@ -2205,7 +2233,11 @@ impl BrowserPage {
         if mode == ViewMode::Icon || mode == ViewMode::Thumbnail {
             self.stack.set_visible_child_name("icons");
             self.icon_view
-                .set_item_width(if mode == ViewMode::Thumbnail { 128 } else { 96 });
+                .set_item_width(if mode == ViewMode::Thumbnail {
+                    THUMB_VIEW_ITEM_WIDTH
+                } else {
+                    ICON_VIEW_ITEM_WIDTH
+                });
         } else {
             self.stack.set_visible_child_name("list");
         }
@@ -2365,9 +2397,9 @@ fn menu_item(label: &str, accelerator: &str) -> gtk::MenuItem {
 }
 
 fn add_place(store: &ListStore, theme: &gtk::IconTheme, label: &str, path: &Path, icon_name: &str) {
-    let icon = load_theme_icon(theme, icon_name, 16)
-        .or_else(|| load_theme_icon(theme, "folder", 16))
-        .unwrap_or_else(|| blank_pixbuf(16));
+    let icon = load_theme_icon(theme, icon_name, SIDEBAR_ICON_PX)
+        .or_else(|| load_theme_icon(theme, "folder", SIDEBAR_ICON_PX))
+        .unwrap_or_else(|| blank_pixbuf(SIDEBAR_ICON_PX));
     let uri = bookmarks::path_to_uri(path);
     store.insert_with_values(None, &[(0, &icon), (1, &label), (2, &uri)]);
 }
@@ -2390,7 +2422,7 @@ fn sidebar_contains(store: &ListStore, path: &Path) -> bool {
 
 fn load_theme_icon(theme: &gtk::IconTheme, name: &str, size: i32) -> Option<gdk_pixbuf::Pixbuf> {
     theme
-        .load_icon(name, size, gtk::IconLookupFlags::empty())
+        .load_icon(name, size, gtk::IconLookupFlags::FORCE_SIZE)
         .ok()
         .flatten()
 }
@@ -2406,7 +2438,12 @@ fn load_icon(state: &AppState, entry: &FileEntry, thumbnail: bool) -> gdk_pixbuf
         if let Some(pixbuf) = cached {
             return pixbuf;
         }
-        if let Ok(pixbuf) = gdk_pixbuf::Pixbuf::from_file_at_scale(&entry.path, 96, 96, true) {
+        if let Ok(pixbuf) = gdk_pixbuf::Pixbuf::from_file_at_scale(
+            &entry.path,
+            THUMB_VIEW_IMAGE_PX,
+            THUMB_VIEW_IMAGE_PX,
+            true,
+        ) {
             let mut cache = state.thumbnail_cache.borrow_mut();
             if cache.len() >= 512 {
                 cache.clear();
@@ -2416,12 +2453,26 @@ fn load_icon(state: &AppState, entry: &FileEntry, thumbnail: bool) -> gdk_pixbuf
         }
     }
     let name = icon_name_for(entry);
-    let size = if thumbnail { 48 } else { 32 };
+    let size = if thumbnail {
+        THUMB_VIEW_ICON_PX
+    } else {
+        ICON_VIEW_PX
+    };
     let theme = &state.icon_theme;
     load_theme_icon(theme, name, size)
         .or_else(|| load_theme_icon(theme, "text-x-generic", size))
         .or_else(|| load_theme_icon(theme, "folder", size))
         .unwrap_or_else(|| blank_pixbuf(size))
+}
+
+/// Small icon for the detailed list view, so rows are not 64px tall.
+fn load_list_icon(state: &AppState, entry: &FileEntry) -> gdk_pixbuf::Pixbuf {
+    let name = icon_name_for(entry);
+    let theme = &state.icon_theme;
+    load_theme_icon(theme, name, LIST_ICON_PX)
+        .or_else(|| load_theme_icon(theme, "text-x-generic", LIST_ICON_PX))
+        .or_else(|| load_theme_icon(theme, "folder", LIST_ICON_PX))
+        .unwrap_or_else(|| blank_pixbuf(LIST_ICON_PX))
 }
 
 fn blank_pixbuf(size: i32) -> gdk_pixbuf::Pixbuf {
