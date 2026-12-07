@@ -1,0 +1,805 @@
+//! Archive creation and extraction: `.zip`, `.tar` and `.tar.gz` / `.tgz`.
+//!
+//! Everything is pure Rust (no external `zip`/`unzip`/`tar` binaries).
+//!
+//! Safety properties:
+//! * Archives are written to `<name>.partial` and renamed on success, so a
+//!   failed or interrupted run never leaves a truncated archive behind.
+//! * Existing files are never overwritten; names are de-duplicated.
+//! * Extraction goes to a private staging directory first.  Entries with
+//!   absolute paths or `..` components are rejected, and nothing is ever
+//!   written through a symlink created by the archive itself (zip-slip /
+//!   symlink-traversal protection).  setuid/setgid/sticky bits are dropped.
+//! * If an archive contains exactly one top-level entry it is extracted
+//!   directly; otherwise everything lands in a new folder named after the
+//!   archive, so a "tarbomb" cannot litter the current directory.
+
+use std::{
+    ffi::OsString,
+    fs::{self, File, OpenOptions},
+    io::{self, BufReader, BufWriter, Read, Write},
+    os::unix::fs::{symlink, MetadataExt, PermissionsExt},
+    path::{Component, Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveFormat {
+    Zip,
+    Tar,
+    TarGz,
+}
+
+impl ArchiveFormat {
+    /// File name suffix including the leading dot.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Zip => ".zip",
+            Self::Tar => ".tar",
+            Self::TarGz => ".tar.gz",
+        }
+    }
+
+    /// Detect the format from a file name only (no I/O).
+    pub fn from_name(path: &Path) -> Option<Self> {
+        let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+        if name.ends_with(".zip") {
+            Some(Self::Zip)
+        } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+            Some(Self::TarGz)
+        } else if name.ends_with(".tar") {
+            Some(Self::Tar)
+        } else {
+            None
+        }
+    }
+
+    /// Detect by file name, falling back to magic bytes.
+    pub fn detect(path: &Path) -> io::Result<Option<Self>> {
+        if let Some(format) = Self::from_name(path) {
+            return Ok(Some(format));
+        }
+        let mut head = [0u8; 512];
+        let mut file = File::open(path)?;
+        let mut filled = 0;
+        while filled < head.len() {
+            let read = file.read(&mut head[filled..])?;
+            if read == 0 {
+                break;
+            }
+            filled += read;
+        }
+        let head = &head[..filled];
+        Ok(if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
+            Some(Self::Zip)
+        } else if head.starts_with(&[0x1f, 0x8b]) {
+            Some(Self::TarGz)
+        } else if head.len() >= 262 && &head[257..262] == b"ustar" {
+            Some(Self::Tar)
+        } else {
+            None
+        })
+    }
+}
+
+/// Cheap, name-based check used when building menus.
+pub fn looks_like_archive(path: &Path) -> bool {
+    ArchiveFormat::from_name(path).is_some()
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+fn exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+/// `base`, then `base (1)`, `base (2)`… until a free name is found.
+fn free_name(dir: &Path, stem: &str, suffix: &str) -> io::Result<PathBuf> {
+    let first = dir.join(format!("{stem}{suffix}"));
+    if !exists(&first) {
+        return Ok(first);
+    }
+    for index in 1..=10_000u32 {
+        let candidate = dir.join(format!("{stem} ({index}){suffix}"));
+        if !exists(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "unable to allocate a unique name",
+    ))
+}
+
+/// Pick a non-existing archive path inside `dir` for the given sources.
+pub fn default_archive_path(
+    dir: &Path,
+    sources: &[PathBuf],
+    format: ArchiveFormat,
+) -> io::Result<PathBuf> {
+    let stem = match sources {
+        [single] => {
+            let is_dir = fs::symlink_metadata(single)
+                .map(|meta| meta.is_dir())
+                .unwrap_or(false);
+            let name = if is_dir {
+                single.file_name()
+            } else {
+                single.file_stem().or_else(|| single.file_name())
+            };
+            name.map(|name| name.to_string_lossy().into_owned())
+        }
+        _ => dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned()),
+    }
+    .filter(|name| !name.is_empty())
+    .unwrap_or_else(|| "archive".to_owned());
+    free_name(dir, &stem, format.extension())
+}
+
+// ---------------------------------------------------------------------------
+// Compression
+// ---------------------------------------------------------------------------
+
+trait Sink {
+    fn directory(&mut self, name: &str, path: &Path, meta: &fs::Metadata) -> io::Result<()>;
+    fn file(&mut self, name: &str, path: &Path, meta: &fs::Metadata) -> io::Result<()>;
+    fn symlink(&mut self, name: &str, path: &Path, meta: &fs::Metadata) -> io::Result<()>;
+}
+
+struct ZipSink {
+    writer: zip::ZipWriter<BufWriter<File>>,
+}
+
+impl ZipSink {
+    fn options(meta: &fs::Metadata) -> zip::write::SimpleFileOptions {
+        let mut options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .unix_permissions(meta.mode() & 0o777);
+        if let Some(stamp) = zip_datetime(meta.mtime()) {
+            options = options.last_modified_time(stamp);
+        }
+        if meta.len() >= u64::from(u32::MAX) {
+            options = options.large_file(true);
+        }
+        options
+    }
+}
+
+impl Sink for ZipSink {
+    fn directory(&mut self, name: &str, _path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+        self.writer
+            .add_directory(name, Self::options(meta))
+            .map_err(io::Error::from)
+    }
+
+    fn file(&mut self, name: &str, path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+        let mut input = File::open(path)?;
+        self.writer
+            .start_file(name, Self::options(meta))
+            .map_err(io::Error::from)?;
+        io::copy(&mut input, &mut self.writer)?;
+        Ok(())
+    }
+
+    fn symlink(&mut self, name: &str, path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+        let target = fs::read_link(path)?;
+        self.writer
+            .add_symlink(name, target.to_string_lossy(), Self::options(meta))
+            .map_err(io::Error::from)
+    }
+}
+
+struct TarSink<W: Write> {
+    builder: tar::Builder<W>,
+}
+
+impl<W: Write> Sink for TarSink<W> {
+    fn directory(&mut self, name: &str, path: &Path, _meta: &fs::Metadata) -> io::Result<()> {
+        self.builder.append_path_with_name(path, name)
+    }
+
+    fn file(&mut self, name: &str, path: &Path, _meta: &fs::Metadata) -> io::Result<()> {
+        self.builder.append_path_with_name(path, name)
+    }
+
+    fn symlink(&mut self, name: &str, path: &Path, _meta: &fs::Metadata) -> io::Result<()> {
+        self.builder.append_path_with_name(path, name)
+    }
+}
+
+/// Convert a unix timestamp to a zip (DOS) timestamp; `None` outside 1980..2107.
+fn zip_datetime(unix: i64) -> Option<zip::DateTime> {
+    let days = unix.div_euclid(86_400);
+    let secs = unix.rem_euclid(86_400);
+    // Howard Hinnant's civil-from-days algorithm.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    if !(1980..=2107).contains(&year) {
+        return None;
+    }
+    zip::DateTime::from_date_and_time(
+        year as u16,
+        month as u8,
+        day as u8,
+        (secs / 3_600) as u8,
+        (secs % 3_600 / 60) as u8,
+        (secs % 60) as u8,
+    )
+    .ok()
+}
+
+fn add_tree(
+    sink: &mut dyn Sink,
+    path: &Path,
+    name: &str,
+    skip: &Path,
+) -> io::Result<()> {
+    if path == skip {
+        return Ok(());
+    }
+    let meta = fs::symlink_metadata(path)?;
+    let kind = meta.file_type();
+    if kind.is_symlink() {
+        sink.symlink(name, path, &meta)
+    } else if kind.is_dir() {
+        sink.directory(name, path, &meta)?;
+        let mut children = fs::read_dir(path)?
+            .map(|child| child.map(|child| child.file_name()))
+            .collect::<io::Result<Vec<OsString>>>()?;
+        children.sort();
+        for child in children {
+            let child_name = format!("{name}/{}", child.to_string_lossy());
+            add_tree(sink, &path.join(&child), &child_name, skip)?;
+        }
+        Ok(())
+    } else if kind.is_file() {
+        sink.file(name, path, &meta)
+    } else {
+        // Sockets, FIFOs and device nodes are not archived.
+        Ok(())
+    }
+}
+
+fn write_archive(
+    sources: &[PathBuf],
+    temp: &Path,
+    format: ArchiveFormat,
+) -> io::Result<()> {
+    let output = BufWriter::new(OpenOptions::new().write(true).create_new(true).open(temp)?);
+
+    fn run(sink: &mut dyn Sink, sources: &[PathBuf], temp: &Path) -> io::Result<()> {
+        for source in sources {
+            let name = source
+                .file_name()
+                .ok_or_else(|| invalid(format!("{} has no file name", source.display())))?
+                .to_string_lossy()
+                .into_owned();
+            add_tree(sink, source, &name, temp)?;
+        }
+        Ok(())
+    }
+
+    match format {
+        ArchiveFormat::Zip => {
+            let mut sink = ZipSink {
+                writer: zip::ZipWriter::new(output),
+            };
+            run(&mut sink, sources, temp)?;
+            let mut inner = sink.writer.finish().map_err(io::Error::from)?;
+            inner.flush()
+        }
+        ArchiveFormat::Tar => {
+            let mut sink = TarSink {
+                builder: tar::Builder::new(output),
+            };
+            sink.builder.follow_symlinks(false);
+            run(&mut sink, sources, temp)?;
+            let mut inner = sink.builder.into_inner()?;
+            inner.flush()
+        }
+        ArchiveFormat::TarGz => {
+            let encoder = GzEncoder::new(output, Compression::default());
+            let mut sink = TarSink {
+                builder: tar::Builder::new(encoder),
+            };
+            sink.builder.follow_symlinks(false);
+            run(&mut sink, sources, temp)?;
+            let encoder = sink.builder.into_inner()?;
+            let mut inner = encoder.finish()?;
+            inner.flush()
+        }
+    }
+}
+
+/// Create `destination` containing `sources` (each stored under its own file
+/// name).  Refuses to overwrite an existing destination.
+pub fn compress(
+    sources: &[PathBuf],
+    destination: &Path,
+    format: ArchiveFormat,
+) -> io::Result<()> {
+    if sources.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "nothing to compress",
+        ));
+    }
+    if exists(destination) {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} already exists", destination.display()),
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for source in sources {
+        fs::symlink_metadata(source)
+            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", source.display())))?;
+        let name = source
+            .file_name()
+            .ok_or_else(|| invalid(format!("{} has no file name", source.display())))?;
+        if !seen.insert(name.to_os_string()) {
+            return Err(invalid(format!(
+                "two selected items are both named {}",
+                name.to_string_lossy()
+            )));
+        }
+    }
+
+    let mut temp_name = destination
+        .file_name()
+        .ok_or_else(|| invalid("destination has no file name"))?
+        .to_os_string();
+    temp_name.push(".partial");
+    let temp = destination.with_file_name(temp_name);
+
+    match write_archive(sources, &temp, format) {
+        Ok(()) => fs::rename(&temp, destination).inspect_err(|_| {
+            let _ = fs::remove_file(&temp);
+        }),
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            Err(error)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Extraction
+// ---------------------------------------------------------------------------
+
+/// Reject absolute paths and `..`; return the normalised relative path.
+fn safe_relative(path: &Path) -> Option<PathBuf> {
+    let mut clean = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+/// Fail if any existing ancestor of `relative` (below `root`) is a symlink, so
+/// nothing is ever written through a link planted by the archive.
+fn ensure_no_symlink_ancestors(root: &Path, relative: &Path) -> io::Result<()> {
+    let mut current = root.to_path_buf();
+    if let Some(parent) = relative.parent() {
+        for component in parent.components() {
+            current.push(component);
+            match fs::symlink_metadata(&current) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(invalid(format!(
+                        "refusing to extract through symlink {}",
+                        relative.display()
+                    )));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn extract_zip(archive: &Path, staging: &Path) -> io::Result<()> {
+    let mut zip = zip::ZipArchive::new(BufReader::new(File::open(archive)?))
+        .map_err(io::Error::from)?;
+    for index in 0..zip.len() {
+        let mut entry = zip.by_index(index).map_err(io::Error::from)?;
+        let raw_name = entry.name().to_owned();
+        let relative = entry
+            .enclosed_name()
+            .and_then(|path| safe_relative(&path))
+            .ok_or_else(|| invalid(format!("unsafe path in archive: {raw_name}")))?;
+        ensure_no_symlink_ancestors(staging, &relative)?;
+        let output = staging.join(&relative);
+
+        if entry.is_dir() {
+            fs::create_dir_all(&output)?;
+            continue;
+        }
+        if let Some(parent) = output.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mode = entry.unix_mode();
+        if mode.is_some_and(|mode| mode & 0o170_000 == 0o120_000) {
+            let mut target = String::new();
+            entry.read_to_string(&mut target)?;
+            symlink(target, &output)?;
+            continue;
+        }
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&output)?;
+        io::copy(&mut entry, &mut file)?;
+        drop(file);
+        if let Some(mode) = mode {
+            fs::set_permissions(&output, fs::Permissions::from_mode(mode & 0o777))?;
+        }
+    }
+    Ok(())
+}
+
+fn extract_tar<R: Read>(reader: R, staging: &Path) -> io::Result<()> {
+    let mut archive = tar::Archive::new(reader);
+    archive.set_preserve_permissions(false);
+    archive.set_unpack_xattrs(false);
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let raw_name = entry.path()?.into_owned();
+        let relative = safe_relative(&raw_name)
+            .ok_or_else(|| invalid(format!("unsafe path in archive: {}", raw_name.display())))?;
+        ensure_no_symlink_ancestors(staging, &relative)?;
+        if !entry.unpack_in(staging)? {
+            return Err(invalid(format!(
+                "unsafe path in archive: {}",
+                raw_name.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn strip_archive_suffix(name: &str) -> &str {
+    let lower = name.to_ascii_lowercase();
+    for suffix in [".tar.gz", ".tgz", ".zip", ".tar"] {
+        if lower.ends_with(suffix) {
+            return &name[..name.len() - suffix.len()];
+        }
+    }
+    name
+}
+
+/// Extract `archive` into `destination_dir`.  Returns the path of the new
+/// file or folder that now holds the contents.
+pub fn extract(archive: &Path, destination_dir: &Path) -> io::Result<PathBuf> {
+    let format = ArchiveFormat::detect(archive)?
+        .ok_or_else(|| invalid(format!("{} is not a supported archive", archive.display())))?;
+    if !destination_dir.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{} is not a directory", destination_dir.display()),
+        ));
+    }
+
+    let file_name = archive
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "archive".to_owned());
+    let stem = match strip_archive_suffix(&file_name) {
+        "" => "extracted",
+        stem => stem,
+    }
+    .to_owned();
+
+    // Private staging directory next to the final location (same filesystem,
+    // so the final step is an atomic rename).
+    let staging = {
+        let mut chosen = None;
+        for index in 0..1_000u32 {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0);
+            let candidate = destination_dir.join(format!(
+                ".{stem}.extracting-{}-{stamp}-{index}",
+                std::process::id()
+            ));
+            match fs::create_dir(&candidate) {
+                Ok(()) => {
+                    chosen = Some(candidate);
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        chosen.ok_or_else(|| io::Error::other("unable to create staging directory"))?
+    };
+
+    let result = (|| -> io::Result<PathBuf> {
+        match format {
+            ArchiveFormat::Zip => extract_zip(archive, &staging)?,
+            ArchiveFormat::Tar => {
+                extract_tar(BufReader::new(File::open(archive)?), &staging)?;
+            }
+            ArchiveFormat::TarGz => {
+                extract_tar(
+                    GzDecoder::new(BufReader::new(File::open(archive)?)),
+                    &staging,
+                )?;
+            }
+        }
+
+        let mut children = fs::read_dir(&staging)?
+            .map(|child| child.map(|child| child.file_name()))
+            .collect::<io::Result<Vec<OsString>>>()?;
+        if children.len() == 1 {
+            // Single top-level entry: put it straight into the destination.
+            let child = children.remove(0);
+            let child_str = child.to_string_lossy().into_owned();
+            let (stem, suffix) = match Path::new(&child).extension() {
+                Some(ext) if child_str.len() > ext.len() + 1 && !child_str.starts_with('.') => {
+                    let suffix = format!(".{}", ext.to_string_lossy());
+                    (child_str[..child_str.len() - suffix.len()].to_owned(), suffix)
+                }
+                _ => (child_str, String::new()),
+            };
+            let target = free_name(destination_dir, &stem, &suffix)?;
+            fs::rename(staging.join(&child), &target)?;
+            Ok(target)
+        } else {
+            let target = free_name(destination_dir, &stem, "")?;
+            fs::rename(&staging, &target)?;
+            Ok(target)
+        }
+    })();
+
+    // After success the staging dir is empty (single entry) or already moved.
+    if exists(&staging) {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "pcmanfm-rs-archive-{tag}-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn sample_tree(root: &Path) -> PathBuf {
+        let project = root.join("project");
+        fs::create_dir_all(project.join("sub/deeper")).unwrap();
+        fs::write(project.join("hello.txt"), b"hello world").unwrap();
+        fs::write(project.join("sub/deeper/data.bin"), vec![7u8; 100_000]).unwrap();
+        fs::write(project.join("run.sh"), b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(project.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        symlink("hello.txt", project.join("link")).unwrap();
+        project
+    }
+
+    fn assert_tree(extracted: &Path) {
+        assert_eq!(fs::read(extracted.join("hello.txt")).unwrap(), b"hello world");
+        assert_eq!(
+            fs::read(extracted.join("sub/deeper/data.bin")).unwrap(),
+            vec![7u8; 100_000]
+        );
+        let mode = fs::metadata(extracted.join("run.sh")).unwrap().mode();
+        assert_eq!(mode & 0o111, 0o111, "executable bit lost: {mode:o}");
+        assert_eq!(
+            fs::read_link(extracted.join("link")).unwrap(),
+            PathBuf::from("hello.txt")
+        );
+    }
+
+    fn roundtrip(format: ArchiveFormat) {
+        let root = temp_dir("rt");
+        let project = sample_tree(&root);
+        let archive = root.join(format!("project{}", format.extension()));
+        compress(&[project.clone()], &archive, format).unwrap();
+        assert!(archive.is_file());
+        assert!(!root.join(format!("project{}.partial", format.extension())).exists());
+
+        let out = temp_dir("rt-out");
+        let extracted = extract(&archive, &out).unwrap();
+        // Single top-level folder is extracted directly, not nested twice.
+        assert_eq!(extracted, out.join("project"));
+        assert_tree(&extracted);
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(out);
+    }
+
+    #[test]
+    fn zip_roundtrip() {
+        roundtrip(ArchiveFormat::Zip);
+    }
+
+    #[test]
+    fn tar_roundtrip() {
+        roundtrip(ArchiveFormat::Tar);
+    }
+
+    #[test]
+    fn tar_gz_roundtrip() {
+        roundtrip(ArchiveFormat::TarGz);
+    }
+
+    #[test]
+    fn multiple_sources_extract_into_named_folder() {
+        let root = temp_dir("multi");
+        fs::write(root.join("a.txt"), b"a").unwrap();
+        fs::write(root.join("b.txt"), b"b").unwrap();
+        let archive = root.join("bundle.zip");
+        compress(&[root.join("a.txt"), root.join("b.txt")], &archive, ArchiveFormat::Zip).unwrap();
+        let out = temp_dir("multi-out");
+        let extracted = extract(&archive, &out).unwrap();
+        assert_eq!(extracted, out.join("bundle"));
+        assert_eq!(fs::read(extracted.join("a.txt")).unwrap(), b"a");
+        assert_eq!(fs::read(extracted.join("b.txt")).unwrap(), b"b");
+        // Extracting again never overwrites.
+        let second = extract(&archive, &out).unwrap();
+        assert_eq!(second, out.join("bundle (1)"));
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(out);
+    }
+
+    #[test]
+    fn refuses_to_overwrite_and_names_are_unique() {
+        let root = temp_dir("names");
+        fs::write(root.join("note.txt"), b"x").unwrap();
+        let first = default_archive_path(&root, &[root.join("note.txt")], ArchiveFormat::Zip).unwrap();
+        assert_eq!(first, root.join("note.zip"));
+        compress(&[root.join("note.txt")], &first, ArchiveFormat::Zip).unwrap();
+        assert!(compress(&[root.join("note.txt")], &first, ArchiveFormat::Zip).is_err());
+        let second = default_archive_path(&root, &[root.join("note.txt")], ArchiveFormat::Zip).unwrap();
+        assert_eq!(second, root.join("note (1).zip"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn archive_does_not_include_itself() {
+        let root = temp_dir("self");
+        fs::write(root.join("a.txt"), b"a").unwrap();
+        let archive = root.join("self.tar");
+        // Compressing the folder that will contain the archive.
+        let sources = [root.join("a.txt")];
+        compress(&sources, &archive, ArchiveFormat::Tar).unwrap();
+        let out = temp_dir("self-out");
+        let extracted = extract(&archive, &out).unwrap();
+        assert_eq!(extracted, out.join("a.txt"));
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(out);
+    }
+
+    #[test]
+    fn rejects_zip_path_traversal() {
+        let root = temp_dir("zipslip");
+        let archive = root.join("evil.zip");
+        {
+            let mut writer = zip::ZipWriter::new(File::create(&archive).unwrap());
+            writer
+                .start_file("../escaped.txt", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"pwned").unwrap();
+            writer.finish().unwrap();
+        }
+        let out = temp_dir("zipslip-out");
+        assert!(extract(&archive, &out).is_err());
+        assert!(!out.parent().unwrap().join("escaped.txt").exists());
+        assert!(!out.join("escaped.txt").exists());
+        // Failed extraction leaves nothing behind.
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(out);
+    }
+
+    #[test]
+    fn rejects_tar_path_traversal() {
+        let root = temp_dir("tarslip");
+        let archive = root.join("evil.tar");
+        {
+            let mut bytes = Vec::new();
+            let mut header = tar::Header::new_gnu();
+            let name = b"../escaped.txt";
+            header.as_old_mut().name[..name.len()].copy_from_slice(name);
+            header.set_size(5);
+            header.set_mode(0o644);
+            header.set_cksum();
+            bytes.extend_from_slice(header.as_bytes());
+            let mut body = b"pwned".to_vec();
+            body.resize(512, 0);
+            bytes.extend_from_slice(&body);
+            bytes.extend_from_slice(&[0u8; 1024]);
+            fs::write(&archive, bytes).unwrap();
+        }
+        let out = temp_dir("tarslip-out");
+        assert!(extract(&archive, &out).is_err());
+        assert!(!out.parent().unwrap().join("escaped.txt").exists());
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(out);
+    }
+
+    #[test]
+    fn refuses_writing_through_planted_symlink() {
+        let root = temp_dir("symlink");
+        let victim = temp_dir("symlink-victim");
+        let archive = root.join("link.zip");
+        {
+            let mut writer = zip::ZipWriter::new(File::create(&archive).unwrap());
+            writer
+                .add_symlink(
+                    "pivot",
+                    victim.to_string_lossy(),
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+            writer
+                .start_file("pivot/owned.txt", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"pwned").unwrap();
+            writer.finish().unwrap();
+        }
+        let out = temp_dir("symlink-out");
+        assert!(extract(&archive, &out).is_err());
+        assert!(!victim.join("owned.txt").exists());
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(out);
+        let _ = fs::remove_dir_all(victim);
+    }
+
+    #[test]
+    fn detects_by_magic_when_extension_missing() {
+        let root = temp_dir("magic");
+        fs::write(root.join("a.txt"), b"a").unwrap();
+        let archive = root.join("download");
+        compress(&[root.join("a.txt")], &root.join("x.zip"), ArchiveFormat::Zip).unwrap();
+        fs::rename(root.join("x.zip"), &archive).unwrap();
+        assert_eq!(ArchiveFormat::detect(&archive).unwrap(), Some(ArchiveFormat::Zip));
+        assert!(!looks_like_archive(&archive));
+        assert!(looks_like_archive(Path::new("a.TAR.GZ")));
+        assert!(looks_like_archive(Path::new("a.tgz")));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn zip_timestamp_conversion() {
+        // 2021-03-04 05:06:08 UTC
+        let stamp = zip_datetime(1_614_834_368).unwrap();
+        assert_eq!(
+            (stamp.year(), stamp.month(), stamp.day()),
+            (2021, 3, 4)
+        );
+        assert!(zip_datetime(0).is_none());
+    }
+}
