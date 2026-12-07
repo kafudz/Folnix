@@ -1,22 +1,46 @@
-# PCManFM Rust rewrite foundation
+# PCManFM Rust — parity work
 
-A safe, dependency-free Rust foundation extracted from a review of the uploaded PCManFM 1.4.0 source snapshot.
+This repository is an incremental Rust implementation targeting behavioral
+compatibility with [`kafudz/pcmanfm`](https://github.com/kafudz/pcmanfm).
 
-This is intentionally not mislabeled as a complete file manager: it provides tested core contracts while the GTK/libfm-dependent application is migrated in staged phases.
+**This is not yet a GUI file manager.** The current release is a safe-core
+milestone. It does not claim full PCManFM parity and deliberately reports
+unimplemented GUI operations instead of silently doing nothing.
+
+## Included in this milestone
+
+- Rust 2021 crate with `#![forbid(unsafe_code)]`.
+- INI-style configuration sections, unknown-key preservation, wallpaper modes,
+  and atomic config writes.
+- Reversible hidden-file filtering.
+- Native `PathBuf`/`OsString` directory model, hidden-file filtering, stable
+  sorting, symlink-aware classification, and cancellable directory scans.
+- Conservative file copy/move/rename/remove primitives. Copy preserves symlinks
+  and refuses existing destinations by default.
+- Upstream-style command-line option parsing and help/version entry point.
+- Bounded newline-framed IPC argument codec (1 MiB record, 16 MiB request,
+  4,096 arguments).
 
 ## Build and test
+
 ```sh
-cargo test
-cargo clippy --all-targets -- -D warnings
 cargo fmt --check
+cargo test --all-targets
+cargo clippy --all-targets -- -D warnings
+cargo run -- --help
 ```
 
-## Safety policy
-- `#![forbid(unsafe_code)]`
-- no C source or FFI in this crate
-- no background polling
-- explicit bounded work budget
-- hidden-file toggle is reversible and has one state source
-- generated feh command quotes filenames safely
+No `unsafe` blocks or C FFI are permitted. The project currently has no
+third-party crate dependencies.
 
-See `docs/PORT_PLAN.md` for source inventory, rewrite gates, and performance acceptance criteria.
+## Important limitations
+
+The following PCManFM systems are not implemented yet: GTK windows and tabs,
+split panes, drag-and-drop/XDS, MIME associations and thumbnails, trash
+specification, desktop icons and multi-monitor wallpapers, volume management,
+GVFS/SFTP/SMB/FTP, preferences UI, search UI, translations, and live Unix-socket
+single-instance dispatch. The IPC module in this milestone validates bounded
+framing only; it is not yet a socket server.
+
+See [`docs/PARITY_MATRIX.md`](docs/PARITY_MATRIX.md) for the subsystem mapping,
+priority order, and test gates.

@@ -1,15 +1,17 @@
 [package]
-name = "pcmanfm-rs-foundation"
-version = "0.1.0"
+name = "pcmanfm-rust"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.75"
-description = "Memory-safe foundation and migration contracts for a Rust PCManFM rewrite"
+description = "Memory-safe Rust PCManFM implementation"
 license = "GPL-2.0-or-later"
 
 [lib]
-name = "pcmanfm_rs_foundation"
+name = "pcmanfm_rust"
 path = "src/lib.rs"
 
-[dependencies]
+[[bin]]
+name = "pcmanfm-rust"
+path = "src/main.rs"
 
-[dev-dependencies]
+[dependencies]

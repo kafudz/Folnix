@@ -1,0 +1,205 @@
+//! Conservative filesystem operations.
+//!
+//! Copy does not follow symlinks. Existing destinations are rejected by default.
+//! Cross-filesystem move falls back to copy-then-remove only for EXDEV.
+
+use std::{
+    fs,
+    io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExistingTarget {
+    Refuse,
+    Replace,
+}
+
+pub fn copy_path(source: &Path, destination: &Path, policy: ExistingTarget) -> io::Result<()> {
+    let source_meta = fs::symlink_metadata(source)?;
+    ensure_not_nested_copy(source, destination, &source_meta)?;
+
+    if path_exists(destination)? {
+        let canonical_source = fs::canonicalize(source)?;
+        let canonical_destination = fs::canonicalize(destination)?;
+        if canonical_source == canonical_destination {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "source and destination refer to the same path",
+            ));
+        }
+        match policy {
+            ExistingTarget::Refuse => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "destination exists")),
+            ExistingTarget::Replace => remove_path(destination)?,
+        }
+    }
+
+    copy_entry(source, destination, &source_meta)
+}
+
+fn copy_entry(source: &Path, destination: &Path, metadata: &fs::Metadata) -> io::Result<()> {
+    let file_type = metadata.file_type();
+
+    if file_type.is_symlink() {
+        let target = fs::read_link(source)?;
+        create_symlink(&target, destination)
+    } else if file_type.is_dir() {
+        fs::create_dir(destination)?;
+        for child in fs::read_dir(source)? {
+            let child = child?;
+            let child_destination = destination.join(child.file_name());
+            let child_meta = fs::symlink_metadata(child.path())?;
+            copy_entry(&child.path(), &child_destination, &child_meta)?;
+        }
+        fs::set_permissions(destination, metadata.permissions())?;
+        Ok(())
+    } else if file_type.is_file() {
+        fs::copy(source, destination)?;
+        fs::set_permissions(destination, metadata.permissions())
+    } else {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported filesystem entry type"))
+    }
+}
+
+#[cfg(unix)]
+fn create_symlink(target: &Path, destination: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, destination)
+}
+
+#[cfg(not(unix))]
+fn create_symlink(_target: &Path, _destination: &Path) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "symlink copy is only implemented on Unix"))
+}
+
+fn path_exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn ensure_not_nested_copy(source: &Path, destination: &Path, metadata: &fs::Metadata) -> io::Result<()> {
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Ok(());
+    }
+
+    let canonical_source = fs::canonicalize(source)?;
+    let destination_parent = destination.parent().unwrap_or(Path::new("."));
+    let canonical_parent = fs::canonicalize(destination_parent)?;
+    let destination_name = destination.file_name().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "destination has no final path component")
+    })?;
+    let canonical_destination = canonical_parent.join(destination_name);
+
+    if canonical_destination == canonical_source || canonical_destination.starts_with(&canonical_source) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "cannot copy a directory into itself"));
+    }
+    Ok(())
+}
+
+pub fn move_path(source: &Path, destination: &Path) -> io::Result<()> {
+    if path_exists(destination)? {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "destination exists"));
+    }
+    match fs::rename(source, destination) {
+        Ok(()) => Ok(()),
+        Err(error) if error.raw_os_error() == Some(18) => {
+            copy_path(source, destination, ExistingTarget::Refuse)?;
+            remove_path(source)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub fn rename_path(source: &Path, destination: &Path) -> io::Result<()> {
+    if path_exists(destination)? {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "destination exists"));
+    }
+    fs::rename(source, destination)
+}
+
+pub fn remove_path(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+pub fn unique_sibling_path(path: &Path, suffix: &str) -> io::Result<PathBuf> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    let name = path.file_name().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "path has no filename")
+    })?;
+    for index in 1..=10_000u32 {
+        let mut candidate_name = name.to_os_string();
+        candidate_name.push(format!(".{suffix}.{index}"));
+        let candidate = parent.join(candidate_name);
+        if !path_exists(&candidate)? {
+            return Ok(candidate);
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "unable to allocate a unique destination name"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+
+    fn temp_dir() -> PathBuf {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("pcmanfm-rs-ops-{}-{stamp}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn copies_file_and_refuses_existing_destination() {
+        let dir = temp_dir();
+        let src = dir.join("source.txt");
+        let dst = dir.join("copy.txt");
+        fs::write(&src, b"safe copy").unwrap();
+        copy_path(&src, &dst, ExistingTarget::Refuse).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"safe copy");
+        assert_eq!(
+            copy_path(&src, &dst, ExistingTarget::Refuse).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            copy_path(&src, &src, ExistingTarget::Replace).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(fs::read(&src).unwrap(), b"safe copy");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_copying_directory_into_itself() {
+        let dir = temp_dir();
+        let source = dir.join("source");
+        fs::create_dir(&source).unwrap();
+        let nested = source.join("nested");
+        fs::create_dir(&nested).unwrap();
+        let error = copy_path(&source, &nested.join("copy"), ExistingTarget::Refuse).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copies_symlink_without_following_it() {
+        use std::os::unix::fs::symlink;
+        let dir = temp_dir();
+        let target = dir.join("target");
+        fs::write(&target, b"payload").unwrap();
+        let source_link = dir.join("source-link");
+        let destination_link = dir.join("destination-link");
+        symlink("target", &source_link).unwrap();
+        copy_path(&source_link, &destination_link, ExistingTarget::Refuse).unwrap();
+        assert_eq!(fs::read_link(&destination_link).unwrap(), PathBuf::from("target"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
