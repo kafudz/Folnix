@@ -33,6 +33,7 @@ use gtk::{
 };
 
 use crate::{
+    archive::{self, ArchiveFormat},
     bookmarks::{self, Bookmarks},
     cli::CliOptions,
     config::{AppConfig, SidePaneMode, ViewMode},
@@ -1820,6 +1821,39 @@ impl BrowserPage {
             }
         });
         menu.append(&delete);
+
+        let selected = self.selected_paths();
+        if !selected.is_empty() && !in_trash {
+            menu.append(&gtk::SeparatorMenuItem::new());
+            let compress = gtk::MenuItem::with_label("Compress");
+            let compress_menu = gtk::Menu::new();
+            for (label, format) in [
+                ("ZIP archive (.zip)", ArchiveFormat::Zip),
+                ("Tar + gzip (.tar.gz)", ArchiveFormat::TarGz),
+                ("Tar (.tar)", ArchiveFormat::Tar),
+            ] {
+                let item = gtk::MenuItem::with_label(label);
+                let this = self.clone();
+                item.connect_activate(move |_| this.compress_selection(format));
+                compress_menu.append(&item);
+            }
+            compress.set_submenu(Some(&compress_menu));
+            menu.append(&compress);
+
+            if let [single] = selected.as_slice() {
+                if archive::looks_like_archive(single) && single.is_file() {
+                    let extract_here = gtk::MenuItem::with_label("Extract Here");
+                    let this = self.clone();
+                    extract_here.connect_activate(move |_| this.extract_selection(false));
+                    menu.append(&extract_here);
+                    let extract_to = gtk::MenuItem::with_label("Extract To…");
+                    let this = self.clone();
+                    extract_to.connect_activate(move |_| this.extract_selection(true));
+                    menu.append(&extract_to);
+                }
+            }
+        }
+
         menu.append(&gtk::SeparatorMenuItem::new());
         let properties = menu_item("Properties", "");
         let this = self.clone();
@@ -2326,6 +2360,67 @@ impl BrowserPage {
         if self.is_active.get() {
             self.update_status();
         }
+    }
+
+    /// Compress the current selection into a new archive in the current folder.
+    fn compress_selection(&self, format: ArchiveFormat) {
+        let sources = self.selected_paths();
+        if sources.is_empty() {
+            return;
+        }
+        let directory = self.path.borrow().clone();
+        let destination = match archive::default_archive_path(&directory, &sources, format) {
+            Ok(path) => path,
+            Err(error) => {
+                show_error(Some(&self.window), &format!("Cannot compress: {error}"));
+                return;
+            }
+        };
+        let name = destination
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.spawn_operation(&format!("Compressing to {name}…"), move || {
+            archive::compress(&sources, &destination, format)
+                .map(|_| format!("Created {name}"))
+                .map_err(|error| format!("Compression failed: {error}"))
+        });
+    }
+
+    /// Extract the selected archive, either next to it or into a chosen folder.
+    fn extract_selection(&self, choose_folder: bool) {
+        let paths = self.selected_paths();
+        let [archive_path] = paths.as_slice() else {
+            return;
+        };
+        let archive_path = archive_path.clone();
+        let mut destination = self.path.borrow().clone();
+        if choose_folder {
+            let dialog = gtk::FileChooserNative::new(
+                Some("Extract to…"),
+                Some(&self.window),
+                gtk::FileChooserAction::SelectFolder,
+                Some("Extract"),
+                Some("Cancel"),
+            );
+            let _ = dialog.set_current_folder(&destination);
+            if dialog.run() != gtk::ResponseType::Accept {
+                return;
+            }
+            match dialog.filename() {
+                Some(chosen) => destination = chosen,
+                None => return,
+            }
+        }
+        let name = archive_path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.spawn_operation(&format!("Extracting {name}…"), move || {
+            archive::extract(&archive_path, &destination)
+                .map(|path| format!("Extracted to {}", path.display()))
+                .map_err(|error| format!("Extraction failed: {error}"))
+        });
     }
 
     fn spawn_operation<F>(&self, label: &str, operation: F)

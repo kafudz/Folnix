@@ -32,17 +32,12 @@ prepare() {
 
 build() {
   cd "$_gitname"
-  # Emit DWARF for this crate so makepkg can build a useful debug package and
-  # gdb-add-index succeeds. Dependencies stay lean and local release builds
-  # are unaffected.
-  cargo build --release --locked --offline \
-    --config 'profile.release.package.pcmanfm-rust.debug=true'
+  cargo build --release --locked --offline
 }
 
 check() {
   cd "$_gitname"
-  cargo test --release --locked --offline \
-    --config 'profile.release.package.pcmanfm-rust.debug=true'
+  cargo test --release --locked --offline
 }
 
 package() {

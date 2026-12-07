@@ -26,6 +26,10 @@ Implemented:
 - Asynchronous, cancellable directory scans and recursive search. Results are
   delivered to the GTK main loop in batches so large directories remain
   responsive.
+- Archives: right-click → Compress (`.zip`, `.tar.gz`, `.tar`) and Extract Here /
+  Extract To… for `.zip`, `.tar`, `.tar.gz` and `.tgz`. Pure Rust (no external
+  `zip`/`unzip`/`tar`), runs in the background, never overwrites existing
+  files, and rejects path-traversal and symlink-escape entries on extraction.
 - freedesktop.org Trash support, including cross-filesystem moves, `.trashinfo`
   metadata, collision handling, restore, and empty.
 - Profile-compatible configuration under

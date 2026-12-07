@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_debug_implementations)]
 
+pub mod archive;
 pub mod bookmarks;
 pub mod cli;
 pub mod config;
