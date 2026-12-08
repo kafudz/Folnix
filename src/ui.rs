@@ -416,6 +416,7 @@ struct MainWindow {
     up: Button,
     home: Button,
     location: Entry,
+    menu_button: Button,
     search_button: Button,
     search_entry: SearchEntry,
     search_popover: gtk::Popover,
@@ -457,6 +458,9 @@ impl MainWindow {
         location.set_width_chars(48);
         location.set_hexpand(true);
         header.set_custom_title(Some(&location));
+
+        let menu_button = toolbar_button("open-menu-symbolic", "Menu");
+        header.pack_start(&menu_button);
 
         let back = toolbar_button("go-previous-symbolic", "Back (Alt+Left)");
         let forward = toolbar_button("go-next-symbolic", "Forward (Alt+Right)");
@@ -556,6 +560,7 @@ impl MainWindow {
             up,
             home,
             location,
+            menu_button,
             search_button,
             search_entry,
             search_popover,
@@ -714,6 +719,10 @@ impl MainWindow {
         let this = self.clone();
         self.window
             .connect_key_press_event(move |_, event| this.on_key_press(event));
+
+        let this = self.clone();
+        self.menu_button
+            .connect_clicked(move |button| this.show_main_menu(button));
 
         let this = self.clone();
         self.window.connect_delete_event(move |window, _| {
@@ -1005,7 +1014,7 @@ impl MainWindow {
         self.sidebar.selection().unselect_all();
     }
 
-    fn build_main_menu(&self) -> gtk::Menu {
+    fn show_main_menu(&self, button: &Button) {
         let menu = gtk::Menu::new();
         let page = self.active_page();
 
@@ -1087,94 +1096,27 @@ impl MainWindow {
         menu.append(&rename);
         menu.append(&gtk::SeparatorMenuItem::new());
 
-        let in_trash = page.as_ref().map(BrowserPage::in_trash).unwrap_or(false);
-        if in_trash {
+        if page.as_ref().map(BrowserPage::in_trash).unwrap_or(false) {
             let restore = menu_item("Restore from Trash", "");
             let this = self.clone();
             restore.connect_activate(move |_| this.restore_selection());
             menu.append(&restore);
-
-            let delete = menu_item("Delete Permanently", "Delete");
-            let this = self.clone();
-            delete.connect_activate(move |_| this.delete_selection(true));
-            menu.append(&delete);
-
-            let empty_trash = menu_item("Empty Trash", "");
-            let this = self.clone();
-            empty_trash.connect_activate(move |_| this.empty_trash());
-            menu.append(&empty_trash);
-        } else {
-            let trash = menu_item("Move to Trash", "Delete");
-            let this = self.clone();
-            trash.connect_activate(move |_| this.delete_selection(false));
-            menu.append(&trash);
-
-            let delete = menu_item("Delete Permanently", "Shift+Delete");
-            let this = self.clone();
-            delete.connect_activate(move |_| this.delete_selection(true));
-            menu.append(&delete);
         }
 
-        let selected = page
-            .as_ref()
-            .map(BrowserPage::selected_paths)
-            .unwrap_or_default();
-        if !in_trash && !selected.is_empty() {
-            menu.append(&gtk::SeparatorMenuItem::new());
-            let compress = gtk::MenuItem::with_label("Compress");
-            let compress_menu = gtk::Menu::new();
-            for (label, format) in [
-                ("ZIP archive (.zip)", ArchiveFormat::Zip),
-                ("7z archive (.7z)", ArchiveFormat::SevenZ),
-                ("Tar + gzip (.tar.gz)", ArchiveFormat::TarGz),
-                ("Tar (.tar)", ArchiveFormat::Tar),
-            ] {
-                let item = gtk::MenuItem::with_label(label);
-                let this = self.clone();
-                item.connect_activate(move |_| {
-                    if let Some(page) = this.active_page() {
-                        page.compress_selection(format);
-                    }
-                });
-                compress_menu.append(&item);
-            }
-            compress.set_submenu(Some(&compress_menu));
-            menu.append(&compress);
-
-            if let [single] = selected.as_slice() {
-                if archive::looks_like_archive(single) && single.is_file() {
-                    let extract_here = gtk::MenuItem::with_label("Extract Here");
-                    let this = self.clone();
-                    extract_here.connect_activate(move |_| {
-                        if let Some(page) = this.active_page() {
-                            page.extract_selection(false);
-                        }
-                    });
-                    menu.append(&extract_here);
-                    let extract_to = gtk::MenuItem::with_label("Extract To…");
-                    let this = self.clone();
-                    extract_to.connect_activate(move |_| {
-                        if let Some(page) = this.active_page() {
-                            page.extract_selection(true);
-                        }
-                    });
-                    menu.append(&extract_to);
-                }
-            }
-        }
-
-        let properties = menu_item("Properties", "");
+        let trash = menu_item("Move to Trash", "Delete");
         let this = self.clone();
-        properties.connect_activate(move |_| {
-            let paths = this
-                .active_page()
-                .map(|page| page.selected_paths())
-                .unwrap_or_default();
-            if let Some(path) = paths.first() {
-                show_properties(&this.window, path);
-            }
-        });
-        menu.append(&properties);
+        trash.connect_activate(move |_| this.delete_selection(false));
+        menu.append(&trash);
+
+        let delete = menu_item("Delete Permanently", "Shift+Delete");
+        let this = self.clone();
+        delete.connect_activate(move |_| this.delete_selection(true));
+        menu.append(&delete);
+
+        let empty_trash = menu_item("Empty Trash", "");
+        let this = self.clone();
+        empty_trash.connect_activate(move |_| this.empty_trash());
+        menu.append(&empty_trash);
         menu.append(&gtk::SeparatorMenuItem::new());
 
         let hidden = gtk::CheckMenuItem::with_label("Show Hidden Files");
@@ -1349,7 +1291,8 @@ impl MainWindow {
         menu.append(&quit);
 
         menu.show_all();
-        menu
+        menu.popup_easy(1, gtk::current_event_time());
+        let _ = button;
     }
 
     fn on_key_press(&self, event: &gdk::EventKey) -> glib::Propagation {
@@ -1958,26 +1901,133 @@ impl BrowserPage {
         if event.button() != 3 {
             return glib::Propagation::Proceed;
         }
-        let _ = widget;
-        // Right-clicking an item selects it first so the menu actions target
-        // the item under the pointer, just like the old header menu targeted
-        // the current selection.
-        let (x, y) = event.position();
-        if self.stack.visible_child_name().as_deref() == Some("list") {
-            if let Some((Some(tree_path), _, _, _)) = self.list_view.path_at_pos(x as i32, y as i32)
-            {
-                self.list_view.selection().unselect_all();
-                self.list_view.selection().select_path(&tree_path);
+        let menu = gtk::Menu::new();
+        let open = menu_item("Open", "Return");
+        let this = self.clone();
+        open.connect_activate(move |_| {
+            for path in this.selected_paths() {
+                if path.is_dir() {
+                    this.navigate_to(path, true);
+                } else {
+                    launch_path(Some(&this.window), &path);
+                }
             }
-        } else if let Some(tree_path) = self.icon_view.path_at_pos(x as i32, y as i32) {
-            self.icon_view.unselect_all();
-            self.icon_view.select_path(&tree_path);
+        });
+        menu.append(&open);
+        menu.append(&gtk::SeparatorMenuItem::new());
+        let copy = menu_item("Copy", "Ctrl+C");
+        let this = self.clone();
+        copy.connect_activate(move |_| {
+            let paths = this.selected_paths();
+            if !paths.is_empty() {
+                this.state.clipboard.borrow_mut().paths = paths.clone();
+                this.state.clipboard.borrow_mut().cut = false;
+                set_clipboard_paths(&this.window, &paths);
+            }
+        });
+        menu.append(&copy);
+        let cut = menu_item("Cut", "Ctrl+X");
+        let this = self.clone();
+        cut.connect_activate(move |_| {
+            let paths = this.selected_paths();
+            if !paths.is_empty() {
+                this.state.clipboard.borrow_mut().paths = paths.clone();
+                this.state.clipboard.borrow_mut().cut = true;
+                set_clipboard_paths(&this.window, &paths);
+            }
+        });
+        menu.append(&cut);
+        let rename = menu_item("Rename…", "F2");
+        let this = self.clone();
+        rename.connect_activate(move |_| {
+            if let Some(main) = this.main_window() {
+                main.rename_selection();
+            }
+        });
+        menu.append(&rename);
+        let in_trash = self.in_trash();
+        if in_trash {
+            let restore = menu_item("Restore from Trash", "");
+            let this = self.clone();
+            restore.connect_activate(move |_| {
+                if let Some(main) = this.main_window() {
+                    main.restore_selection();
+                }
+            });
+            menu.append(&restore);
+        }
+        let delete = menu_item(
+            if in_trash {
+                "Delete Permanently"
+            } else {
+                "Move to Trash"
+            },
+            "Delete",
+        );
+        let this = self.clone();
+        delete.connect_activate(move |_| {
+            if let Some(main) = this.main_window() {
+                main.delete_selection(in_trash);
+            }
+        });
+        menu.append(&delete);
+
+        if in_trash {
+            let empty_trash = menu_item("Empty Trash", "");
+            let this = self.clone();
+            empty_trash.connect_activate(move |_| {
+                if let Some(main) = this.main_window() {
+                    main.empty_trash();
+                }
+            });
+            menu.append(&empty_trash);
         }
 
-        let Some(main) = self.main_window() else {
-            return glib::Propagation::Proceed;
-        };
-        let menu = main.build_main_menu();
+        let selected = self.selected_paths();
+        if !selected.is_empty() && !in_trash {
+            menu.append(&gtk::SeparatorMenuItem::new());
+            let compress = gtk::MenuItem::with_label("Compress");
+            let compress_menu = gtk::Menu::new();
+            for (label, format) in [
+                ("ZIP archive (.zip)", ArchiveFormat::Zip),
+                ("7z archive (.7z)", ArchiveFormat::SevenZ),
+                ("Tar + gzip (.tar.gz)", ArchiveFormat::TarGz),
+                ("Tar (.tar)", ArchiveFormat::Tar),
+            ] {
+                let item = gtk::MenuItem::with_label(label);
+                let this = self.clone();
+                item.connect_activate(move |_| this.compress_selection(format));
+                compress_menu.append(&item);
+            }
+            compress.set_submenu(Some(&compress_menu));
+            menu.append(&compress);
+
+            if let [single] = selected.as_slice() {
+                if archive::looks_like_archive(single) && single.is_file() {
+                    let extract_here = gtk::MenuItem::with_label("Extract Here");
+                    let this = self.clone();
+                    extract_here.connect_activate(move |_| this.extract_selection(false));
+                    menu.append(&extract_here);
+                    let extract_to = gtk::MenuItem::with_label("Extract To…");
+                    let this = self.clone();
+                    extract_to.connect_activate(move |_| this.extract_selection(true));
+                    menu.append(&extract_to);
+                }
+            }
+        }
+
+        menu.append(&gtk::SeparatorMenuItem::new());
+        let properties = menu_item("Properties", "");
+        let this = self.clone();
+        properties.connect_activate(move |_| {
+            let paths = this.selected_paths();
+            if let Some(path) = paths.first() {
+                show_properties(&this.window, path);
+            }
+        });
+        menu.append(&properties);
+        menu.show_all();
+        let _ = widget;
         menu.popup_easy(event.button(), event.time());
         glib::Propagation::Stop
     }
