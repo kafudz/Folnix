@@ -1126,60 +1126,6 @@ impl MainWindow {
         menu.append(&new_folder);
         menu.append(&gtk::SeparatorMenuItem::new());
 
-        let open = menu_item("Open", "Return");
-        let this = self.clone();
-        open.connect_activate(move |_| this.open_selection());
-        menu.append(&open);
-
-        let open_new_tab = menu_item("Open in New Tab", "");
-        let this = self.clone();
-        open_new_tab.connect_activate(move |_| {
-            if let Some(page) = this.active_page() {
-                for path in page.selected_paths() {
-                    if path.is_dir() {
-                        this.add_tab(path);
-                    } else {
-                        launch_path(Some(&this.window), &path);
-                    }
-                }
-            }
-        });
-        menu.append(&open_new_tab);
-
-        let open_new_window = menu_item("Open in New Window", "");
-        let this = self.clone();
-        open_new_window.connect_activate(move |_| {
-            if let Some(page) = this.active_page() {
-                let paths = page.selected_paths();
-                if !paths.is_empty() {
-                    this.state.open_paths(paths, true);
-                }
-            }
-        });
-        menu.append(&open_new_window);
-        menu.append(&gtk::SeparatorMenuItem::new());
-
-        let cut = menu_item("Cut", "Ctrl+X");
-        let this = self.clone();
-        cut.connect_activate(move |_| this.cut_selection());
-        menu.append(&cut);
-
-        let copy = menu_item("Copy", "Ctrl+C");
-        let this = self.clone();
-        copy.connect_activate(move |_| this.copy_selection());
-        menu.append(&copy);
-
-        let paste = menu_item("Paste", "Ctrl+V");
-        let this = self.clone();
-        paste.connect_activate(move |_| this.paste_selection());
-        menu.append(&paste);
-
-        let rename = menu_item("Rename…", "F2");
-        let this = self.clone();
-        rename.connect_activate(move |_| this.rename_selection());
-        menu.append(&rename);
-        menu.append(&gtk::SeparatorMenuItem::new());
-
         if page.as_ref().map(BrowserPage::in_trash).unwrap_or(false) {
             let restore = menu_item("Restore from Trash", "");
             let this = self.clone();
@@ -1560,6 +1506,16 @@ impl MainWindow {
             return;
         };
         let destination = page.path.borrow().clone();
+        self.paste_into(page, destination);
+    }
+
+    /// Paste into an explicit folder, so a right-click on a directory can
+    /// target that directory instead of the currently open one.
+    fn paste_into(&self, page: BrowserPage, destination: PathBuf) {
+        if !destination.is_dir() {
+            page.set_status(&format!("{} is not a folder", destination.display()));
+            return;
+        }
         let mut clipboard = self.state.clipboard.borrow().clone();
         if clipboard.paths.is_empty() {
             let clipboard_widget = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
@@ -1750,6 +1706,29 @@ impl MainWindow {
             } else {
                 launch_path(Some(&self.window), &path);
             }
+        }
+    }
+
+    fn open_selection_in_new_tab(&self) {
+        let Some(page) = self.active_page() else {
+            return;
+        };
+        for path in page.selected_paths() {
+            if path.is_dir() {
+                self.add_tab(path);
+            } else {
+                launch_path(Some(&self.window), &path);
+            }
+        }
+    }
+
+    fn open_selection_in_new_window(&self) {
+        let Some(page) = self.active_page() else {
+            return;
+        };
+        let paths = page.selected_paths();
+        if !paths.is_empty() {
+            self.state.open_paths(paths, true);
         }
     }
 
@@ -2179,45 +2158,79 @@ impl BrowserPage {
         } else {
             self.icon_view.path_at_pos(x as i32, y as i32)
         };
-        if let Some(tree_path) = tree_path {
-            self.mark_for_context_menu(&tree_path);
+        if let Some(tree_path) = tree_path.as_ref() {
+            self.mark_for_context_menu(tree_path);
         }
+        let context_entry = tree_path
+            .as_ref()
+            .and_then(|tree_path| self.entry_at(tree_path));
+        let in_trash = self.in_trash();
+        // Paste into the clicked directory, or into the open folder when the
+        // menu was opened over a file or empty space.
+        let paste_destination = context_entry
+            .as_ref()
+            .filter(|entry| entry.is_directory)
+            .map(|entry| entry.path.clone())
+            .unwrap_or_else(|| self.path.borrow().clone());
+
         let menu = gtk::Menu::new();
         let open = menu_item("Open", "Return");
         let this = self.clone();
         open.connect_activate(move |_| {
-            for path in this.selected_paths() {
-                if path.is_dir() {
-                    this.navigate_to(path, true);
-                } else {
-                    launch_path(Some(&this.window), &path);
-                }
+            if let Some(main) = this.main_window() {
+                main.open_selection();
             }
         });
         menu.append(&open);
-        menu.append(&gtk::SeparatorMenuItem::new());
-        let copy = menu_item("Copy", "Ctrl+C");
+
+        let open_tab = menu_item("Open in New Tab", "");
         let this = self.clone();
-        copy.connect_activate(move |_| {
-            let paths = this.selected_paths();
-            if !paths.is_empty() {
-                this.state.clipboard.borrow_mut().paths = paths.clone();
-                this.state.clipboard.borrow_mut().cut = false;
-                set_clipboard_paths(&this.window, &paths);
+        open_tab.connect_activate(move |_| {
+            if let Some(main) = this.main_window() {
+                main.open_selection_in_new_tab();
             }
         });
-        menu.append(&copy);
+        menu.append(&open_tab);
+
+        let open_window = menu_item("Open in New Window", "");
+        let this = self.clone();
+        open_window.connect_activate(move |_| {
+            if let Some(main) = this.main_window() {
+                main.open_selection_in_new_window();
+            }
+        });
+        menu.append(&open_window);
+        menu.append(&gtk::SeparatorMenuItem::new());
+
         let cut = menu_item("Cut", "Ctrl+X");
         let this = self.clone();
         cut.connect_activate(move |_| {
-            let paths = this.selected_paths();
-            if !paths.is_empty() {
-                this.state.clipboard.borrow_mut().paths = paths.clone();
-                this.state.clipboard.borrow_mut().cut = true;
-                set_clipboard_paths(&this.window, &paths);
+            if let Some(main) = this.main_window() {
+                main.cut_selection();
             }
         });
         menu.append(&cut);
+
+        let copy = menu_item("Copy", "Ctrl+C");
+        let this = self.clone();
+        copy.connect_activate(move |_| {
+            if let Some(main) = this.main_window() {
+                main.copy_selection();
+            }
+        });
+        menu.append(&copy);
+
+        if !in_trash {
+            let paste = menu_item("Paste", "Ctrl+V");
+            let this = self.clone();
+            paste.connect_activate(move |_| {
+                if let Some(main) = this.main_window() {
+                    main.paste_into(this.clone(), paste_destination.clone());
+                }
+            });
+            menu.append(&paste);
+        }
+
         let rename = menu_item("Rename…", "F2");
         let this = self.clone();
         rename.connect_activate(move |_| {
@@ -2226,7 +2239,8 @@ impl BrowserPage {
             }
         });
         menu.append(&rename);
-        let in_trash = self.in_trash();
+        menu.append(&gtk::SeparatorMenuItem::new());
+
         if in_trash {
             let restore = menu_item("Restore from Trash", "");
             let this = self.clone();
