@@ -22,15 +22,16 @@ Implemented:
 - Places sidebar with `$HOME`, XDG user directories, filesystem root, Trash, and
   GTK bookmarks. Bookmarks are read and written in the standard GTK format.
 - Context menus and keyboard actions for open, copy, cut, paste, rename, new
-  folder, move to Trash, permanent delete, properties, reload, hidden files,
-  sorting, view mode, zoom in/out/normal, search, and preferences. Pasting a
-  name that already exists replaces the destination.
+  folder, move to Trash, permanent delete, empty Trash, properties, reload,
+  hidden files, sorting, view mode, zoom in/out/normal, search, and
+  preferences. Pasting a name that already exists replaces the destination.
 - Asynchronous, cancellable directory scans and recursive search. Results are
   delivered to the GTK main loop in batches so large directories remain
   responsive.
-- Archives: right-click → Compress (`.zip`, `.tar.gz`, `.tar`) and Extract Here /
-  Extract To… for `.zip`, `.tar`, `.tar.gz` and `.tgz`. Pure Rust (no external
-  `zip`/`unzip`/`tar`), runs in the background, never overwrites existing
+- Archives: right-click → Compress (`.zip`, `.7z`, `.tar.gz`, `.tar`) and
+  Extract Here / Extract To… for `.zip`, `.7z`, `.tar`, `.tar.gz` and `.tgz`.
+  Pure Rust (no external `zip`/`unzip`/`tar`/`7z` binaries), runs in the
+  background, never overwrites existing
   files, and rejects path-traversal and symlink-escape entries on extraction.
 - freedesktop.org Trash support, including cross-filesystem moves, `.trashinfo`
   metadata, collision handling, restore, and empty.

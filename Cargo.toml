@@ -19,3 +19,4 @@ gtk = { version = "0.18", features = ["v3_24"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = "1"
+sevenz-rust = "0.6.1"

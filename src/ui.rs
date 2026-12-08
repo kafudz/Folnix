@@ -640,6 +640,46 @@ impl MainWindow {
         });
 
         let this = self.clone();
+        self.sidebar.connect_button_press_event(move |view, event| {
+            if event.button() != 3 {
+                return glib::Propagation::Proceed;
+            }
+            let (x, y) = event.position();
+            let Some((Some(tree_path), _, _, _)) = view.path_at_pos(x as i32, y as i32) else {
+                return glib::Propagation::Proceed;
+            };
+            let Some(model) = view.model() else {
+                return glib::Propagation::Proceed;
+            };
+            let Some(iter) = model.iter(&tree_path) else {
+                return glib::Propagation::Proceed;
+            };
+            let uri = model.value(&iter, 2).get::<String>().unwrap_or_default();
+            let Some(target) = bookmarks::uri_to_path(&uri) else {
+                return glib::Propagation::Proceed;
+            };
+
+            let menu = gtk::Menu::new();
+            let open = menu_item("Open", "");
+            let this_open = this.clone();
+            let open_target = target.clone();
+            open.connect_activate(move |_| this_open.open_path(&open_target, false));
+            menu.append(&open);
+
+            if target == TrashContext::default().files_dir() {
+                menu.append(&gtk::SeparatorMenuItem::new());
+                let empty = menu_item("Empty Trash", "");
+                let this_empty = this.clone();
+                empty.connect_activate(move |_| this_empty.empty_trash());
+                menu.append(&empty);
+            }
+
+            menu.show_all();
+            menu.popup_easy(event.button(), event.time());
+            glib::Propagation::Stop
+        });
+
+        let this = self.clone();
         self.search_button.connect_clicked(move |_| {
             if this.search_popover.is_visible() {
                 this.search_popover.popdown();
@@ -1883,6 +1923,17 @@ impl BrowserPage {
         });
         menu.append(&delete);
 
+        if in_trash {
+            let empty_trash = menu_item("Empty Trash", "");
+            let this = self.clone();
+            empty_trash.connect_activate(move |_| {
+                if let Some(main) = this.main_window() {
+                    main.empty_trash();
+                }
+            });
+            menu.append(&empty_trash);
+        }
+
         let selected = self.selected_paths();
         if !selected.is_empty() && !in_trash {
             menu.append(&gtk::SeparatorMenuItem::new());
@@ -1890,6 +1941,7 @@ impl BrowserPage {
             let compress_menu = gtk::Menu::new();
             for (label, format) in [
                 ("ZIP archive (.zip)", ArchiveFormat::Zip),
+                ("7z archive (.7z)", ArchiveFormat::SevenZ),
                 ("Tar + gzip (.tar.gz)", ArchiveFormat::TarGz),
                 ("Tar (.tar)", ArchiveFormat::Tar),
             ] {

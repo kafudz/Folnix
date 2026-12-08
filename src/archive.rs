@@ -1,6 +1,7 @@
-//! Archive creation and extraction: `.zip`, `.tar` and `.tar.gz` / `.tgz`.
+//! Archive creation and extraction: `.zip`, `.tar`, `.tar.gz` / `.tgz` and
+//! `.7z`.
 //!
-//! Everything is pure Rust (no external `zip`/`unzip`/`tar` binaries).
+//! Everything is pure Rust (no external `zip`/`unzip`/`tar`/`7z` binaries).
 //!
 //! Safety properties:
 //! * Archives are written to `<name>.partial` and renamed on success, so a
@@ -17,19 +18,21 @@
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
-    io::{self, BufReader, BufWriter, Read, Write},
+    io::{self, BufReader, BufWriter, Read, Seek, Write},
     os::unix::fs::{symlink, MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+use sevenz_rust::{SevenZArchiveEntry, SevenZWriter};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveFormat {
     Zip,
     Tar,
     TarGz,
+    SevenZ,
 }
 
 impl ArchiveFormat {
@@ -39,6 +42,7 @@ impl ArchiveFormat {
             Self::Zip => ".zip",
             Self::Tar => ".tar",
             Self::TarGz => ".tar.gz",
+            Self::SevenZ => ".7z",
         }
     }
 
@@ -49,6 +53,8 @@ impl ArchiveFormat {
             Some(Self::Zip)
         } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
             Some(Self::TarGz)
+        } else if name.ends_with(".7z") {
+            Some(Self::SevenZ)
         } else if name.ends_with(".tar") {
             Some(Self::Tar)
         } else {
@@ -77,6 +83,8 @@ impl ArchiveFormat {
                 Some(Self::Zip)
             } else if head.starts_with(&[0x1f, 0x8b]) {
                 Some(Self::TarGz)
+            } else if head.starts_with(&[0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) {
+                Some(Self::SevenZ)
             } else if head.len() >= 262 && &head[257..262] == b"ustar" {
                 Some(Self::Tar)
             } else {
@@ -244,6 +252,53 @@ fn zip_datetime(unix: i64) -> Option<zip::DateTime> {
     .ok()
 }
 
+fn sevenz_error(error: sevenz_rust::Error) -> io::Error {
+    match error {
+        sevenz_rust::Error::Io(error, _) => error,
+        other => io::Error::new(io::ErrorKind::InvalidData, other.to_string()),
+    }
+}
+
+fn add_tree_7z<W: Write + Seek>(
+    writer: &mut SevenZWriter<W>,
+    path: &Path,
+    name: &str,
+    skip: &Path,
+) -> io::Result<()> {
+    if path == skip {
+        return Ok(());
+    }
+    let meta = fs::symlink_metadata(path)?;
+    let kind = meta.file_type();
+    if kind.is_symlink() {
+        // The 7z crate has no portable symlink representation; skip links.
+        return Ok(());
+    }
+    let entry = SevenZArchiveEntry::from_path(path, name.to_owned());
+    if kind.is_dir() {
+        writer
+            .push_archive_entry::<&[u8]>(entry, None)
+            .map_err(sevenz_error)?;
+        let mut children = fs::read_dir(path)?
+            .map(|child| child.map(|child| child.file_name()))
+            .collect::<io::Result<Vec<OsString>>>()?;
+        children.sort();
+        for child in children {
+            let child_name = format!("{name}/{}", child.to_string_lossy());
+            add_tree_7z(writer, &path.join(&child), &child_name, skip)?;
+        }
+        Ok(())
+    } else if kind.is_file() {
+        let input = File::open(path)?;
+        writer
+            .push_archive_entry(entry, Some(input))
+            .map_err(sevenz_error)?;
+        Ok(())
+    } else {
+        Ok(())
+    }
+}
+
 fn add_tree(sink: &mut dyn Sink, path: &Path, name: &str, skip: &Path) -> io::Result<()> {
     if path == skip {
         return Ok(());
@@ -313,6 +368,19 @@ fn write_archive(sources: &[PathBuf], temp: &Path, format: ArchiveFormat) -> io:
             run(&mut sink, sources, temp)?;
             let encoder = sink.builder.into_inner()?;
             let mut inner = encoder.finish()?;
+            inner.flush()
+        }
+        ArchiveFormat::SevenZ => {
+            let mut writer = SevenZWriter::new(output).map_err(sevenz_error)?;
+            for source in sources {
+                let name = source
+                    .file_name()
+                    .ok_or_else(|| invalid(format!("{} has no file name", source.display())))?
+                    .to_string_lossy()
+                    .into_owned();
+                add_tree_7z(&mut writer, source, &name, temp)?;
+            }
+            let mut inner = writer.finish()?;
             inner.flush()
         }
     }
@@ -475,9 +543,36 @@ fn extract_tar<R: Read>(reader: R, staging: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn extract_7z(archive: &Path, staging: &Path) -> io::Result<()> {
+    sevenz_rust::decompress_file_with_extract_fn(archive, staging, |entry, reader, _dest| {
+        let raw_name = entry.name().to_owned();
+        let relative = safe_relative(Path::new(&raw_name)).ok_or_else(|| {
+            sevenz_rust::Error::other(format!("unsafe path in archive: {raw_name}"))
+        })?;
+        ensure_no_symlink_ancestors(staging, &relative).map_err(sevenz_rust::Error::io)?;
+        let output = staging.join(&relative);
+        if entry.is_directory() {
+            fs::create_dir_all(&output).map_err(sevenz_rust::Error::io)?;
+            return Ok(true);
+        }
+        if let Some(parent) = output.parent() {
+            fs::create_dir_all(parent).map_err(sevenz_rust::Error::io)?;
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&output)
+            .map_err(sevenz_rust::Error::io)?;
+        io::copy(reader, &mut file).map_err(sevenz_rust::Error::io)?;
+        Ok(true)
+    })
+    .map_err(sevenz_error)?;
+    Ok(())
+}
+
 fn strip_archive_suffix(name: &str) -> &str {
     let lower = name.to_ascii_lowercase();
-    for suffix in [".tar.gz", ".tgz", ".zip", ".tar"] {
+    for suffix in [".tar.gz", ".tgz", ".zip", ".7z", ".tar"] {
         if lower.ends_with(suffix) {
             return &name[..name.len() - suffix.len()];
         }
@@ -544,6 +639,9 @@ pub fn extract(archive: &Path, destination_dir: &Path) -> io::Result<PathBuf> {
                     &staging,
                 )?;
             }
+            ArchiveFormat::SevenZ => {
+                extract_7z(archive, &staging)?;
+            }
         }
 
         let mut children = fs::read_dir(&staging)?
@@ -608,7 +706,7 @@ mod tests {
         project
     }
 
-    fn assert_tree(extracted: &Path) {
+    fn assert_tree(extracted: &Path, unix_metadata: bool) {
         assert_eq!(
             fs::read(extracted.join("hello.txt")).unwrap(),
             b"hello world"
@@ -617,12 +715,14 @@ mod tests {
             fs::read(extracted.join("sub/deeper/data.bin")).unwrap(),
             vec![7u8; 100_000]
         );
-        let mode = fs::metadata(extracted.join("run.sh")).unwrap().mode();
-        assert_eq!(mode & 0o111, 0o111, "executable bit lost: {mode:o}");
-        assert_eq!(
-            fs::read_link(extracted.join("link")).unwrap(),
-            PathBuf::from("hello.txt")
-        );
+        if unix_metadata {
+            let mode = fs::metadata(extracted.join("run.sh")).unwrap().mode();
+            assert_eq!(mode & 0o111, 0o111, "executable bit lost: {mode:o}");
+            assert_eq!(
+                fs::read_link(extracted.join("link")).unwrap(),
+                PathBuf::from("hello.txt")
+            );
+        }
     }
 
     fn roundtrip(format: ArchiveFormat) {
@@ -639,7 +739,7 @@ mod tests {
         let extracted = extract(&archive, &out).unwrap();
         // Single top-level folder is extracted directly, not nested twice.
         assert_eq!(extracted, out.join("project"));
-        assert_tree(&extracted);
+        assert_tree(&extracted, format != ArchiveFormat::SevenZ);
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(out);
     }
@@ -657,6 +757,11 @@ mod tests {
     #[test]
     fn tar_gz_roundtrip() {
         roundtrip(ArchiveFormat::TarGz);
+    }
+
+    #[test]
+    fn seven_z_roundtrip() {
+        roundtrip(ArchiveFormat::SevenZ);
     }
 
     #[test]
@@ -809,6 +914,7 @@ mod tests {
         assert!(!looks_like_archive(&archive));
         assert!(looks_like_archive(Path::new("a.TAR.GZ")));
         assert!(looks_like_archive(Path::new("a.tgz")));
+        assert!(looks_like_archive(Path::new("a.7z")));
         let _ = fs::remove_dir_all(root);
     }
 
