@@ -1324,15 +1324,6 @@ impl MainWindow {
         });
         menu.append(&reload);
 
-        let close_tab = menu_item("Close Tab", "Ctrl+W");
-        let this = self.clone();
-        close_tab.connect_activate(move |_| {
-            if let Some(page) = this.active_page() {
-                this.close_page(&page);
-            }
-        });
-        menu.append(&close_tab);
-
         let quit = menu_item("Quit", "Ctrl+Q");
         let this = self.clone();
         quit.connect_activate(move |_| this.state.app.quit());
@@ -3954,7 +3945,14 @@ fn show_properties(parent: &ApplicationWindow, path: &Path) {
             let size = if metadata.is_dir() {
                 "—".to_owned()
             } else {
-                format_size(metadata.len())
+                let bytes = metadata.len();
+                if bytes < 1024 {
+                    format!("{bytes} B")
+                } else {
+                    // Show the exact byte count next to the rounded size so the
+                    // dialog is useful for both quick reading and verification.
+                    format!("{} ({bytes} bytes)", format_size(bytes))
+                }
             };
             let modified = metadata
                 .modified()
