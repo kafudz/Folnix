@@ -1159,52 +1159,13 @@ impl MainWindow {
         let menu = gtk::Menu::new();
         let page = self.active_page();
 
-        let new_window = menu_item("New Window", "Ctrl+N");
-        let this = self.state.clone();
-        new_window.connect_activate(move |_| {
-            this.open_paths(vec![window_default_path(&this.config.borrow())], true);
-        });
-        menu.append(&new_window);
-
-        let new_tab = menu_item("New Tab", "Ctrl+T");
-        let this = self.clone();
-        new_tab.connect_activate(move |_| {
-            let path = this
-                .active_page()
-                .map(|page| page.path.borrow().clone())
-                .unwrap_or_else(home_dir);
-            this.add_tab(path);
-        });
-        menu.append(&new_tab);
-
-        let new_folder = menu_item("New Folder…", "Ctrl+Shift+N");
-        let this = self.clone();
-        new_folder.connect_activate(move |_| this.new_folder());
-        menu.append(&new_folder);
-        menu.append(&gtk::SeparatorMenuItem::new());
-
         if page.as_ref().map(BrowserPage::in_trash).unwrap_or(false) {
             let restore = menu_item("Restore from Trash", "");
             let this = self.clone();
             restore.connect_activate(move |_| this.restore_selection());
             menu.append(&restore);
+            menu.append(&gtk::SeparatorMenuItem::new());
         }
-
-        let trash = menu_item("Move to Trash", "Delete");
-        let this = self.clone();
-        trash.connect_activate(move |_| this.delete_selection(false));
-        menu.append(&trash);
-
-        let delete = menu_item("Delete Permanently", "Shift+Delete");
-        let this = self.clone();
-        delete.connect_activate(move |_| this.delete_selection(true));
-        menu.append(&delete);
-
-        let empty_trash = menu_item("Empty Trash", "");
-        let this = self.clone();
-        empty_trash.connect_activate(move |_| this.empty_trash());
-        menu.append(&empty_trash);
-        menu.append(&gtk::SeparatorMenuItem::new());
 
         let hidden = gtk::CheckMenuItem::with_label("Show Hidden Files");
         hidden.set_active(page.as_ref().map(|page| page.hidden.get()).unwrap_or(false));
