@@ -1101,12 +1101,25 @@ impl MainWindow {
         let trash = TrashContext::default();
         let trash_path = trash.files_dir();
         if trash_path.exists() {
+            // Prefer the full-trash icon when there is anything inside. Fall
+            // back to the empty icon when the theme does not ship the variant.
+            let full = fs::read_dir(&trash_path)
+                .map(|mut entries| entries.next().is_some())
+                .unwrap_or(false);
+            let icon = if full
+                && load_theme_icon(&self.state.icon_theme, "user-trash-full", SIDEBAR_ICON_PX)
+                    .is_some()
+            {
+                "user-trash-full"
+            } else {
+                "user-trash"
+            };
             add_place(
                 &self.sidebar_store,
                 &self.state.icon_theme,
                 "Trash",
                 &trash_path,
-                "user-trash",
+                icon,
             );
         }
 
@@ -1308,6 +1321,11 @@ impl MainWindow {
         let this = self.clone();
         preferences.connect_activate(move |_| this.state.show_preferences(Some(&this.window)));
         menu.append(&preferences);
+
+        let about = menu_item("About", "");
+        let this = self.clone();
+        about.connect_activate(move |_| show_about(&this.window));
+        menu.append(&about);
         menu.append(&gtk::SeparatorMenuItem::new());
 
         let find = menu_item("Find Files…", "Ctrl+F");
@@ -1834,6 +1852,7 @@ impl MainWindow {
                     page.reload();
                     page.set_status("Trash emptied");
                 }
+                self.rebuild_sidebar();
             }
             Err(error) => show_error(Some(&self.window), &format!("Cannot empty Trash: {error}")),
         }
@@ -3381,6 +3400,11 @@ impl BrowserPage {
                 Ok(message) => {
                     page.set_status(&message);
                     page.reload();
+                    // Trash contents may have changed, so refresh the sidebar
+                    // icon between its empty and full variants.
+                    if let Some(main) = page.main_window() {
+                        main.rebuild_sidebar();
+                    }
                 }
                 Err(error) => {
                     page.set_status("Operation failed");
@@ -3929,6 +3953,61 @@ fn ask_text(
     } else {
         None
     }
+}
+
+fn show_about(parent: &ApplicationWindow) {
+    let dialog = gtk::Dialog::with_buttons(
+        Some("About"),
+        Some(parent),
+        DialogFlags::MODAL,
+        &[("Close", ResponseType::Close)],
+    );
+    dialog.set_default_size(440, 0);
+    let content = dialog.content_area();
+    content.set_spacing(8);
+    content.set_margin(16);
+
+    let title = Label::new(None);
+    title.set_markup("<span size=\"x-large\" weight=\"bold\">PCManFM Rust</span>");
+    title.set_halign(Align::Start);
+    content.add(&title);
+
+    let version = Label::new(Some(&format!(
+        "Version {} — {}",
+        env!("CARGO_PKG_VERSION"),
+        env!("CARGO_PKG_DESCRIPTION")
+    )));
+    version.set_halign(Align::Start);
+    version.set_line_wrap(true);
+    version.style_context().add_class("dim-label");
+    content.add(&version);
+
+    content.add(&gtk::Separator::new(Orientation::Horizontal));
+
+    let credits = Label::new(Some(
+        "Credits: a memory-safe Rust implementation inspired by PCManFM by Hong Jen Yee (PCMan) \
+         and the kafudz/pcmanfm fork.",
+    ));
+    credits.set_halign(Align::Start);
+    credits.set_line_wrap(true);
+    credits.set_selectable(true);
+    content.add(&credits);
+
+    let license = Label::new(Some(&format!(
+        "License: {}\n\nThis program is free software; you can redistribute it and/or modify it \
+         under the terms of the GNU General Public License as published by the Free Software \
+         Foundation; either version 2 of the License, or (at your option) any later version.",
+        env!("CARGO_PKG_LICENSE")
+    )));
+    license.set_halign(Align::Start);
+    license.set_line_wrap(true);
+    license.set_selectable(true);
+    license.style_context().add_class("dim-label");
+    content.add(&license);
+
+    dialog.show_all();
+    dialog.run();
+    dialog.close();
 }
 
 fn show_properties(parent: &ApplicationWindow, path: &Path) {
