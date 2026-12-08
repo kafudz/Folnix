@@ -68,10 +68,9 @@ const BATCH_SIZE: usize = 128;
 /// even larger ones, and the compact list/sidebar keep small icons so rows
 /// stay tight.
 const ICON_VIEW_PX: i32 = 96;
-/// Four fixed columns; the hint is tuned so GtkIconView wraps labels near the
-/// column width (it doubles the text wrap width internally).
-const ICON_VIEW_ITEM_WIDTH: i32 = 96;
-const ICON_VIEW_COLUMNS: i32 = 4;
+// GtkIconView treats this as a layout hint: the pixbuf's minimum size keeps
+// cells large enough for the icon while the smaller hint packs columns closer.
+const ICON_VIEW_ITEM_WIDTH: i32 = 64;
 const THUMB_VIEW_ICON_PX: i32 = 112;
 const THUMB_VIEW_IMAGE_PX: i32 = 192;
 const LIST_ICON_PX: i32 = 22;
@@ -2505,11 +2504,6 @@ impl BrowserPage {
         if mode == ViewMode::Icon || mode == ViewMode::Thumbnail {
             self.stack.set_visible_child_name("icons");
             self.icon_view.set_item_width(self.item_width());
-            self.icon_view.set_columns(if mode == ViewMode::Icon {
-                ICON_VIEW_COLUMNS
-            } else {
-                -1
-            });
         } else {
             self.stack.set_visible_child_name("list");
         }
@@ -3086,6 +3080,7 @@ fn confirm_dialog(parent: &ApplicationWindow, message: &str) -> bool {
     );
     dialog.set_title("PCManFM Rust");
     dialog.add_button("Continue", ResponseType::Ok);
+    dialog.set_default_response(ResponseType::Ok);
     let response = dialog.run();
     dialog.close();
     response == ResponseType::Ok
