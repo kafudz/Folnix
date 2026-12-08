@@ -2038,11 +2038,11 @@ impl BrowserPage {
         icon_view.set_pixbuf_column(ICON_COLUMN);
         icon_view.set_selection_mode(SelectionMode::Multiple);
         icon_view.set_item_width(ICON_VIEW_ITEM_WIDTH);
-        icon_view.set_item_padding(12);
-        icon_view.set_spacing(24);
-        icon_view.set_row_spacing(36);
-        icon_view.set_column_spacing(40);
-        gtk::prelude::WidgetExt::set_margin(&icon_view, 16);
+        icon_view.set_item_padding(6);
+        icon_view.set_spacing(8);
+        icon_view.set_row_spacing(12);
+        icon_view.set_column_spacing(16);
+        gtk::prelude::WidgetExt::set_margin(&icon_view, 10);
         icon_view.set_activate_on_single_click(config.single_click);
         icon_view.style_context().add_class("icon-view");
 
