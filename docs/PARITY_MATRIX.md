@@ -64,7 +64,8 @@ scoped CSS for the fourth.
 3. **GTK application shell** — current: windows, tabs, selection ownership,
    keyboard actions, menus, toolbar, preferences.
 4. **File-view parity** — in progress: icon/details/thumbnail modes done;
-   DnD/XDS, MIME actions, permissions, and a thumbnail cache remain.
+   DnD with replace/skip conflict prompts done; XDS, MIME actions, permissions,
+   and a thumbnail cache remain.
 5. **Desktop and devices** — partial: basic desktop window and wallpaper;
    icon positions, monitor layouts, volume monitoring remain.
 6. **Integration and release** — in progress: local single-instance dispatch

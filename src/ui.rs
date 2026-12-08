@@ -10,7 +10,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     ffi::OsString,
     fs,
@@ -804,10 +804,12 @@ impl MainWindow {
                     return;
                 };
                 let copy = !this.state.internal_drag.get();
+                // Finish the drag before showing any conflict prompt so an
+                // external drag source is not left waiting on our dialog.
+                context.drag_finish(true, false, time);
                 if let Some(page) = this.active_page() {
                     page.drop_paths(destination, paths, copy);
                 }
-                context.drag_finish(true, false, time);
             });
     }
 
@@ -2050,8 +2052,10 @@ impl BrowserPage {
                 .map(|entry| entry.path)
                 .unwrap_or_else(|| this.path.borrow().clone());
             let copy = !this.state.internal_drag.get();
-            this.drop_paths(destination, paths, copy);
+            // Finish the drag before showing any conflict prompt so an
+            // external drag source is not left waiting on our dialog.
             context.drag_finish(true, false, time);
+            this.drop_paths(destination, paths, copy);
         });
     }
 
@@ -2894,38 +2898,53 @@ impl BrowserPage {
             return;
         }
 
-        self.spawn_operation(if copy { "Copying…" } else { "Moving…" }, move || {
-            let mut transfers = Vec::new();
-            for source in paths {
-                if source.parent() == Some(destination.as_path()) || source == destination {
-                    continue;
-                }
-                if !copy {
-                    if let (Ok(canonical_source), Ok(canonical_destination)) =
-                        (fs::canonicalize(&source), fs::canonicalize(&destination))
-                    {
-                        if canonical_destination.starts_with(&canonical_source) {
-                            return Err(format!("Cannot move {} into itself", source.display()));
-                        }
+        // Plan on the UI thread so the conflict prompt can run before any
+        // worker starts touching the filesystem. The worker only receives the
+        // resulting transfer list.
+        let mut transfers = match plan_drop(&destination, paths, copy) {
+            Ok(transfers) => transfers,
+            Err(error) => {
+                show_error(Some(&self.window), &error);
+                return;
+            }
+        };
+        if transfers.is_empty() {
+            return;
+        }
+
+        let conflicts: Vec<PathBuf> = transfers
+            .iter()
+            .filter(|transfer| transfer.exists)
+            .map(|transfer| transfer.target.clone())
+            .collect();
+        if !conflicts.is_empty() {
+            match ask_replace_conflicts(&self.window, &conflicts) {
+                ConflictChoice::Cancel => return,
+                ConflictChoice::Skip => transfers.retain(|transfer| !transfer.exists),
+                ConflictChoice::Replace => {
+                    for transfer in &mut transfers {
+                        transfer.replace = transfer.exists;
                     }
                 }
-                let name = source
-                    .file_name()
-                    .ok_or_else(|| format!("{} has no file name", source.display()))?;
-                let target = destination.join(name);
-                if fs::symlink_metadata(&target).is_ok() {
-                    return Err(format!("{} already exists", target.display()));
-                }
-                transfers.push((source, target));
             }
+        }
+        if transfers.is_empty() {
+            return;
+        }
 
+        self.spawn_operation(if copy { "Copying…" } else { "Moving…" }, move || {
             let mut count = 0usize;
-            for (source, target) in transfers {
+            for transfer in transfers {
+                let policy = if transfer.replace {
+                    ExistingTarget::Replace
+                } else {
+                    ExistingTarget::Refuse
+                };
                 if copy {
-                    ops::copy_path(&source, &target, ExistingTarget::Refuse)
+                    ops::copy_path(&transfer.source, &transfer.target, policy)
                         .map_err(|error| error.to_string())?;
                 } else {
-                    ops::move_path(&source, &target, ExistingTarget::Refuse)
+                    ops::move_path(&transfer.source, &transfer.target, policy)
                         .map_err(|error| error.to_string())?;
                 }
                 count += 1;
@@ -2962,6 +2981,66 @@ impl BrowserPage {
             let _ = sender.send(operation());
         });
     }
+}
+
+/// A validated drag-and-drop transfer waiting to run on a worker thread.
+#[derive(Debug)]
+struct DropTransfer {
+    source: PathBuf,
+    target: PathBuf,
+    /// The target already existed when the drop was planned.
+    exists: bool,
+    /// Overwrite an existing target; only set after the user confirms.
+    replace: bool,
+}
+
+enum ConflictChoice {
+    Replace,
+    Skip,
+    Cancel,
+}
+
+/// Resolve drop sources into destination paths without modifying anything.
+/// Keeping this on the caller's thread lets the UI ask about conflicts before
+/// a background worker starts copying or moving files.
+fn plan_drop(
+    destination: &Path,
+    paths: Vec<PathBuf>,
+    copy: bool,
+) -> Result<Vec<DropTransfer>, String> {
+    let mut transfers = Vec::new();
+    let mut seen = HashSet::new();
+    for source in paths {
+        // Dropping an item back into its own folder is a no-op, and duplicate
+        // URIs in the drag payload must not be processed twice.
+        if source.parent() == Some(destination) || source == destination {
+            continue;
+        }
+        if !seen.insert(source.clone()) {
+            continue;
+        }
+        if !copy {
+            if let (Ok(canonical_source), Ok(canonical_destination)) =
+                (fs::canonicalize(&source), fs::canonicalize(destination))
+            {
+                if canonical_destination.starts_with(&canonical_source) {
+                    return Err(format!("Cannot move {} into itself", source.display()));
+                }
+            }
+        }
+        let name = source
+            .file_name()
+            .ok_or_else(|| format!("{} has no file name", source.display()))?;
+        let target = destination.join(name);
+        let exists = fs::symlink_metadata(&target).is_ok();
+        transfers.push(DropTransfer {
+            source,
+            target,
+            exists,
+            replace: false,
+        });
+    }
+    Ok(transfers)
 }
 
 fn token2_cancelled(page: &BrowserPage) -> bool {
@@ -3349,6 +3428,63 @@ fn confirm_dialog(parent: &ApplicationWindow, message: &str) -> bool {
     response == ResponseType::Ok
 }
 
+/// Ask whether existing destination names may be replaced. Returns `Skip`
+/// when the non-conflicting transfers should still proceed, and `Cancel` when
+/// the whole drop should be abandoned.
+fn ask_replace_conflicts(parent: &ApplicationWindow, conflicts: &[PathBuf]) -> ConflictChoice {
+    let names = conflict_names(conflicts);
+    let shown = names.iter().take(8).cloned().collect::<Vec<_>>().join("\n");
+    let remaining = names.len().saturating_sub(8);
+    let count = conflicts.len();
+    let mut message = if count == 1 {
+        format!("“{}” already exists in this folder.\n\nReplace it?", shown)
+    } else {
+        format!("{count} items already exist in this folder:\n\n{shown}")
+    };
+    if remaining > 0 {
+        message.push_str(&format!("\n…and {remaining} more"));
+    }
+    if count > 1 {
+        message.push_str("\n\nReplace them?");
+    }
+
+    let dialog = MessageDialog::new(
+        Some(parent),
+        DialogFlags::MODAL,
+        MessageType::Question,
+        gtk::ButtonsType::None,
+        message.as_str(),
+    );
+    dialog.set_title("Replace existing items?");
+    dialog.add_button("Cancel", ResponseType::Cancel);
+    dialog.add_button("Skip", ResponseType::No);
+    dialog.add_button("Replace", ResponseType::Yes);
+    // Default to the non-destructive choice.
+    dialog.set_default_response(ResponseType::Cancel);
+    let response = dialog.run();
+    dialog.close();
+    match response {
+        ResponseType::Yes => ConflictChoice::Replace,
+        ResponseType::No => ConflictChoice::Skip,
+        _ => ConflictChoice::Cancel,
+    }
+}
+
+fn conflict_names(conflicts: &[PathBuf]) -> Vec<String> {
+    let mut names: Vec<String> = conflicts
+        .iter()
+        .map(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string())
+                .replace(|c: char| c.is_control(), " ")
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 fn ask_text(
     parent: &ApplicationWindow,
     title: &str,
@@ -3675,6 +3811,67 @@ mod tests {
         assert_eq!(format_size(1024 * 1024), "1.0 MiB");
         assert_eq!(format_size(395_821_907_968), "368.6 GiB");
         assert_eq!(format_gb(395_821_907_968), "395.8 GB");
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "pcmanfm-rs-ui-{tag}-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn plans_drop_and_marks_existing_targets() {
+        let dir = temp_dir("drop-plan");
+        let source_dir = dir.join("source");
+        let destination = dir.join("destination");
+        fs::create_dir(&source_dir).unwrap();
+        fs::create_dir(&destination).unwrap();
+        let source = source_dir.join("file.txt");
+        fs::write(&source, b"new").unwrap();
+
+        let transfers = plan_drop(&destination, vec![source.clone()], false).unwrap();
+        assert_eq!(transfers.len(), 1);
+        assert_eq!(transfers[0].target, destination.join("file.txt"));
+        assert!(!transfers[0].exists);
+        assert!(!transfers[0].replace);
+
+        fs::write(destination.join("file.txt"), b"old").unwrap();
+        let transfers = plan_drop(&destination, vec![source], false).unwrap();
+        assert!(transfers[0].exists);
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn plan_drop_skips_same_folder_and_duplicate_sources() {
+        let dir = temp_dir("drop-skip");
+        let source = dir.join("file.txt");
+        fs::write(&source, b"payload").unwrap();
+
+        let transfers = plan_drop(&dir, vec![source.clone(), source], true).unwrap();
+        assert!(transfers.is_empty());
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn plan_drop_rejects_moving_folder_into_itself() {
+        let dir = temp_dir("drop-nested");
+        let source = dir.join("source");
+        let nested = source.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+
+        let error = plan_drop(&nested, vec![source], false).unwrap_err();
+        assert!(error.contains("into itself"));
+
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
