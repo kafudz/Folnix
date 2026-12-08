@@ -15,14 +15,16 @@ feature set remain open.
 Implemented:
 
 - GTK 3 application shell with a header bar, side pane, tabs, icon view,
-  detailed list view, thumbnails for common image formats, and a status bar.
+  detailed list view, thumbnails for common image formats, and a status bar
+  that shows free space for the current filesystem.
 - Back/forward/up/home navigation, editable location entry, history, and
   `--new-win` dispatch through a single-instance Unix socket.
 - Places sidebar with `$HOME`, XDG user directories, filesystem root, Trash, and
   GTK bookmarks. Bookmarks are read and written in the standard GTK format.
 - Context menus and keyboard actions for open, copy, cut, paste, rename, new
   folder, move to Trash, permanent delete, properties, reload, hidden files,
-  sorting, view mode, search, and preferences.
+  sorting, view mode, zoom in/out/normal, search, and preferences. Pasting a
+  name that already exists replaces the destination.
 - Asynchronous, cancellable directory scans and recursive search. Results are
   delivered to the GTK main loop in batches so large directories remain
   responsive.

@@ -127,17 +127,34 @@ fn ensure_not_nested_copy(
     Ok(())
 }
 
-pub fn move_path(source: &Path, destination: &Path) -> io::Result<()> {
+pub fn move_path(source: &Path, destination: &Path, policy: ExistingTarget) -> io::Result<()> {
     if path_exists(destination)? {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "destination exists",
-        ));
+        match policy {
+            ExistingTarget::Refuse => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "destination exists",
+                ))
+            }
+            ExistingTarget::Replace => {
+                if let (Ok(canonical_source), Ok(canonical_destination)) =
+                    (fs::canonicalize(source), fs::canonicalize(destination))
+                {
+                    if canonical_source == canonical_destination {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "source and destination refer to the same path",
+                        ));
+                    }
+                }
+                remove_path(destination)?;
+            }
+        }
     }
     match fs::rename(source, destination) {
         Ok(()) => Ok(()),
         Err(error) if error.raw_os_error() == Some(18) => {
-            copy_path(source, destination, ExistingTarget::Refuse)?;
+            copy_path(source, destination, ExistingTarget::Replace)?;
             remove_path(source)
         }
         Err(error) => Err(error),
@@ -234,6 +251,19 @@ mod tests {
         fs::create_dir(&nested).unwrap();
         let error = copy_path(&source, &nested.join("copy"), ExistingTarget::Refuse).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn moves_and_replaces_existing_destination() {
+        let dir = temp_dir();
+        let source = dir.join("source.txt");
+        let destination = dir.join("destination.txt");
+        fs::write(&source, b"new").unwrap();
+        fs::write(&destination, b"old").unwrap();
+        move_path(&source, &destination, ExistingTarget::Replace).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"new");
+        assert!(!source.exists());
         fs::remove_dir_all(dir).unwrap();
     }
 

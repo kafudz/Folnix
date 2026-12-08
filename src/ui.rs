@@ -409,11 +409,9 @@ struct MainWindow {
     location: Entry,
     menu_button: Button,
     search_button: Button,
-    zoom_in: Button,
-    zoom_out: Button,
-    zoom_normal: Button,
     search_entry: SearchEntry,
     search_popover: gtk::Popover,
+    disk_status: Label,
     sidebar: TreeView,
     sidebar_box: GtkBox,
     sidebar_store: ListStore,
@@ -471,13 +469,6 @@ impl MainWindow {
         search_popover.add(&search_entry);
         search_entry.show_all();
         header.pack_end(&search_button);
-
-        let zoom_in = toolbar_button("zoom-in-symbolic", "Zoom In (Ctrl++)");
-        let zoom_out = toolbar_button("zoom-out-symbolic", "Zoom Out (Ctrl+-)");
-        let zoom_normal = toolbar_button("zoom-original-symbolic", "Normal Size (Ctrl+0)");
-        header.pack_end(&zoom_in);
-        header.pack_end(&zoom_normal);
-        header.pack_end(&zoom_out);
 
         let sidebar_store = ListStore::new(&[
             gdk_pixbuf::Pixbuf::static_type(),
@@ -538,8 +529,14 @@ impl MainWindow {
         status.set_halign(Align::Start);
         status.set_ellipsize(pango::EllipsizeMode::End);
         status.set_widget_name("pcmanfm-status");
+        let disk_status = Label::new(None);
+        disk_status.set_halign(Align::End);
+        disk_status.set_ellipsize(pango::EllipsizeMode::End);
+        disk_status.set_widget_name("pcmanfm-disk-status");
+        disk_status.style_context().add_class("dim-label");
         let status_bar = GtkBox::new(Orientation::Horizontal, 0);
         status_bar.pack_start(&status, true, true, 0);
+        status_bar.pack_end(&disk_status, false, false, 0);
 
         let content = GtkBox::new(Orientation::Vertical, 0);
         content.pack_start(&pane, true, true, 0);
@@ -560,11 +557,9 @@ impl MainWindow {
             location,
             menu_button,
             search_button,
-            zoom_in,
-            zoom_out,
-            zoom_normal,
             search_entry,
             search_popover,
+            disk_status,
             sidebar,
             sidebar_box,
             sidebar_store,
@@ -661,27 +656,6 @@ impl MainWindow {
         });
 
         let this = self.clone();
-        self.zoom_in.connect_clicked(move |_| {
-            if let Some(page) = this.active_page() {
-                page.set_zoom(page.zoom.get() + 1);
-            }
-        });
-
-        let this = self.clone();
-        self.zoom_out.connect_clicked(move |_| {
-            if let Some(page) = this.active_page() {
-                page.set_zoom(page.zoom.get() - 1);
-            }
-        });
-
-        let this = self.clone();
-        self.zoom_normal.connect_clicked(move |_| {
-            if let Some(page) = this.active_page() {
-                page.set_zoom(0);
-            }
-        });
-
-        let this = self.clone();
         self.search_entry.connect_activate(move |entry| {
             if let Some(page) = this.active_page() {
                 page.start_search(entry.text().to_string());
@@ -752,9 +726,6 @@ impl MainWindow {
             &self.up,
             &self.home,
             &self.search_button,
-            &self.zoom_in,
-            &self.zoom_out,
-            &self.zoom_normal,
         ] {
             button.set_visible(config.show_toolbar);
         }
@@ -796,6 +767,7 @@ impl MainWindow {
             self.state.clone(),
             self.window.clone(),
             self.status.clone(),
+            self.disk_status.clone(),
             self.location.clone(),
             path.clone(),
         );
@@ -1123,6 +1095,33 @@ impl MainWindow {
             menu.append(&item);
         }
 
+        let zoom_in = menu_item("Zoom In", "Ctrl++");
+        let this = self.clone();
+        zoom_in.connect_activate(move |_| {
+            if let Some(page) = this.active_page() {
+                page.set_zoom(page.zoom.get() + 1);
+            }
+        });
+        menu.append(&zoom_in);
+
+        let zoom_out = menu_item("Zoom Out", "Ctrl+-");
+        let this = self.clone();
+        zoom_out.connect_activate(move |_| {
+            if let Some(page) = this.active_page() {
+                page.set_zoom(page.zoom.get() - 1);
+            }
+        });
+        menu.append(&zoom_out);
+
+        let zoom_normal = menu_item("Normal Size", "Ctrl+0");
+        let this = self.clone();
+        zoom_normal.connect_activate(move |_| {
+            if let Some(page) = this.active_page() {
+                page.set_zoom(0);
+            }
+        });
+        menu.append(&zoom_normal);
+
         let sort_menu = gtk::Menu::new();
         for (label, field) in [
             ("Name", SortField::Name),
@@ -1432,16 +1431,11 @@ impl MainWindow {
                     .file_name()
                     .ok_or_else(|| format!("{} has no file name", source.display()))?;
                 let candidate = destination.join(name);
-                let candidate = if candidate.exists() {
-                    ops::unique_sibling_path(&candidate, "copy")
-                        .map_err(|error| error.to_string())?
-                } else {
-                    candidate
-                };
                 if cut {
-                    ops::move_path(&source, &candidate).map_err(|error| error.to_string())?;
+                    ops::move_path(&source, &candidate, ExistingTarget::Replace)
+                        .map_err(|error| error.to_string())?;
                 } else {
-                    ops::copy_path(&source, &candidate, ExistingTarget::Refuse)
+                    ops::copy_path(&source, &candidate, ExistingTarget::Replace)
                         .map_err(|error| error.to_string())?;
                 }
                 copied += 1;
@@ -1644,6 +1638,7 @@ struct BrowserPage {
     status_extra: Rc<RefCell<Option<String>>>,
     is_active: Rc<Cell<bool>>,
     status: Label,
+    disk_status: Label,
     tab_label: Label,
 }
 
@@ -1652,6 +1647,7 @@ impl BrowserPage {
         state: AppState,
         window: ApplicationWindow,
         status: Label,
+        disk_status: Label,
         location: Entry,
         initial: PathBuf,
     ) -> Self {
@@ -1769,6 +1765,7 @@ impl BrowserPage {
             status_extra,
             is_active,
             status,
+            disk_status,
             tab_label,
         };
         page.connect_signals();
@@ -2026,6 +2023,7 @@ impl BrowserPage {
         *self.status_extra.borrow_mut() = None;
         if self.is_active.get() {
             self.sync_location();
+            self.update_disk_space();
         }
 
         if record_history {
@@ -2469,6 +2467,29 @@ impl BrowserPage {
             )
         };
         self.set_status(&text);
+        self.update_disk_space();
+    }
+
+    fn update_disk_space(&self) {
+        if !self.is_active.get() {
+            return;
+        }
+        let path = self.path.borrow().clone();
+        match disk_space(path.as_path()) {
+            Some((free, total)) => {
+                self.disk_status
+                    .set_text(&format!("{} free", format_size(free)));
+                self.disk_status.set_tooltip_text(Some(&format!(
+                    "{} free of {}",
+                    format_size(free),
+                    format_size(total)
+                )));
+            }
+            None => {
+                self.disk_status.set_text("");
+                self.disk_status.set_tooltip_text(None);
+            }
+        }
     }
 
     fn update_selection_status(&self) {
@@ -2763,6 +2784,23 @@ fn format_size(size: u64) -> String {
         unit += 1;
     }
     format!("{value:.1} {}", units[unit])
+}
+
+/// Return `(free, total)` bytes for the filesystem containing `path`.
+fn disk_space(path: &Path) -> Option<(u64, u64)> {
+    let file = gtk::gio::File::for_path(path);
+    let info = file
+        .query_filesystem_info(
+            "filesystem::size,filesystem::free",
+            gtk::gio::Cancellable::NONE,
+        )
+        .ok()?;
+    let total = info.attribute_uint64("filesystem::size");
+    let free = info.attribute_uint64("filesystem::free");
+    if total == 0 {
+        return None;
+    }
+    Some((free, total))
 }
 
 fn format_time(time: SystemTime) -> String {
