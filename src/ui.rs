@@ -889,9 +889,15 @@ impl MainWindow {
                 // Finish the drag before showing any conflict prompt so an
                 // external drag source is not left waiting on our dialog.
                 context.drag_finish(true, false, time);
-                if let Some(page) = this.active_page() {
-                    page.drop_paths(destination, paths, copy);
-                }
+                // Defer the transfer until the drag context has released its
+                // pointer grab; otherwise a modal conflict prompt can appear
+                // with the grab still active and the app looks frozen.
+                let page = this.active_page();
+                glib::idle_add_local_once(move || {
+                    if let Some(page) = page {
+                        page.drop_paths(destination, paths, copy);
+                    }
+                });
             });
     }
 
@@ -1319,12 +1325,21 @@ impl MainWindow {
 
         let preferences = menu_item("Preferences", "");
         let this = self.clone();
-        preferences.connect_activate(move |_| this.state.show_preferences(Some(&this.window)));
+        preferences.connect_activate(move |_| {
+            // Open after the menu has popped down so the menu's grab cannot
+            // swallow clicks on the modal dialog.
+            let state = this.state.clone();
+            let window = this.window.clone();
+            glib::idle_add_local_once(move || state.show_preferences(Some(&window)));
+        });
         menu.append(&preferences);
 
         let about = menu_item("About", "");
         let this = self.clone();
-        about.connect_activate(move |_| show_about(&this.window));
+        about.connect_activate(move |_| {
+            let window = this.window.clone();
+            glib::idle_add_local_once(move || show_about(&window));
+        });
         menu.append(&about);
         menu.append(&gtk::SeparatorMenuItem::new());
 
@@ -2113,7 +2128,11 @@ impl BrowserPage {
         let this = self.clone();
         widget.connect_drag_begin(move |_, context| {
             if !this.drag_armed.get() {
-                context.drag_cancel();
+                // The press did not land on an item, so carry no payload. Do
+                // not call drag_cancel() here: on the X11 backend that can
+                // leave the pointer grab active and the application looks
+                // frozen until it is killed.
+                *this.drag_payload.borrow_mut() = Vec::new();
                 state.internal_drag.set(false);
                 return;
             }
@@ -2238,7 +2257,12 @@ impl BrowserPage {
             // Finish the drag before showing any conflict prompt so an
             // external drag source is not left waiting on our dialog.
             context.drag_finish(true, false, time);
-            this.drop_paths(destination, paths, copy);
+            // Let the drag context release its pointer grab before running the
+            // transfer. Running it inline can leave the grab active while a
+            // modal conflict prompt is shown, which makes the whole app look
+            // frozen.
+            let this = this.clone();
+            glib::idle_add_local_once(move || this.drop_paths(destination, paths, copy));
         });
     }
 
@@ -3524,7 +3548,7 @@ fn menu_item(label: &str, accelerator: &str) -> gtk::MenuItem {
 fn uri_targets() -> [TargetEntry; 1] {
     [TargetEntry::new(
         DND_URI_TARGET,
-        TargetFlags::OTHER_APP,
+        TargetFlags::SAME_APP | TargetFlags::OTHER_APP,
         DND_TARGET_INFO,
     )]
 }
@@ -3962,7 +3986,7 @@ fn show_about(parent: &ApplicationWindow) {
         DialogFlags::MODAL,
         &[("Close", ResponseType::Close)],
     );
-    dialog.set_default_size(440, 0);
+    dialog.set_default_size(440, 360);
     let content = dialog.content_area();
     content.set_spacing(8);
     content.set_margin(16);
@@ -3970,7 +3994,7 @@ fn show_about(parent: &ApplicationWindow) {
     let title = Label::new(None);
     title.set_markup("<span size=\"x-large\" weight=\"bold\">PCManFM Rust</span>");
     title.set_halign(Align::Start);
-    content.add(&title);
+    content.pack_start(&title, false, false, 0);
 
     let version = Label::new(Some(&format!(
         "Version {} — {}",
@@ -3979,10 +4003,16 @@ fn show_about(parent: &ApplicationWindow) {
     )));
     version.set_halign(Align::Start);
     version.set_line_wrap(true);
+    version.set_width_chars(56);
     version.style_context().add_class("dim-label");
-    content.add(&version);
+    content.pack_start(&version, false, false, 0);
 
-    content.add(&gtk::Separator::new(Orientation::Horizontal));
+    content.pack_start(
+        &gtk::Separator::new(Orientation::Horizontal),
+        false,
+        false,
+        0,
+    );
 
     let credits = Label::new(Some(
         "Credits: a memory-safe Rust implementation inspired by PCManFM by Hong Jen Yee (PCMan) \
@@ -3990,8 +4020,9 @@ fn show_about(parent: &ApplicationWindow) {
     ));
     credits.set_halign(Align::Start);
     credits.set_line_wrap(true);
+    credits.set_width_chars(56);
     credits.set_selectable(true);
-    content.add(&credits);
+    content.pack_start(&credits, false, false, 0);
 
     let license = Label::new(Some(&format!(
         "License: {}\n\nThis program is free software; you can redistribute it and/or modify it \
@@ -4001,13 +4032,13 @@ fn show_about(parent: &ApplicationWindow) {
     )));
     license.set_halign(Align::Start);
     license.set_line_wrap(true);
+    license.set_width_chars(56);
     license.set_selectable(true);
     license.style_context().add_class("dim-label");
-    content.add(&license);
+    content.pack_start(&license, false, false, 0);
 
+    dialog.connect_response(|dialog, _| dialog.close());
     dialog.show_all();
-    dialog.run();
-    dialog.close();
 }
 
 fn show_properties(parent: &ApplicationWindow, path: &Path) {
