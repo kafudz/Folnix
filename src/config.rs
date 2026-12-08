@@ -39,6 +39,9 @@ pub struct AppConfig {
     pub sort: SortOptions,
     pub window_width: i32,
     pub window_height: i32,
+    pub window_x: i32,
+    pub window_y: i32,
+    pub window_position_saved: bool,
     pub window_maximized: bool,
     pub side_pane_mode: SidePaneMode,
     pub side_pane_width: i32,
@@ -130,6 +133,9 @@ impl Default for AppConfig {
             sort: SortOptions::default(),
             window_width: 960,
             window_height: 620,
+            window_x: 0,
+            window_y: 0,
+            window_position_saved: false,
             window_maximized: false,
             side_pane_mode: SidePaneMode::Places,
             side_pane_width: 180,
@@ -422,21 +428,50 @@ impl AppConfig {
                     self.window_height = value.clamp(240, 16_384);
                 }
             }
-            ("ui", "maximized") => self.window_maximized = parse_bool(value),
+            ("ui", "win_x") => {
+                if let Ok(value) = value.parse::<i32>() {
+                    self.window_x = value.clamp(-16_384, 16_384);
+                }
+            }
+            ("ui", "win_y") => {
+                if let Ok(value) = value.parse::<i32>() {
+                    self.window_y = value.clamp(-16_384, 16_384);
+                }
+            }
+            ("ui", "win_pos_saved") => {
+                self.window_position_saved = parse_bool(value).unwrap_or(self.window_position_saved)
+            }
+            ("ui", "maximized") => {
+                self.window_maximized = parse_bool(value).unwrap_or(self.window_maximized)
+            }
             ("ui", "side_pane_mode") => self.side_pane_mode = SidePaneMode::from_config(value),
             ("ui", "side_pane_width") | ("ui", "splitter_pos") => {
                 if let Ok(value) = value.parse::<i32>() {
                     self.side_pane_width = value.clamp(80, 4096);
                 }
             }
-            ("ui", "show_side_pane") => self.show_side_pane = parse_bool(value),
-            ("ui", "show_toolbar") => self.show_toolbar = parse_bool(value),
-            ("ui", "show_location_bar") => self.show_location_bar = parse_bool(value),
-            ("ui", "show_statusbar") => self.show_statusbar = parse_bool(value),
-            ("ui", "show_tabs") | ("ui", "always_show_tabs") => self.show_tabs = parse_bool(value),
-            ("ui", "single_click") => self.single_click = parse_bool(value),
-            ("ui", "use_trash") => self.use_trash = parse_bool(value),
-            ("ui", "confirm_delete") => self.confirm_delete = parse_bool(value),
+            ("ui", "show_side_pane") => {
+                self.show_side_pane = parse_bool(value).unwrap_or(self.show_side_pane)
+            }
+            ("ui", "show_toolbar") => {
+                self.show_toolbar = parse_bool(value).unwrap_or(self.show_toolbar)
+            }
+            ("ui", "show_location_bar") => {
+                self.show_location_bar = parse_bool(value).unwrap_or(self.show_location_bar)
+            }
+            ("ui", "show_statusbar") => {
+                self.show_statusbar = parse_bool(value).unwrap_or(self.show_statusbar)
+            }
+            ("ui", "show_tabs") | ("ui", "always_show_tabs") => {
+                self.show_tabs = parse_bool(value).unwrap_or(self.show_tabs)
+            }
+            ("ui", "single_click") => {
+                self.single_click = parse_bool(value).unwrap_or(self.single_click)
+            }
+            ("ui", "use_trash") => self.use_trash = parse_bool(value).unwrap_or(self.use_trash),
+            ("ui", "confirm_delete") => {
+                self.confirm_delete = parse_bool(value).unwrap_or(self.confirm_delete)
+            }
             _ => {}
         }
     }
@@ -450,6 +485,14 @@ impl AppConfig {
             .ok();
         self.set("ui", "win_height", &self.window_height.to_string())
             .ok();
+        self.set("ui", "win_x", &self.window_x.to_string()).ok();
+        self.set("ui", "win_y", &self.window_y.to_string()).ok();
+        self.set(
+            "ui",
+            "win_pos_saved",
+            &bool_int(self.window_position_saved).to_string(),
+        )
+        .ok();
         self.set(
             "ui",
             "maximized",
@@ -595,8 +638,12 @@ fn mode_name(mode: WallpaperMode) -> &'static str {
     }
 }
 
-fn parse_bool(value: &str) -> bool {
-    matches!(value.trim(), "1" | "true" | "yes" | "on")
+fn parse_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
 }
 
 fn bool_int(value: bool) -> u8 {

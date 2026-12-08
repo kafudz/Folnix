@@ -385,6 +385,10 @@ impl AppState {
             let (width, height) = window.size();
             config.window_width = width.max(320);
             config.window_height = height.max(240);
+            let (x, y) = window.position();
+            config.window_x = x;
+            config.window_y = y;
+            config.window_position_saved = true;
         }
     }
 
@@ -444,6 +448,9 @@ impl MainWindow {
             .default_width(config.window_width)
             .default_height(config.window_height)
             .build();
+        if config.window_position_saved {
+            window.move_(config.window_x, config.window_y);
+        }
         if config.window_maximized {
             window.maximize();
         }
@@ -4104,10 +4111,7 @@ fn show_about(parent: &ApplicationWindow) {
         0,
     );
 
-    let credits = Label::new(Some(
-        "Credits: a memory-safe Rust implementation inspired by PCManFM by Hong Jen Yee (PCMan) \
-         and the kafudz/pcmanfm fork.",
-    ));
+    let credits = Label::new(Some("Credits: kafudz"));
     credits.set_halign(Align::Start);
     credits.set_line_wrap(true);
     credits.set_width_chars(56);
