@@ -28,10 +28,12 @@ Implemented:
   hidden files, sorting, view mode, zoom in/out/normal, search, and
   preferences. Pasting a name that already exists replaces the destination.
 - Drag and drop: drag files or folders onto a folder in the view or a Places
-  entry to move them; drop onto Trash to move them into Trash. Files dragged in
-  from other applications are copied. If a destination name already exists, a
-  prompt offers Replace, Skip, or Cancel; nothing is overwritten unless the
-  user confirms, and invalid destinations are rejected.
+  entry to move them; drop onto Trash to move them into Trash. The folder under
+  the drag pointer is marked as the drop target. Files dragged in from other
+  applications are copied. If a destination name already exists, a prompt
+  offers Replace, Skip, or Cancel; nothing is overwritten unless the user
+  confirms, and invalid destinations are rejected. Right-clicking an item
+  marks it before the context menu opens.
 - Asynchronous, cancellable directory scans and recursive search. Results are
   delivered to the GTK main loop in batches so large directories remain
   responsive.

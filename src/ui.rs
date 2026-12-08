@@ -667,6 +667,8 @@ impl MainWindow {
             let Some((Some(tree_path), _, _, _)) = view.path_at_pos(x as i32, y as i32) else {
                 return glib::Propagation::Proceed;
             };
+            // Mark the clicked place so the menu target is visible.
+            view.selection().select_path(&tree_path);
             let Some(model) = view.model() else {
                 return glib::Propagation::Proceed;
             };
@@ -770,9 +772,32 @@ impl MainWindow {
             gdk::DragAction::MOVE | gdk::DragAction::COPY,
         );
 
+        let state = self.state.clone();
+        self.sidebar
+            .connect_drag_motion(move |view, context, x, y, time| {
+                let action = if state.internal_drag.get() {
+                    gdk::DragAction::MOVE
+                } else {
+                    gdk::DragAction::COPY
+                };
+                context.drag_status(action, time);
+                // Mark the place under the pointer as the drop target.
+                if let Some((Some(tree_path), _, _, _)) = view.path_at_pos(x, y) {
+                    view.selection().select_path(&tree_path);
+                }
+                true
+            });
+
+        let this = self.clone();
+        self.sidebar.connect_drag_leave(move |_, _, _| {
+            this.sync_sidebar_selection();
+        });
+
         let this = self.clone();
         self.sidebar
             .connect_drag_data_received(move |view, context, x, y, data, info, time| {
+                // Drop is over; restore the place that matches the open folder.
+                this.sync_sidebar_selection();
                 if info != DND_TARGET_INFO {
                     context.drag_finish(false, false, time);
                     return;
@@ -1744,6 +1769,16 @@ impl MainWindow {
     }
 }
 
+/// Folder currently marked as the drag-and-drop target. `selected_by_us`
+/// records whether the selection was added temporarily and must be removed
+/// again when the pointer leaves the folder.
+#[derive(Clone)]
+struct DropHover {
+    is_icon_view: bool,
+    tree_path: TreePath,
+    selected_by_us: bool,
+}
+
 #[derive(Clone)]
 struct BrowserPage {
     state: AppState,
@@ -1770,6 +1805,8 @@ struct BrowserPage {
     entry_index: Rc<RefCell<HashMap<PathBuf, usize>>>,
     populate_index: Rc<Cell<usize>>,
     drag_armed: Rc<Cell<bool>>,
+    drag_payload: Rc<RefCell<Vec<PathBuf>>>,
+    drag_hover: Rc<RefCell<Option<DropHover>>>,
     search_mode: Rc<Cell<bool>>,
     search_pattern: Rc<RefCell<Option<String>>>,
     status_text: Rc<RefCell<String>>,
@@ -1807,6 +1844,8 @@ impl BrowserPage {
         let entry_index = Rc::new(RefCell::new(HashMap::new()));
         let populate_index = Rc::new(Cell::new(0));
         let drag_armed = Rc::new(Cell::new(false));
+        let drag_payload = Rc::new(RefCell::new(Vec::new()));
+        let drag_hover = Rc::new(RefCell::new(None));
         let search_mode = Rc::new(Cell::new(false));
         let search_pattern = Rc::new(RefCell::new(None));
         let status_text = Rc::new(RefCell::new("Loading…".to_owned()));
@@ -1903,6 +1942,8 @@ impl BrowserPage {
             entry_index,
             populate_index,
             drag_armed,
+            drag_payload,
+            drag_hover,
             search_mode,
             search_pattern,
             status_text,
@@ -1967,13 +2008,9 @@ impl BrowserPage {
             if info != DND_TARGET_INFO {
                 return;
             }
-            // Moving entries out of Trash this way would bypass the .trashinfo
-            // bookkeeping; require the explicit Restore action instead.
-            let paths = if this.in_trash() {
-                Vec::new()
-            } else {
-                this.selected_paths()
-            };
+            // Use the snapshot taken in drag-begin: hover highlighting changes
+            // the live selection while the drag is in flight.
+            let paths = this.drag_payload.borrow().clone();
             let uris: Vec<String> = paths
                 .iter()
                 .map(|path| bookmarks::path_to_uri(path))
@@ -1991,8 +2028,16 @@ impl BrowserPage {
                 return;
             }
             state.internal_drag.set(true);
+            // Moving entries out of Trash this way would bypass the .trashinfo
+            // bookkeeping; require the explicit Restore action instead.
+            *this.drag_payload.borrow_mut() = if this.in_trash() {
+                Vec::new()
+            } else {
+                this.selected_paths()
+            };
             let icon = this
-                .selected_paths()
+                .drag_payload
+                .borrow()
                 .first()
                 .map(|path| {
                     if path.is_dir() {
@@ -2011,6 +2056,8 @@ impl BrowserPage {
         widget.connect_drag_end(move |_, _| {
             this.drag_armed.set(false);
             state.internal_drag.set(false);
+            this.drag_payload.borrow_mut().clear();
+            this.clear_drop_target();
         });
     }
 
@@ -2021,8 +2068,39 @@ impl BrowserPage {
             gdk::DragAction::MOVE | gdk::DragAction::COPY,
         );
 
+        let state = self.state.clone();
+        let this = self.clone();
+        widget.connect_drag_motion(move |_, context, x, y, time| {
+            let action = if state.internal_drag.get() {
+                gdk::DragAction::MOVE
+            } else {
+                gdk::DragAction::COPY
+            };
+            context.drag_status(action, time);
+            let tree_path = if is_icon_view {
+                this.icon_view.path_at_pos(x, y)
+            } else {
+                this.list_view
+                    .path_at_pos(x, y)
+                    .and_then(|(tree_path, _, _, _)| tree_path)
+            };
+            let folder = tree_path.filter(|tree_path| {
+                this.entry_at(tree_path)
+                    .map(|entry| entry.is_directory)
+                    .unwrap_or(false)
+            });
+            this.mark_drop_target(is_icon_view, folder);
+            true
+        });
+
+        let this = self.clone();
+        widget.connect_drag_leave(move |_, _, _| {
+            this.clear_drop_target();
+        });
+
         let this = self.clone();
         widget.connect_drag_data_received(move |_, context, x, y, data, info, time| {
+            this.clear_drop_target();
             if info != DND_TARGET_INFO {
                 context.drag_finish(false, false, time);
                 return;
@@ -2089,6 +2167,20 @@ impl BrowserPage {
                 self.drag_armed.set(on_item);
             }
             return glib::Propagation::Proceed;
+        }
+        // Mark the item under the pointer before building the menu, so every
+        // context action targets the clicked folder or file.
+        let in_list = self.stack.visible_child_name().as_deref() == Some("list");
+        let (x, y) = event.position();
+        let tree_path = if in_list {
+            self.list_view
+                .path_at_pos(x as i32, y as i32)
+                .and_then(|(tree_path, _, _, _)| tree_path)
+        } else {
+            self.icon_view.path_at_pos(x as i32, y as i32)
+        };
+        if let Some(tree_path) = tree_path {
+            self.mark_for_context_menu(&tree_path);
         }
         let menu = gtk::Menu::new();
         let open = menu_item("Open", "Return");
@@ -2270,6 +2362,88 @@ impl BrowserPage {
             }
         }
         paths
+    }
+
+    /// Select the item under a right-click so the context menu always acts on
+    /// the folder or file the user pointed at. Right-clicking inside an
+    /// existing multi-selection leaves that selection intact.
+    fn mark_for_context_menu(&self, tree_path: &TreePath) {
+        let in_list = self.stack.visible_child_name().as_deref() == Some("list");
+        let already_selected = if in_list {
+            self.list_view.selection().path_is_selected(tree_path)
+        } else {
+            self.icon_view.path_is_selected(tree_path)
+        };
+        if already_selected {
+            return;
+        }
+        if in_list {
+            self.list_view.selection().unselect_all();
+            self.list_view.selection().select_path(tree_path);
+        } else {
+            self.icon_view.unselect_all();
+            self.icon_view.select_path(tree_path);
+        }
+    }
+
+    /// Highlight the folder under a drag cursor. Selection is used as the
+    /// marker because it is visible in both icon and list views; the original
+    /// drag payload is snapshotted separately so this cannot alter the drag.
+    fn mark_drop_target(&self, is_icon_view: bool, tree_path: Option<TreePath>) {
+        {
+            let current = self.drag_hover.borrow();
+            let same = match (tree_path.as_ref(), current.as_ref()) {
+                (None, None) => true,
+                (Some(path), Some(hover)) => {
+                    hover.is_icon_view == is_icon_view && &hover.tree_path == path
+                }
+                _ => false,
+            };
+            if same {
+                return;
+            }
+        }
+
+        if let Some(previous) = self.drag_hover.borrow_mut().take() {
+            self.remove_drop_mark(&previous);
+        }
+        let Some(tree_path) = tree_path else {
+            return;
+        };
+        let selected = if is_icon_view {
+            self.icon_view.path_is_selected(&tree_path)
+        } else {
+            self.list_view.selection().path_is_selected(&tree_path)
+        };
+        if !selected {
+            if is_icon_view {
+                self.icon_view.select_path(&tree_path);
+            } else {
+                self.list_view.selection().select_path(&tree_path);
+            }
+        }
+        *self.drag_hover.borrow_mut() = Some(DropHover {
+            is_icon_view,
+            tree_path,
+            selected_by_us: !selected,
+        });
+    }
+
+    fn remove_drop_mark(&self, hover: &DropHover) {
+        if !hover.selected_by_us {
+            return;
+        }
+        if hover.is_icon_view {
+            self.icon_view.unselect_path(&hover.tree_path);
+        } else {
+            self.list_view.selection().unselect_path(&hover.tree_path);
+        }
+    }
+
+    fn clear_drop_target(&self) {
+        if let Some(previous) = self.drag_hover.borrow_mut().take() {
+            self.remove_drop_mark(&previous);
+        }
     }
 
     fn select_all(&self) {
