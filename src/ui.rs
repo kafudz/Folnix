@@ -805,11 +805,29 @@ impl MainWindow {
     }
 
     fn setup_sidebar_drop(&self) {
+        // Request the drop data ourselves and call drag_finish exactly once in
+        // drag-data-received. Including DestDefaults::DROP would make GTK call
+        // drag_finish a second time after our handler, which double-frees the
+        // drag context and crashes the process.
         self.sidebar.drag_dest_set(
-            DestDefaults::ALL,
+            DestDefaults::MOTION | DestDefaults::HIGHLIGHT,
             &uri_targets(),
             gdk::DragAction::MOVE | gdk::DragAction::COPY,
         );
+
+        self.sidebar
+            .connect_drag_drop(move |view, context, _x, _y, time| {
+                match view.drag_dest_find_target(context, None) {
+                    Some(target) => {
+                        view.drag_get_data(context, &target, time);
+                        true
+                    }
+                    None => {
+                        context.drag_finish(false, false, time);
+                        true
+                    }
+                }
+            });
 
         let state = self.state.clone();
         self.sidebar
@@ -2080,11 +2098,26 @@ impl BrowserPage {
     }
 
     fn setup_drop_target(&self, widget: &impl IsA<gtk::Widget>, is_icon_view: bool) {
+        // See setup_sidebar_drop: handle the drop ourselves so gtk_drag_finish
+        // runs exactly once.
         widget.drag_dest_set(
-            DestDefaults::ALL,
+            DestDefaults::MOTION | DestDefaults::HIGHLIGHT,
             &uri_targets(),
             gdk::DragAction::MOVE | gdk::DragAction::COPY,
         );
+
+        widget.connect_drag_drop(move |widget, context, _x, _y, time| {
+            match widget.drag_dest_find_target(context, None) {
+                Some(target) => {
+                    widget.drag_get_data(context, &target, time);
+                    true
+                }
+                None => {
+                    context.drag_finish(false, false, time);
+                    true
+                }
+            }
+        });
 
         let state = self.state.clone();
         let this = self.clone();
