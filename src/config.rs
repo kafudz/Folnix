@@ -33,6 +33,9 @@ pub struct AppConfig {
     pub wallpaper: Option<PathBuf>,
     pub wallpaper_mode: WallpaperMode,
     pub view_mode: ViewMode,
+    /// Icon zoom step. Zero is the default size; negative values shrink and
+    /// positive values enlarge icons in the icon, thumbnail, and list views.
+    pub icon_zoom: i32,
     pub sort: SortOptions,
     pub window_width: i32,
     pub window_height: i32,
@@ -123,6 +126,7 @@ impl Default for AppConfig {
             wallpaper: None,
             wallpaper_mode: WallpaperMode::Fill,
             view_mode: ViewMode::Icon,
+            icon_zoom: 0,
             sort: SortOptions::default(),
             window_width: 960,
             window_height: 620,
@@ -322,6 +326,7 @@ impl AppConfig {
     pub fn serialize(&self) -> String {
         let mut values = self.values.clone();
         values.insert("ui.view_mode".into(), self.view_mode.as_str().into());
+        values.insert("ui.icon_zoom".into(), self.icon_zoom.to_string());
         values.insert("ui.sort".into(), sort_to_config(self.sort));
         values.insert("ui.win_width".into(), self.window_width.to_string());
         values.insert("ui.win_height".into(), self.window_height.to_string());
@@ -401,6 +406,11 @@ impl AppConfig {
                 self.wallpaper_mode = parse_mode(value);
             }
             ("ui", "view_mode") => self.view_mode = ViewMode::from_config(value),
+            ("ui", "icon_zoom") => {
+                if let Ok(value) = value.parse::<i32>() {
+                    self.icon_zoom = value.clamp(-4, 4);
+                }
+            }
             ("ui", "sort") => self.sort = sort_from_config(value),
             ("ui", "win_width") => {
                 if let Ok(value) = value.parse::<i32>() {
@@ -433,6 +443,8 @@ impl AppConfig {
 
     fn write_defaults(&mut self) {
         self.set("ui", "view_mode", self.view_mode.as_str()).ok();
+        self.set("ui", "icon_zoom", &self.icon_zoom.to_string())
+            .ok();
         self.set("ui", "sort", &sort_to_config(self.sort)).ok();
         self.set("ui", "win_width", &self.window_width.to_string())
             .ok();
@@ -647,7 +659,7 @@ mod tests {
     #[test]
     fn parses_upstream_geometry_and_tab_aliases() {
         let cfg = AppConfig::parse(
-            "[ui]\nwin_width=1000\nwin_height=700\nsplitter_pos=227\nalways_show_tabs=0\nside_pane_mode=places\nview_mode=thumbnail\nsort=size;descending;\n",
+            "[ui]\nwin_width=1000\nwin_height=700\nsplitter_pos=227\nalways_show_tabs=0\nside_pane_mode=places\nview_mode=thumbnail\nicon_zoom=2\nsort=size;descending;\n",
             PathBuf::from("/tmp/config"),
         )
         .unwrap();
@@ -657,6 +669,7 @@ mod tests {
         assert!(!cfg.show_tabs);
         assert_eq!(cfg.side_pane_mode, SidePaneMode::Places);
         assert_eq!(cfg.view_mode, ViewMode::Thumbnail);
+        assert_eq!(cfg.icon_zoom, 2);
         assert_eq!(cfg.sort.field, SortField::Size);
         assert!(!cfg.sort.ascending);
     }
@@ -678,6 +691,7 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.set("ui", "icon_size", "48").unwrap();
         cfg.view_mode = ViewMode::Compact;
+        cfg.icon_zoom = -2;
         cfg.sort = SortOptions {
             field: SortField::Size,
             ascending: false,
