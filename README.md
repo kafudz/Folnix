@@ -23,6 +23,8 @@ Implemented:
   `--new-win` dispatch through a single-instance Unix socket.
 - Places sidebar with `$HOME`, XDG user directories, filesystem root, Trash, and
   GTK bookmarks. Bookmarks are read and written in the standard GTK format.
+  Right-clicking a place offers open, open in new tab/window, paste into the
+  folder, properties, and Empty Trash where applicable.
 - Item context menus and keyboard actions for open, open in new tab/window,
   copy, cut, paste into the clicked folder, rename, new folder, move to Trash,
   permanent delete, empty Trash, properties, reload, hidden files, sorting,

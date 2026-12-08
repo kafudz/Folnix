@@ -681,13 +681,52 @@ impl MainWindow {
             };
 
             let menu = gtk::Menu::new();
-            let open = menu_item("Open", "");
+            let open = menu_item("Open", "Return");
             let this_open = this.clone();
             let open_target = target.clone();
             open.connect_activate(move |_| this_open.open_path(&open_target, false));
             menu.append(&open);
 
-            if target == TrashContext::default().files_dir() {
+            let open_tab = menu_item("Open in New Tab", "");
+            let this_open = this.clone();
+            let tab_target = target.clone();
+            open_tab.connect_activate(move |_| this_open.open_path(&tab_target, true));
+            menu.append(&open_tab);
+
+            let open_window = menu_item("Open in New Window", "");
+            let this_open = this.clone();
+            let window_target = target.clone();
+            open_window.connect_activate(move |_| {
+                this_open
+                    .state
+                    .open_paths(vec![window_target.clone()], true);
+            });
+            menu.append(&open_window);
+
+            let in_trash = target == TrashContext::default().files_dir();
+            if !in_trash {
+                menu.append(&gtk::SeparatorMenuItem::new());
+                let paste = menu_item("Paste", "Ctrl+V");
+                let this_paste = this.clone();
+                let paste_target = target.clone();
+                paste.connect_activate(move |_| {
+                    if let Some(page) = this_paste.active_page() {
+                        this_paste.paste_into(page, paste_target.clone());
+                    }
+                });
+                menu.append(&paste);
+            }
+
+            menu.append(&gtk::SeparatorMenuItem::new());
+            let properties = menu_item("Properties", "");
+            let this_properties = this.clone();
+            let properties_target = target.clone();
+            properties.connect_activate(move |_| {
+                show_properties(&this_properties.window, &properties_target);
+            });
+            menu.append(&properties);
+
+            if in_trash {
                 menu.append(&gtk::SeparatorMenuItem::new());
                 let empty = menu_item("Empty Trash", "");
                 let this_empty = this.clone();
