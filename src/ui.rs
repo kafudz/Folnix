@@ -120,7 +120,7 @@ headerbar button {
     color: @theme_fg_color;
 }
 .icon-view {
-    padding: 4px;
+    padding: 8px;
 }
 "#;
 
@@ -1100,12 +1100,12 @@ impl MainWindow {
             menu.append(&restore);
         }
 
-        let trash = menu_item("Move to Trash", "");
+        let trash = menu_item("Move to Trash", "Delete");
         let this = self.clone();
         trash.connect_activate(move |_| this.delete_selection(false));
         menu.append(&trash);
 
-        let delete = menu_item("Delete Permanently", "");
+        let delete = menu_item("Delete Permanently", "Shift+Delete");
         let this = self.clone();
         delete.connect_activate(move |_| this.delete_selection(true));
         menu.append(&delete);
@@ -1414,6 +1414,10 @@ impl MainWindow {
             if let Some(page) = self.active_page() {
                 page.reload();
             }
+            return glib::Propagation::Stop;
+        }
+        if key == keyname::Delete {
+            self.delete_selection(shift);
             return glib::Propagation::Stop;
         }
         if key == keyname::Return || key == keyname::KP_Enter {
@@ -1754,11 +1758,11 @@ impl BrowserPage {
         icon_view.set_pixbuf_column(ICON_COLUMN);
         icon_view.set_selection_mode(SelectionMode::Multiple);
         icon_view.set_item_width(ICON_VIEW_ITEM_WIDTH);
-        icon_view.set_item_padding(4);
-        icon_view.set_spacing(4);
-        icon_view.set_row_spacing(8);
-        icon_view.set_column_spacing(8);
-        gtk::prelude::WidgetExt::set_margin(&icon_view, 6);
+        icon_view.set_item_padding(6);
+        icon_view.set_spacing(10);
+        icon_view.set_row_spacing(18);
+        icon_view.set_column_spacing(18);
+        gtk::prelude::WidgetExt::set_margin(&icon_view, 10);
         icon_view.set_activate_on_single_click(config.single_click);
         icon_view.style_context().add_class("icon-view");
 
@@ -1949,7 +1953,7 @@ impl BrowserPage {
             } else {
                 "Move to Trash"
             },
-            "",
+            "Delete",
         );
         let this = self.clone();
         delete.connect_activate(move |_| {
