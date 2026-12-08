@@ -73,7 +73,6 @@ const ICON_VIEW_PX: i32 = 96;
 const ICON_VIEW_ITEM_WIDTH: i32 = 64;
 const THUMB_VIEW_ICON_PX: i32 = 112;
 const THUMB_VIEW_IMAGE_PX: i32 = 192;
-const THUMB_VIEW_ITEM_WIDTH: i32 = 216;
 const LIST_ICON_PX: i32 = 22;
 const SIDEBAR_ICON_PX: i32 = 24;
 const ICON_ZOOM_MIN: i32 = -4;
@@ -443,6 +442,9 @@ impl MainWindow {
 
         let header = HeaderBar::new();
         header.set_show_close_button(true);
+        // Only keep the close button: minimize and maximize are not useful
+        // for this single-window file manager.
+        header.set_decoration_layout(Some(":close"));
         window.set_titlebar(Some(&header));
 
         // The location entry takes the place of the window title so the
@@ -1699,6 +1701,8 @@ struct BrowserPage {
     hidden: Rc<Cell<bool>>,
     sort: Rc<Cell<SortOptions>>,
     view_mode: Rc<Cell<ViewMode>>,
+    view_mode_explicit: Rc<Cell<bool>>,
+    auto_thumbnail: Rc<Cell<bool>>,
     zoom: Rc<Cell<i32>>,
     cancel: Rc<RefCell<Option<ScanCancellation>>>,
     generation: Rc<Cell<u64>>,
@@ -1728,6 +1732,8 @@ impl BrowserPage {
         let hidden = Rc::new(Cell::new(false));
         let sort = Rc::new(Cell::new(config.sort));
         let view_mode = Rc::new(Cell::new(config.view_mode));
+        let view_mode_explicit = Rc::new(Cell::new(false));
+        let auto_thumbnail = Rc::new(Cell::new(false));
         let zoom = Rc::new(Cell::new(
             config.icon_zoom.clamp(ICON_ZOOM_MIN, ICON_ZOOM_MAX),
         ));
@@ -1826,6 +1832,8 @@ impl BrowserPage {
             hidden,
             sort,
             view_mode,
+            view_mode_explicit,
+            auto_thumbnail,
             zoom,
             cancel,
             generation,
@@ -2103,6 +2111,7 @@ impl BrowserPage {
         let generation = self.generation.get().wrapping_add(1);
         self.generation.set(generation);
         *self.path.borrow_mut() = target.clone();
+        self.apply_folder_view_mode(&target);
         self.search_mode.set(false);
         self.search_pattern.borrow_mut().take();
         *self.status_extra.borrow_mut() = None;
@@ -2409,6 +2418,8 @@ impl BrowserPage {
     }
 
     fn set_view_mode(&self, mode: ViewMode) {
+        self.view_mode_explicit.set(true);
+        self.auto_thumbnail.set(false);
         let previous = self.view_mode.get();
         if previous == mode {
             return;
@@ -2419,6 +2430,28 @@ impl BrowserPage {
         self.apply_view_mode();
         if previous == ViewMode::Thumbnail || mode == ViewMode::Thumbnail {
             self.reload();
+        }
+    }
+
+    /// Picture-heavy folders use thumbnails automatically until the user
+    /// explicitly picks a view mode for the page.
+    fn apply_folder_view_mode(&self, target: &Path) {
+        if self.view_mode_explicit.get() {
+            return;
+        }
+        if folder_prefers_thumbnails(target) {
+            if self.view_mode.get() != ViewMode::Thumbnail {
+                self.view_mode.set(ViewMode::Thumbnail);
+                self.apply_view_mode();
+            }
+            self.auto_thumbnail.set(true);
+        } else if self.auto_thumbnail.get() {
+            let default_mode = self.state.config.borrow().view_mode;
+            if self.view_mode.get() != default_mode {
+                self.view_mode.set(default_mode);
+                self.apply_view_mode();
+            }
+            self.auto_thumbnail.set(false);
         }
     }
 
@@ -2441,8 +2474,11 @@ impl BrowserPage {
 
     fn item_width(&self) -> i32 {
         if self.view_mode.get() == ViewMode::Thumbnail {
-            let padding = THUMB_VIEW_ITEM_WIDTH - THUMB_VIEW_IMAGE_PX;
-            (self.thumbnail_px() + padding).clamp(112, 512)
+            // GtkIconView doubles the text wrap width when a pixbuf renderer
+            // is present.  Half the thumbnail width plus the cell padding
+            // keeps labels wrapping inside the cell instead of widening the
+            // column and collapsing the grid to a single column.
+            (self.thumbnail_px() / 2 + 24).clamp(56, 480)
         } else {
             let padding = ICON_VIEW_ITEM_WIDTH - ICON_VIEW_PX;
             (self.icon_px() + padding).clamp(64, 320)
@@ -2843,6 +2879,35 @@ fn is_image(path: &Path) -> bool {
             .as_str(),
         "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "tif" | "tiff" | "ico"
     )
+}
+
+/// Folders inside the pictures directory, and folders made up mostly of
+/// images, are shown as thumbnails by default.
+fn folder_prefers_thumbnails(dir: &Path) -> bool {
+    let pictures = std::env::var_os("XDG_PICTURES_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join("Pictures"));
+    if dir == pictures || dir.starts_with(&pictures) {
+        return true;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    let mut files = 0usize;
+    let mut images = 0usize;
+    for entry in entries.flatten().take(200) {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        files += 1;
+        if is_image(&entry.path()) {
+            images += 1;
+        }
+    }
+    images >= 2 && images * 2 >= files
 }
 
 fn type_description(entry: &FileEntry) -> String {
@@ -3346,5 +3411,19 @@ mod tests {
         assert_eq!(format_size(1024 * 1024), "1.0 MiB");
         assert_eq!(format_size(395_821_907_968), "368.6 GiB");
         assert_eq!(format_gb(395_821_907_968), "395.8 GB");
+    }
+
+    #[test]
+    fn detects_picture_heavy_folders() {
+        let dir = std::env::temp_dir().join(format!("pcmanfm-thumbs-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!folder_prefers_thumbnails(&dir));
+
+        fs::write(dir.join("one.png"), b"x").unwrap();
+        fs::write(dir.join("two.jpg"), b"x").unwrap();
+        fs::write(dir.join("notes.txt"), b"x").unwrap();
+        assert!(folder_prefers_thumbnails(&dir));
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

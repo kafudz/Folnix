@@ -16,7 +16,9 @@ Implemented:
 
 - GTK 3 application shell with a header bar, side pane, tabs, icon view,
   detailed list view, thumbnails for common image formats, and a status bar
-  that shows free space for the current filesystem.
+  that shows free space for the current filesystem. Folders inside the
+  Pictures directory (or containing mostly images) open in thumbnail view
+  automatically.
 - Back/forward/up/home navigation, editable location entry, history, and
   `--new-win` dispatch through a single-instance Unix socket.
 - Places sidebar with `$HOME`, XDG user directories, filesystem root, Trash, and
