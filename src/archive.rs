@@ -72,15 +72,17 @@ impl ArchiveFormat {
             filled += read;
         }
         let head = &head[..filled];
-        Ok(if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
-            Some(Self::Zip)
-        } else if head.starts_with(&[0x1f, 0x8b]) {
-            Some(Self::TarGz)
-        } else if head.len() >= 262 && &head[257..262] == b"ustar" {
-            Some(Self::Tar)
-        } else {
-            None
-        })
+        Ok(
+            if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
+                Some(Self::Zip)
+            } else if head.starts_with(&[0x1f, 0x8b]) {
+                Some(Self::TarGz)
+            } else if head.len() >= 262 && &head[257..262] == b"ustar" {
+                Some(Self::Tar)
+            } else {
+                None
+            },
+        )
     }
 }
 
@@ -242,12 +244,7 @@ fn zip_datetime(unix: i64) -> Option<zip::DateTime> {
     .ok()
 }
 
-fn add_tree(
-    sink: &mut dyn Sink,
-    path: &Path,
-    name: &str,
-    skip: &Path,
-) -> io::Result<()> {
+fn add_tree(sink: &mut dyn Sink, path: &Path, name: &str, skip: &Path) -> io::Result<()> {
     if path == skip {
         return Ok(());
     }
@@ -274,11 +271,7 @@ fn add_tree(
     }
 }
 
-fn write_archive(
-    sources: &[PathBuf],
-    temp: &Path,
-    format: ArchiveFormat,
-) -> io::Result<()> {
+fn write_archive(sources: &[PathBuf], temp: &Path, format: ArchiveFormat) -> io::Result<()> {
     let output = BufWriter::new(OpenOptions::new().write(true).create_new(true).open(temp)?);
 
     fn run(sink: &mut dyn Sink, sources: &[PathBuf], temp: &Path) -> io::Result<()> {
@@ -327,11 +320,7 @@ fn write_archive(
 
 /// Create `destination` containing `sources` (each stored under its own file
 /// name).  Refuses to overwrite an existing destination.
-pub fn compress(
-    sources: &[PathBuf],
-    destination: &Path,
-    format: ArchiveFormat,
-) -> io::Result<()> {
+pub fn compress(sources: &[PathBuf], destination: &Path, format: ArchiveFormat) -> io::Result<()> {
     if sources.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -346,8 +335,9 @@ pub fn compress(
     }
     let mut seen = std::collections::HashSet::new();
     for source in sources {
-        fs::symlink_metadata(source)
-            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", source.display())))?;
+        fs::symlink_metadata(source).map_err(|error| {
+            io::Error::new(error.kind(), format!("{}: {error}", source.display()))
+        })?;
         let name = source
             .file_name()
             .ok_or_else(|| invalid(format!("{} has no file name", source.display())))?;
@@ -367,9 +357,13 @@ pub fn compress(
     let temp = destination.with_file_name(temp_name);
 
     match write_archive(sources, &temp, format) {
-        Ok(()) => fs::rename(&temp, destination).inspect_err(|_| {
-            let _ = fs::remove_file(&temp);
-        }),
+        Ok(()) => {
+            let result = fs::rename(&temp, destination);
+            if result.is_err() {
+                let _ = fs::remove_file(&temp);
+            }
+            result
+        }
         Err(error) => {
             let _ = fs::remove_file(&temp);
             Err(error)
@@ -422,8 +416,8 @@ fn ensure_no_symlink_ancestors(root: &Path, relative: &Path) -> io::Result<()> {
 }
 
 fn extract_zip(archive: &Path, staging: &Path) -> io::Result<()> {
-    let mut zip = zip::ZipArchive::new(BufReader::new(File::open(archive)?))
-        .map_err(io::Error::from)?;
+    let mut zip =
+        zip::ZipArchive::new(BufReader::new(File::open(archive)?)).map_err(io::Error::from)?;
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(io::Error::from)?;
         let raw_name = entry.name().to_owned();
@@ -448,7 +442,10 @@ fn extract_zip(archive: &Path, staging: &Path) -> io::Result<()> {
             symlink(target, &output)?;
             continue;
         }
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&output)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&output)?;
         io::copy(&mut entry, &mut file)?;
         drop(file);
         if let Some(mode) = mode {
@@ -559,7 +556,10 @@ pub fn extract(archive: &Path, destination_dir: &Path) -> io::Result<PathBuf> {
             let (stem, suffix) = match Path::new(&child).extension() {
                 Some(ext) if child_str.len() > ext.len() + 1 && !child_str.starts_with('.') => {
                     let suffix = format!(".{}", ext.to_string_lossy());
-                    (child_str[..child_str.len() - suffix.len()].to_owned(), suffix)
+                    (
+                        child_str[..child_str.len() - suffix.len()].to_owned(),
+                        suffix,
+                    )
                 }
                 _ => (child_str, String::new()),
             };
@@ -609,7 +609,10 @@ mod tests {
     }
 
     fn assert_tree(extracted: &Path) {
-        assert_eq!(fs::read(extracted.join("hello.txt")).unwrap(), b"hello world");
+        assert_eq!(
+            fs::read(extracted.join("hello.txt")).unwrap(),
+            b"hello world"
+        );
         assert_eq!(
             fs::read(extracted.join("sub/deeper/data.bin")).unwrap(),
             vec![7u8; 100_000]
@@ -626,9 +629,11 @@ mod tests {
         let root = temp_dir("rt");
         let project = sample_tree(&root);
         let archive = root.join(format!("project{}", format.extension()));
-        compress(&[project.clone()], &archive, format).unwrap();
+        compress(std::slice::from_ref(&project), &archive, format).unwrap();
         assert!(archive.is_file());
-        assert!(!root.join(format!("project{}.partial", format.extension())).exists());
+        assert!(!root
+            .join(format!("project{}.partial", format.extension()))
+            .exists());
 
         let out = temp_dir("rt-out");
         let extracted = extract(&archive, &out).unwrap();
@@ -660,7 +665,12 @@ mod tests {
         fs::write(root.join("a.txt"), b"a").unwrap();
         fs::write(root.join("b.txt"), b"b").unwrap();
         let archive = root.join("bundle.zip");
-        compress(&[root.join("a.txt"), root.join("b.txt")], &archive, ArchiveFormat::Zip).unwrap();
+        compress(
+            &[root.join("a.txt"), root.join("b.txt")],
+            &archive,
+            ArchiveFormat::Zip,
+        )
+        .unwrap();
         let out = temp_dir("multi-out");
         let extracted = extract(&archive, &out).unwrap();
         assert_eq!(extracted, out.join("bundle"));
@@ -677,11 +687,13 @@ mod tests {
     fn refuses_to_overwrite_and_names_are_unique() {
         let root = temp_dir("names");
         fs::write(root.join("note.txt"), b"x").unwrap();
-        let first = default_archive_path(&root, &[root.join("note.txt")], ArchiveFormat::Zip).unwrap();
+        let first =
+            default_archive_path(&root, &[root.join("note.txt")], ArchiveFormat::Zip).unwrap();
         assert_eq!(first, root.join("note.zip"));
         compress(&[root.join("note.txt")], &first, ArchiveFormat::Zip).unwrap();
         assert!(compress(&[root.join("note.txt")], &first, ArchiveFormat::Zip).is_err());
-        let second = default_archive_path(&root, &[root.join("note.txt")], ArchiveFormat::Zip).unwrap();
+        let second =
+            default_archive_path(&root, &[root.join("note.txt")], ArchiveFormat::Zip).unwrap();
         assert_eq!(second, root.join("note (1).zip"));
         let _ = fs::remove_dir_all(root);
     }
@@ -783,9 +795,17 @@ mod tests {
         let root = temp_dir("magic");
         fs::write(root.join("a.txt"), b"a").unwrap();
         let archive = root.join("download");
-        compress(&[root.join("a.txt")], &root.join("x.zip"), ArchiveFormat::Zip).unwrap();
+        compress(
+            &[root.join("a.txt")],
+            &root.join("x.zip"),
+            ArchiveFormat::Zip,
+        )
+        .unwrap();
         fs::rename(root.join("x.zip"), &archive).unwrap();
-        assert_eq!(ArchiveFormat::detect(&archive).unwrap(), Some(ArchiveFormat::Zip));
+        assert_eq!(
+            ArchiveFormat::detect(&archive).unwrap(),
+            Some(ArchiveFormat::Zip)
+        );
         assert!(!looks_like_archive(&archive));
         assert!(looks_like_archive(Path::new("a.TAR.GZ")));
         assert!(looks_like_archive(Path::new("a.tgz")));
@@ -796,10 +816,7 @@ mod tests {
     fn zip_timestamp_conversion() {
         // 2021-03-04 05:06:08 UTC
         let stamp = zip_datetime(1_614_834_368).unwrap();
-        assert_eq!(
-            (stamp.year(), stamp.month(), stamp.day()),
-            (2021, 3, 4)
-        );
+        assert_eq!((stamp.year(), stamp.month(), stamp.day()), (2021, 3, 4));
         assert!(zip_datetime(0).is_none());
     }
 }
