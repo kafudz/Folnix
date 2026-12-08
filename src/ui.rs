@@ -67,11 +67,13 @@ const BATCH_SIZE: usize = 128;
 /// Icon sizes in pixels.  Icon view uses large icons, thumbnail view uses
 /// even larger ones, and the compact list/sidebar keep small icons so rows
 /// stay tight.
-const ICON_VIEW_PX: i32 = 64;
-const ICON_VIEW_ITEM_WIDTH: i32 = 112;
-const THUMB_VIEW_ICON_PX: i32 = 96;
-const THUMB_VIEW_IMAGE_PX: i32 = 160;
-const THUMB_VIEW_ITEM_WIDTH: i32 = 176;
+const ICON_VIEW_PX: i32 = 96;
+// GtkIconView treats this as a layout hint: the pixbuf's minimum size keeps
+// cells large enough for the icon while the smaller hint packs columns closer.
+const ICON_VIEW_ITEM_WIDTH: i32 = 64;
+const THUMB_VIEW_ICON_PX: i32 = 112;
+const THUMB_VIEW_IMAGE_PX: i32 = 192;
+const THUMB_VIEW_ITEM_WIDTH: i32 = 216;
 const LIST_ICON_PX: i32 = 22;
 const SIDEBAR_ICON_PX: i32 = 24;
 const ICON_ZOOM_MIN: i32 = -4;
@@ -111,7 +113,7 @@ headerbar button {
     color: @theme_fg_color;
 }
 .icon-view {
-    padding: 10px;
+    padding: 2px;
 }
 "#;
 
@@ -1060,12 +1062,12 @@ impl MainWindow {
             menu.append(&restore);
         }
 
-        let trash = menu_item("Move to Trash", "Delete");
+        let trash = menu_item("Move to Trash", "");
         let this = self.clone();
         trash.connect_activate(move |_| this.delete_selection(false));
         menu.append(&trash);
 
-        let delete = menu_item("Delete Permanently", "Shift+Delete");
+        let delete = menu_item("Delete Permanently", "");
         let this = self.clone();
         delete.connect_activate(move |_| this.delete_selection(true));
         menu.append(&delete);
@@ -1374,10 +1376,6 @@ impl MainWindow {
             if let Some(page) = self.active_page() {
                 page.reload();
             }
-            return glib::Propagation::Stop;
-        }
-        if key == keyname::Delete {
-            self.delete_selection(shift);
             return glib::Propagation::Stop;
         }
         if key == keyname::Return || key == keyname::KP_Enter {
@@ -1718,11 +1716,11 @@ impl BrowserPage {
         icon_view.set_pixbuf_column(ICON_COLUMN);
         icon_view.set_selection_mode(SelectionMode::Multiple);
         icon_view.set_item_width(ICON_VIEW_ITEM_WIDTH);
-        icon_view.set_item_padding(6);
-        icon_view.set_spacing(6);
-        icon_view.set_row_spacing(10);
-        icon_view.set_column_spacing(10);
-        gtk::prelude::WidgetExt::set_margin(&icon_view, 6);
+        icon_view.set_item_padding(2);
+        icon_view.set_spacing(2);
+        icon_view.set_row_spacing(4);
+        icon_view.set_column_spacing(4);
+        gtk::prelude::WidgetExt::set_margin(&icon_view, 2);
         icon_view.set_activate_on_single_click(config.single_click);
         icon_view.style_context().add_class("icon-view");
 
@@ -1913,7 +1911,7 @@ impl BrowserPage {
             } else {
                 "Move to Trash"
             },
-            "Delete",
+            "",
         );
         let this = self.clone();
         delete.connect_activate(move |_| {
