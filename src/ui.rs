@@ -25,10 +25,10 @@ use gtk::{
     prelude::*,
     {
         Align, ApplicationWindow, Box as GtkBox, Button, CellRendererPixbuf, CellRendererText,
-        DialogFlags, Entry, EntryIconPosition, HeaderBar, IconSize, IconView, Label, ListStore,
-        MessageDialog, MessageType, Notebook, Orientation, Paned, PolicyType, ReliefStyle,
-        ResponseType, ScrolledWindow, SearchEntry, SelectionMode, ShadowType, Stack, TreePath,
-        TreeView, TreeViewColumn,
+        DestDefaults, DialogFlags, Entry, EntryIconPosition, HeaderBar, IconSize, IconView, Label,
+        ListStore, MessageDialog, MessageType, Notebook, Orientation, Paned, PolicyType,
+        ReliefStyle, ResponseType, ScrolledWindow, SearchEntry, SelectionMode, ShadowType, Stack,
+        TargetEntry, TargetFlags, TreePath, TreeView, TreeViewColumn,
     },
 };
 
@@ -63,6 +63,10 @@ const LIST_MODIFIED_COLUMN: i32 = 4;
 const LIST_PATH_COLUMN: i32 = 5;
 
 const BATCH_SIZE: usize = 128;
+
+/// Shared drag-and-drop target for moving files between views and Places.
+const DND_URI_TARGET: &str = "text/uri-list";
+const DND_TARGET_INFO: u32 = 0;
 
 /// Icon sizes in pixels.  Icon view uses large icons, thumbnail view uses
 /// even larger ones, and the compact list/sidebar keep small icons so rows
@@ -203,6 +207,9 @@ struct AppState {
     bookmarks: Rc<RefCell<Bookmarks>>,
     icon_theme: gtk::IconTheme,
     clipboard: Rc<RefCell<ClipboardState>>,
+    /// True while a drag started by this process is in flight, so drops between
+    /// our own views move files and external drops copy them.
+    internal_drag: Rc<Cell<bool>>,
     windows: Rc<RefCell<Vec<MainWindow>>>,
     profile: Option<OsString>,
     ipc_server: Rc<RefCell<Option<IpcServer>>>,
@@ -228,6 +235,7 @@ impl AppState {
             bookmarks: Rc::new(RefCell::new(bookmarks)),
             icon_theme,
             clipboard: Rc::new(RefCell::new(ClipboardState::default())),
+            internal_drag: Rc::new(Cell::new(false)),
             windows: Rc::new(RefCell::new(Vec::new())),
             profile: options.profile.clone(),
             ipc_server: Rc::new(RefCell::new(None)),
@@ -751,6 +759,56 @@ impl MainWindow {
                 .borrow_mut()
                 .retain(|candidate| candidate.window != this.window);
         });
+
+        self.setup_sidebar_drop();
+    }
+
+    fn setup_sidebar_drop(&self) {
+        self.sidebar.drag_dest_set(
+            DestDefaults::ALL,
+            &uri_targets(),
+            gdk::DragAction::MOVE | gdk::DragAction::COPY,
+        );
+
+        let this = self.clone();
+        self.sidebar
+            .connect_drag_data_received(move |view, context, x, y, data, info, time| {
+                if info != DND_TARGET_INFO {
+                    context.drag_finish(false, false, time);
+                    return;
+                }
+                let paths: Vec<PathBuf> = data
+                    .uris()
+                    .iter()
+                    .filter_map(|uri| bookmarks::uri_to_path(uri.as_str()))
+                    .collect();
+                if paths.is_empty() {
+                    context.drag_finish(false, false, time);
+                    return;
+                }
+                let Some((Some(tree_path), _, _, _)) = view.path_at_pos(x, y) else {
+                    context.drag_finish(false, false, time);
+                    return;
+                };
+                let Some(model) = view.model() else {
+                    context.drag_finish(false, false, time);
+                    return;
+                };
+                let Some(iter) = model.iter(&tree_path) else {
+                    context.drag_finish(false, false, time);
+                    return;
+                };
+                let uri = model.value(&iter, 2).get::<String>().unwrap_or_default();
+                let Some(destination) = bookmarks::uri_to_path(&uri) else {
+                    context.drag_finish(false, false, time);
+                    return;
+                };
+                let copy = !this.state.internal_drag.get();
+                if let Some(page) = this.active_page() {
+                    page.drop_paths(destination, paths, copy);
+                }
+                context.drag_finish(true, false, time);
+            });
     }
 
     fn apply_config_visibility(&self) {
@@ -1709,6 +1767,7 @@ struct BrowserPage {
     entries: Rc<RefCell<Vec<FileEntry>>>,
     entry_index: Rc<RefCell<HashMap<PathBuf, usize>>>,
     populate_index: Rc<Cell<usize>>,
+    drag_armed: Rc<Cell<bool>>,
     search_mode: Rc<Cell<bool>>,
     search_pattern: Rc<RefCell<Option<String>>>,
     status_text: Rc<RefCell<String>>,
@@ -1745,6 +1804,7 @@ impl BrowserPage {
         let entries = Rc::new(RefCell::new(Vec::new()));
         let entry_index = Rc::new(RefCell::new(HashMap::new()));
         let populate_index = Rc::new(Cell::new(0));
+        let drag_armed = Rc::new(Cell::new(false));
         let search_mode = Rc::new(Cell::new(false));
         let search_pattern = Rc::new(RefCell::new(None));
         let status_text = Rc::new(RefCell::new("Loading…".to_owned()));
@@ -1840,6 +1900,7 @@ impl BrowserPage {
             entries,
             entry_index,
             populate_index,
+            drag_armed,
             search_mode,
             search_pattern,
             status_text,
@@ -1881,6 +1942,117 @@ impl BrowserPage {
         let this = self.clone();
         self.list_view
             .connect_button_press_event(move |view, event| this.on_button_press(view, event));
+
+        self.setup_drag_and_drop();
+    }
+
+    fn setup_drag_and_drop(&self) {
+        self.setup_drag_source(&self.icon_view);
+        self.setup_drag_source(&self.list_view);
+        self.setup_drop_target(&self.icon_view, true);
+        self.setup_drop_target(&self.list_view, false);
+    }
+
+    fn setup_drag_source(&self, widget: &impl IsA<gtk::Widget>) {
+        widget.drag_source_set(
+            gdk::ModifierType::BUTTON1_MASK,
+            &uri_targets(),
+            gdk::DragAction::MOVE,
+        );
+
+        let this = self.clone();
+        widget.connect_drag_data_get(move |_, _, data, info, _| {
+            if info != DND_TARGET_INFO {
+                return;
+            }
+            // Moving entries out of Trash this way would bypass the .trashinfo
+            // bookkeeping; require the explicit Restore action instead.
+            let paths = if this.in_trash() {
+                Vec::new()
+            } else {
+                this.selected_paths()
+            };
+            let uris: Vec<String> = paths
+                .iter()
+                .map(|path| bookmarks::path_to_uri(path))
+                .collect();
+            let refs: Vec<&str> = uris.iter().map(String::as_str).collect();
+            data.set_uris(&refs);
+        });
+
+        let state = self.state.clone();
+        let this = self.clone();
+        widget.connect_drag_begin(move |_, context| {
+            if !this.drag_armed.get() {
+                context.drag_cancel();
+                state.internal_drag.set(false);
+                return;
+            }
+            state.internal_drag.set(true);
+            let icon = this
+                .selected_paths()
+                .first()
+                .map(|path| {
+                    if path.is_dir() {
+                        "folder"
+                    } else {
+                        "text-x-generic"
+                    }
+                })
+                .unwrap_or("text-x-generic");
+            if let Some(pixbuf) = load_theme_icon(&this.state.icon_theme, icon, 48) {
+                context.drag_set_icon_pixbuf(&pixbuf, 16, 16);
+            }
+        });
+        let state = self.state.clone();
+        let this = self.clone();
+        widget.connect_drag_end(move |_, _| {
+            this.drag_armed.set(false);
+            state.internal_drag.set(false);
+        });
+    }
+
+    fn setup_drop_target(&self, widget: &impl IsA<gtk::Widget>, is_icon_view: bool) {
+        widget.drag_dest_set(
+            DestDefaults::ALL,
+            &uri_targets(),
+            gdk::DragAction::MOVE | gdk::DragAction::COPY,
+        );
+
+        let this = self.clone();
+        widget.connect_drag_data_received(move |_, context, x, y, data, info, time| {
+            if info != DND_TARGET_INFO {
+                context.drag_finish(false, false, time);
+                return;
+            }
+            let paths: Vec<PathBuf> = data
+                .uris()
+                .iter()
+                .filter_map(|uri| bookmarks::uri_to_path(uri.as_str()))
+                .collect();
+            if paths.is_empty() {
+                context.drag_finish(false, false, time);
+                return;
+            }
+
+            let target = if is_icon_view {
+                this.icon_view
+                    .path_at_pos(x, y)
+                    .and_then(|tree_path| this.entry_at(&tree_path))
+            } else {
+                this.list_view
+                    .path_at_pos(x, y)
+                    .and_then(|(tree_path, _, _, _)| tree_path)
+                    .and_then(|tree_path| this.entry_at(&tree_path))
+            };
+            let destination = target
+                .filter(|entry| entry.is_directory)
+                .map(|entry| entry.path)
+                .unwrap_or_else(|| this.path.borrow().clone());
+            let copy = !this.state.internal_drag.get();
+            this.drop_paths(destination, paths, copy);
+            context.drag_finish(true, false, time);
+        });
     }
 
     fn main_window(&self) -> Option<MainWindow> {
@@ -1898,6 +2070,20 @@ impl BrowserPage {
         event: &gdk::EventButton,
     ) -> glib::Propagation {
         if event.button() != 3 {
+            if event.button() == 1 {
+                let (x, y) = event.position();
+                let on_item = if self.stack.visible_child_name().as_deref() == Some("list") {
+                    self.list_view
+                        .path_at_pos(x as i32, y as i32)
+                        .and_then(|(tree_path, _, _, _)| tree_path)
+                        .is_some()
+                } else {
+                    self.icon_view.path_at_pos(x as i32, y as i32).is_some()
+                };
+                // Only arm drag-and-drop when the press lands on an item;
+                // otherwise the drag source would swallow rubber-band selection.
+                self.drag_armed.set(on_item);
+            }
             return glib::Propagation::Proceed;
         }
         let menu = gtk::Menu::new();
@@ -2683,6 +2869,75 @@ impl BrowserPage {
         });
     }
 
+    fn drop_paths(&self, destination: PathBuf, paths: Vec<PathBuf>, copy: bool) {
+        if paths.is_empty() {
+            return;
+        }
+        if !destination.is_dir() {
+            show_error(
+                Some(&self.window),
+                &format!("{} is not a folder", destination.display()),
+            );
+            return;
+        }
+
+        let trash = TrashContext::default();
+        if destination == trash.files_dir() {
+            self.spawn_operation("Moving to Trash…", move || {
+                let mut count = 0usize;
+                for path in paths {
+                    trash.trash(&path).map_err(|error| error.to_string())?;
+                    count += 1;
+                }
+                Ok(format!("{count} item(s) moved to Trash"))
+            });
+            return;
+        }
+
+        self.spawn_operation(if copy { "Copying…" } else { "Moving…" }, move || {
+            let mut transfers = Vec::new();
+            for source in paths {
+                if source.parent() == Some(destination.as_path()) || source == destination {
+                    continue;
+                }
+                if !copy {
+                    if let (Ok(canonical_source), Ok(canonical_destination)) =
+                        (fs::canonicalize(&source), fs::canonicalize(&destination))
+                    {
+                        if canonical_destination.starts_with(&canonical_source) {
+                            return Err(format!("Cannot move {} into itself", source.display()));
+                        }
+                    }
+                }
+                let name = source
+                    .file_name()
+                    .ok_or_else(|| format!("{} has no file name", source.display()))?;
+                let target = destination.join(name);
+                if fs::symlink_metadata(&target).is_ok() {
+                    return Err(format!("{} already exists", target.display()));
+                }
+                transfers.push((source, target));
+            }
+
+            let mut count = 0usize;
+            for (source, target) in transfers {
+                if copy {
+                    ops::copy_path(&source, &target, ExistingTarget::Refuse)
+                        .map_err(|error| error.to_string())?;
+                } else {
+                    ops::move_path(&source, &target, ExistingTarget::Refuse)
+                        .map_err(|error| error.to_string())?;
+                }
+                count += 1;
+            }
+            Ok(if copy {
+                format!("{count} item(s) copied")
+            } else {
+                format!("{count} item(s) moved")
+            })
+        });
+    }
+
     fn spawn_operation<F>(&self, label: &str, operation: F)
     where
         F: FnOnce() -> Result<String, String> + Send + 'static,
@@ -2749,6 +3004,14 @@ fn menu_item(label: &str, accelerator: &str) -> gtk::MenuItem {
         item.set_tooltip_text(Some(accelerator));
     }
     item
+}
+
+fn uri_targets() -> [TargetEntry; 1] {
+    [TargetEntry::new(
+        DND_URI_TARGET,
+        TargetFlags::OTHER_APP,
+        DND_TARGET_INFO,
+    )]
 }
 
 fn add_place(store: &ListStore, theme: &gtk::IconTheme, label: &str, path: &Path, icon_name: &str) {

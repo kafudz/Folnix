@@ -9,7 +9,7 @@ the current milestone is the first usable GTK 3 build.
 
 The application launches a GTK 3 file-manager window and is usable for everyday
 local browsing. It is not yet a complete replacement for PCManFM: remote VFS,
-volume management, drag-and-drop, translation, and the full desktop-manager
+volume management, XDS drag-and-drop, translation, and the full desktop-manager
 feature set remain open.
 
 Implemented:
@@ -27,6 +27,10 @@ Implemented:
   folder, move to Trash, permanent delete, empty Trash, properties, reload,
   hidden files, sorting, view mode, zoom in/out/normal, search, and
   preferences. Pasting a name that already exists replaces the destination.
+- Drag and drop: drag files or folders onto a folder in the view or a Places
+  entry to move them; drop onto Trash to move them into Trash. Files dragged in
+  from other applications are copied. Existing names and invalid destinations
+  are rejected without overwriting anything.
 - Asynchronous, cancellable directory scans and recursive search. Results are
   delivered to the GTK main loop in batches so large directories remain
   responsive.
@@ -89,8 +93,9 @@ startup, following the hardened reference behavior.
 - No libfm, GVFS, SFTP, SMB, FTP, or MTP integration. Only local paths are
   handled.
 - No volume manager: removable devices are not mounted, unmounted, or ejected.
-- No drag-and-drop or XDS clipboard protocol; copying uses URI text plus an
-  internal clipboard.
+- No XDS clipboard protocol; dragging between application windows moves local
+  files, dragging in from other applications copies them, and copying inside the
+  app uses URI text plus an internal clipboard.
 - The desktop manager is intentionally minimal: it displays items from
   `~/Desktop` behind other windows and supports a basic wallpaper, but does not
   persist icon positions, support multiple monitors, or handle desktop file
