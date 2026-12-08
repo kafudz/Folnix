@@ -789,6 +789,7 @@ impl MainWindow {
         let this = self.clone();
         self.window.connect_destroy(move |window| {
             for page in this.pages.borrow().iter() {
+                page.stop_directory_watch();
                 page.cancel_scan();
                 page.generation.set(page.generation.get().wrapping_add(1));
             }
@@ -1980,6 +1981,8 @@ struct BrowserPage {
     drag_armed: Rc<Cell<bool>>,
     drag_payload: Rc<RefCell<Vec<PathBuf>>>,
     drag_hover: Rc<RefCell<Option<DropHover>>>,
+    dir_monitor: Rc<RefCell<Option<gio::FileMonitor>>>,
+    reload_pending: Rc<Cell<bool>>,
     search_mode: Rc<Cell<bool>>,
     search_pattern: Rc<RefCell<Option<String>>>,
     status_text: Rc<RefCell<String>>,
@@ -2019,6 +2022,8 @@ impl BrowserPage {
         let drag_armed = Rc::new(Cell::new(false));
         let drag_payload = Rc::new(RefCell::new(Vec::new()));
         let drag_hover = Rc::new(RefCell::new(None));
+        let dir_monitor = Rc::new(RefCell::new(None));
+        let reload_pending = Rc::new(Cell::new(false));
         let search_mode = Rc::new(Cell::new(false));
         let search_pattern = Rc::new(RefCell::new(None));
         let status_text = Rc::new(RefCell::new("Loading…".to_owned()));
@@ -2117,6 +2122,8 @@ impl BrowserPage {
             drag_armed,
             drag_payload,
             drag_hover,
+            dir_monitor,
+            reload_pending,
             search_mode,
             search_pattern,
             status_text,
@@ -2864,6 +2871,7 @@ impl BrowserPage {
     fn load_directory(&self, directory: PathBuf, generation: u64) {
         self.clear_models();
         self.set_status("Loading…");
+        self.watch_directory(&directory);
         let token = ScanCancellation::default();
         *self.cancel.borrow_mut() = Some(token.clone());
         let hidden = if self.hidden.get() {
@@ -2916,6 +2924,8 @@ impl BrowserPage {
         let generation = self.generation.get().wrapping_add(1);
         self.generation.set(generation);
         self.search_mode.set(true);
+        // Don't live-watch while showing aggregated search results.
+        self.stop_directory_watch();
         *self.search_pattern.borrow_mut() = Some(pattern.clone());
         self.clear_models();
         self.set_status(&format!("Searching for “{pattern}”…"));
@@ -3587,6 +3597,60 @@ fn token2_cancelled(page: &BrowserPage) -> bool {
         .as_ref()
         .map(ScanCancellation::is_cancelled)
         .unwrap_or(false)
+}
+
+impl BrowserPage {
+    fn stop_directory_watch(&self) {
+        *self.dir_monitor.borrow_mut() = None;
+        self.reload_pending.set(false);
+    }
+
+    fn watch_directory(&self, directory: &Path) {
+        self.stop_directory_watch();
+        if self.search_mode.get() {
+            return;
+        }
+        let file = gio::File::for_path(directory);
+        let monitor = match file
+            .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        {
+            Ok(monitor) => monitor,
+            Err(_) => return,
+        };
+        let this = self.clone();
+        monitor.connect_changed(move |_, _, _, event| {
+            use gio::FileMonitorEvent;
+            match event {
+                FileMonitorEvent::Changed
+                | FileMonitorEvent::ChangesDoneHint
+                | FileMonitorEvent::Deleted
+                | FileMonitorEvent::Created
+                | FileMonitorEvent::AttributeChanged
+                | FileMonitorEvent::MovedIn
+                | FileMonitorEvent::MovedOut
+                | FileMonitorEvent::Renamed
+                | FileMonitorEvent::Moved => {}
+                _ => return,
+            }
+            // Coalesce bursts (downloads write many chunks) into one reload.
+            if this.reload_pending.get() || this.search_mode.get() {
+                return;
+            }
+            this.reload_pending.set(true);
+            let this2 = this.clone();
+            glib::timeout_add_local(std::time::Duration::from_millis(350), move || {
+                // If watch was stopped/replaced, skip the stale reload.
+                if !this2.reload_pending.replace(false) {
+                    return glib::ControlFlow::Break;
+                }
+                if !this2.search_mode.get() {
+                    this2.reload();
+                }
+                glib::ControlFlow::Break
+            });
+        });
+        *self.dir_monitor.borrow_mut() = Some(monitor);
+    }
 }
 
 fn add_column(view: &TreeView, title: &str, icon_column: i32, text_column: i32, expand: bool) {
