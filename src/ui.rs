@@ -107,6 +107,9 @@ headerbar button {
     border-top: 1px solid #30343b;
     color: @theme_fg_color;
 }
+#pcmanfm-path-row {
+    padding: 2px 6px;
+}
 .icon-view {
     padding: 10px;
 }
@@ -403,7 +406,6 @@ struct MainWindow {
     forward: Button,
     up: Button,
     home: Button,
-    location: Entry,
     menu_button: Button,
     search_button: Button,
     search_entry: SearchEntry,
@@ -430,18 +432,8 @@ impl MainWindow {
 
         let header = HeaderBar::new();
         header.set_show_close_button(true);
+        header.set_title(Some("PCManFM Rust"));
         window.set_titlebar(Some(&header));
-
-        // The location entry takes the place of the window title so the
-        // address bar sits in the title area, browser-style.
-        let location = Entry::new();
-        location.set_widget_name("pcmanfm-location");
-        location.set_icon_from_icon_name(EntryIconPosition::Primary, Some("folder"));
-        location.set_icon_tooltip_text(EntryIconPosition::Primary, Some("Current location"));
-        location.set_placeholder_text(Some("Location"));
-        location.set_width_chars(48);
-        location.set_hexpand(true);
-        header.set_custom_title(Some(&location));
 
         let back = toolbar_button("go-previous-symbolic", "Back (Alt+Left)");
         let forward = toolbar_button("go-next-symbolic", "Forward (Alt+Right)");
@@ -545,7 +537,6 @@ impl MainWindow {
             forward,
             up,
             home,
-            location,
             menu_button,
             search_button,
             search_entry,
@@ -590,19 +581,6 @@ impl MainWindow {
         self.home.connect_clicked(move |_| {
             if let Some(page) = this.active_page() {
                 page.navigate_to(PathBuf::from("~"), true);
-            }
-        });
-
-        let this = self.clone();
-        self.location.connect_activate(move |entry| {
-            let text = entry.text().to_string();
-            let text = text.trim();
-            if text.is_empty() {
-                return;
-            }
-            let path = bookmarks::uri_to_path(text).unwrap_or_else(|| PathBuf::from(text));
-            if let Some(page) = this.active_page() {
-                page.navigate_to(path, true);
             }
         });
 
@@ -703,7 +681,6 @@ impl MainWindow {
         if show_side_pane {
             self.pane.set_position(config.side_pane_width);
         }
-        self.location.set_visible(config.show_location_bar);
         self.status_bar.set_visible(config.show_statusbar);
         for button in [
             &self.back,
@@ -749,7 +726,6 @@ impl MainWindow {
             self.state.clone(),
             self.window.clone(),
             self.status.clone(),
-            self.location.clone(),
             path.clone(),
         );
         let index = self.pages.borrow().len();
@@ -808,7 +784,6 @@ impl MainWindow {
         for (index, page) in self.pages.borrow().iter().enumerate() {
             page.is_active.set(index == current);
             if index == current {
-                page.sync_location();
                 page.show_status();
                 page.update_title();
             }
@@ -1562,6 +1537,7 @@ struct BrowserPage {
     list_view: TreeView,
     list_store: ListStore,
     location: Entry,
+    path_row: GtkBox,
     path: Rc<RefCell<PathBuf>>,
     history: Rc<RefCell<Vec<PathBuf>>>,
     history_index: Rc<Cell<usize>>,
@@ -1583,13 +1559,7 @@ struct BrowserPage {
 }
 
 impl BrowserPage {
-    fn new(
-        state: AppState,
-        window: ApplicationWindow,
-        status: Label,
-        location: Entry,
-        initial: PathBuf,
-    ) -> Self {
+    fn new(state: AppState, window: ApplicationWindow, status: Label, initial: PathBuf) -> Self {
         let config = state.config.borrow();
         let hidden = Rc::new(Cell::new(false));
         let sort = Rc::new(Cell::new(config.sort));
@@ -1664,7 +1634,20 @@ impl BrowserPage {
         stack.add_named(&icon_scroll, "icons");
         stack.add_named(&list_scroll, "list");
 
+        let location = Entry::new();
+        location.set_widget_name("pcmanfm-location");
+        location.set_icon_from_icon_name(EntryIconPosition::Primary, Some("folder"));
+        location.set_icon_tooltip_text(EntryIconPosition::Primary, Some("Current location"));
+        location.set_placeholder_text(Some("Location"));
+        location.set_width_chars(48);
+        location.set_hexpand(true);
+
+        let path_row = GtkBox::new(Orientation::Horizontal, 4);
+        path_row.set_widget_name("pcmanfm-path-row");
+        path_row.pack_start(&location, true, true, 0);
+
         let root = GtkBox::new(Orientation::Vertical, 0);
+        root.pack_start(&path_row, false, false, 0);
         root.pack_start(&stack, true, true, 0);
 
         let tab_label = Label::new(Some("Home"));
@@ -1683,6 +1666,7 @@ impl BrowserPage {
             list_view,
             list_store,
             location,
+            path_row,
             path,
             history,
             history_index,
@@ -1726,6 +1710,20 @@ impl BrowserPage {
         let this = self.clone();
         self.list_view.selection().connect_changed(move |_| {
             this.update_selection_status();
+        });
+
+        let this = self.clone();
+        self.location.connect_activate(move |entry| {
+            let text = entry.text().to_string();
+            if text.trim().is_empty() {
+                return;
+            }
+            let path = PathBuf::from(text.trim());
+            if let Some(uri_path) = bookmarks::uri_to_path(text.trim()) {
+                this.navigate_to(uri_path, true);
+            } else {
+                this.navigate_to(path, true);
+            }
         });
 
         let this = self.clone();
@@ -1955,9 +1953,8 @@ impl BrowserPage {
         self.search_mode.set(false);
         self.search_pattern.borrow_mut().take();
         *self.status_extra.borrow_mut() = None;
-        if self.is_active.get() {
-            self.sync_location();
-        }
+        self.location.set_text(&target.to_string_lossy());
+        self.location.set_position(-1);
 
         if record_history {
             let mut history = self.history.borrow_mut();
@@ -2284,16 +2281,11 @@ impl BrowserPage {
 
     fn apply_config_visibility(&self) {
         let config = self.state.config.borrow();
+        self.path_row.set_visible(config.show_location_bar);
         let single_click = config.single_click;
         drop(config);
         self.icon_view.set_activate_on_single_click(single_click);
         self.list_view.set_activate_on_single_click(single_click);
-    }
-
-    fn sync_location(&self) {
-        self.location
-            .set_text(&self.path.borrow().to_string_lossy());
-        self.location.set_position(-1);
     }
 
     fn update_title(&self) {
