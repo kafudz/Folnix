@@ -802,6 +802,41 @@ impl MainWindow {
         });
 
         self.setup_sidebar_drop();
+        self.connect_volume_monitor();
+    }
+
+    fn connect_volume_monitor(&self) {
+        let monitor = gio::VolumeMonitor::get();
+        let r = {
+            let this = self.clone();
+            move |_: &gio::VolumeMonitor, _: &gio::Mount| this.rebuild_sidebar()
+        };
+        monitor.connect_mount_added(r);
+        let r = {
+            let this = self.clone();
+            move |_: &gio::VolumeMonitor, _: &gio::Mount| this.rebuild_sidebar()
+        };
+        monitor.connect_mount_removed(r);
+        let r = {
+            let this = self.clone();
+            move |_: &gio::VolumeMonitor, _: &gio::Mount| this.rebuild_sidebar()
+        };
+        monitor.connect_mount_changed(r);
+        let r = {
+            let this = self.clone();
+            move |_: &gio::VolumeMonitor, _: &gio::Volume| this.rebuild_sidebar()
+        };
+        monitor.connect_volume_added(r);
+        let r = {
+            let this = self.clone();
+            move |_: &gio::VolumeMonitor, _: &gio::Volume| this.rebuild_sidebar()
+        };
+        monitor.connect_volume_removed(r);
+        let r = {
+            let this = self.clone();
+            move |_: &gio::VolumeMonitor, _: &gio::Volume| this.rebuild_sidebar()
+        };
+        monitor.connect_volume_changed(r);
     }
 
     fn setup_sidebar_drop(&self) {
@@ -1104,6 +1139,32 @@ impl MainWindow {
             Path::new("/"),
             "drive-harddisk",
         );
+
+        // Mounted volumes/devices (includes Android MTP when exposed as a GVFS
+        // FUSE mount, e.g. /run/user/<uid>/gvfs/mtp:...).
+        let monitor = gio::VolumeMonitor::get();
+        let mut seen_paths: HashSet<PathBuf> = HashSet::new();
+        for mount in monitor.mounts() {
+            let Some(path) = mount.root().path() else {
+                continue;
+            };
+            if !path.exists() || !seen_paths.insert(path.clone()) {
+                continue;
+            }
+            // Skip locations already represented by the built-in places.
+            if sidebar_contains(&self.sidebar_store, &path) {
+                continue;
+            }
+            let name = mount.name().to_string();
+            let icon = mount_icon_name(&mount);
+            add_place(
+                &self.sidebar_store,
+                &self.state.icon_theme,
+                &name,
+                &path,
+                &icon,
+            );
+        }
         let trash = TrashContext::default();
         let trash_path = trash.files_dir();
         if trash_path.exists() {
@@ -1970,11 +2031,11 @@ impl BrowserPage {
         icon_view.set_pixbuf_column(ICON_COLUMN);
         icon_view.set_selection_mode(SelectionMode::Multiple);
         icon_view.set_item_width(ICON_VIEW_ITEM_WIDTH);
-        icon_view.set_item_padding(6);
-        icon_view.set_spacing(10);
-        icon_view.set_row_spacing(18);
-        icon_view.set_column_spacing(18);
-        gtk::prelude::WidgetExt::set_margin(&icon_view, 10);
+        icon_view.set_item_padding(12);
+        icon_view.set_spacing(24);
+        icon_view.set_row_spacing(36);
+        icon_view.set_column_spacing(40);
+        gtk::prelude::WidgetExt::set_margin(&icon_view, 16);
         icon_view.set_activate_on_single_click(config.single_click);
         icon_view.style_context().add_class("icon-view");
 
@@ -2517,24 +2578,16 @@ impl BrowserPage {
                 }
             });
             menu.append(&restore);
-        }
-        let delete = menu_item(
-            if in_trash {
-                "Delete Permanently"
-            } else {
-                "Move to Trash"
-            },
-            "Delete",
-        );
-        let this = self.clone();
-        delete.connect_activate(move |_| {
-            if let Some(main) = this.main_window() {
-                main.delete_selection(in_trash);
-            }
-        });
-        menu.append(&delete);
 
-        if in_trash {
+            let delete = menu_item("Delete Permanently", "Delete");
+            let this = self.clone();
+            delete.connect_activate(move |_| {
+                if let Some(main) = this.main_window() {
+                    main.delete_selection(true);
+                }
+            });
+            menu.append(&delete);
+
             let empty_trash = menu_item("Empty Trash", "");
             let this = self.clone();
             empty_trash.connect_activate(move |_| {
@@ -2543,6 +2596,24 @@ impl BrowserPage {
                 }
             });
             menu.append(&empty_trash);
+        } else {
+            let trash_item = menu_item("Move to Trash", "Delete");
+            let this = self.clone();
+            trash_item.connect_activate(move |_| {
+                if let Some(main) = this.main_window() {
+                    main.delete_selection(false);
+                }
+            });
+            menu.append(&trash_item);
+
+            let delete = menu_item("Delete Permanently…", "Shift+Delete");
+            let this = self.clone();
+            delete.connect_activate(move |_| {
+                if let Some(main) = this.main_window() {
+                    main.delete_selection(true);
+                }
+            });
+            menu.append(&delete);
         }
 
         let selected = self.selected_paths();
@@ -3559,6 +3630,25 @@ fn add_place(store: &ListStore, theme: &gtk::IconTheme, label: &str, path: &Path
         .unwrap_or_else(|| blank_pixbuf(SIDEBAR_ICON_PX));
     let uri = bookmarks::path_to_uri(path);
     store.insert_with_values(None, &[(0, &icon), (1, &label), (2, &uri)]);
+}
+
+fn mount_icon_name(mount: &gio::Mount) -> String {
+    let icon = mount.icon();
+    if let Some(themed) = icon.downcast_ref::<gio::ThemedIcon>() {
+        let names = themed.names();
+        for name in names {
+            if !name.trim().is_empty() {
+                return name.to_string();
+            }
+        }
+    }
+    // Prefer a generic phone/media icon for MTP-style mounts when the theme
+    // doesn't provide a specific name.
+    let root = mount.root().uri().to_string().to_lowercase();
+    if root.starts_with("mtp:") || root.contains("/mtp:") {
+        return "phone".to_string();
+    }
+    "drive-removable-media".to_string()
 }
 
 fn sidebar_contains(store: &ListStore, path: &Path) -> bool {

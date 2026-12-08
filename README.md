@@ -21,18 +21,20 @@ Implemented:
   automatically.
 - Back/forward/up/home navigation, editable location entry, history, and
   `--new-win` dispatch through a single-instance Unix socket.
-- Places sidebar with `$HOME`, XDG user directories, filesystem root, Trash, and
-  GTK bookmarks. Bookmarks are read and written in the standard GTK format.
-  Right-clicking a place offers open, open in new tab/window, paste into the
-  folder, properties, and Empty Trash where applicable. The Trash entry uses a
-  distinct full icon whenever it contains items.
+- Places sidebar with `$HOME`, XDG user directories, filesystem root, Trash,
+  GTK bookmarks, and mounted volumes reported by `Gio::VolumeMonitor` (including
+  GVFS mounts such as MTP phones when available at a local FUSE path). The
+  sidebar refreshes when mounts change. Bookmarks are read and written in the
+  standard GTK format. Right-clicking a place offers open, open in new tab/window,
+  paste into the folder, properties, and Empty Trash where applicable. The Trash
+  entry uses a distinct full icon whenever it contains items.
 - Item context menus and keyboard actions for open, open in new tab/window,
   copy, cut, paste into the clicked folder, rename, new folder, move to Trash,
-  permanent delete, empty Trash, properties, reload, hidden files, sorting,
-  view mode, zoom in/out/normal, search, and preferences. Pasting a name that
-  already exists replaces the destination. For shell scripts and AppImages the
-  Properties dialog offers an “Allow executing file as program” checkbox that
-  applies the executable bit immediately.
+  delete permanently, restore/empty Trash when inside Trash, properties, reload,
+  hidden files, sorting, view mode, zoom in/out/normal, search, and preferences.
+  Pasting a name that already exists replaces the destination. For shell scripts
+  and AppImages the Properties dialog offers an “Allow executing file as program”
+  checkbox that applies the executable bit immediately.
 - Right-clicking empty space opens folder actions: new file, new folder, open
   a terminal in the folder, select all, sort by name/type/size/modified, show
   hidden files, paste, and folder properties.
@@ -105,9 +107,12 @@ startup, following the hardened reference behavior.
 
 ## Important limitations
 
-- No libfm, GVFS, SFTP, SMB, FTP, or MTP integration. Only local paths are
-  handled.
-- No volume manager: removable devices are not mounted, unmounted, or ejected.
+- No libfm integration and no remote protocol backends of its own (SFTP/SMB/FTP).
+  File operations work on local paths. Mounted volumes are shown in the sidebar
+  via `Gio::VolumeMonitor`; GVFS-provided mounts (including MTP phones, when
+  GVFS/gvfs-mtp exposes them as a local FUSE path) can be browsed through that
+  local path, but this is not a native MTP implementation.
+- No volume manager actions: devices are not mounted, unmounted, or ejected.
 - No XDS clipboard protocol; dragging between application windows moves local
   files, dragging in from other applications copies them, and copying inside the
   app uses URI text plus an internal clipboard.

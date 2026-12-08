@@ -48,6 +48,8 @@ scoped CSS for the fourth.
 - Tabbed browsing with close buttons and editable location bar.
 - Icon, compact (list-backed), detailed-list, and image-thumbnail views.
 - Sidebar places and GTK bookmarks, with distinct empty/full Trash icons.
+- Mounted volumes shown via `Gio::VolumeMonitor` (GVFS local mounts such as MTP
+  when exposed as a FUSE path are browsable).
 - Asynchronous scans with stale-result rejection and idle batching.
 - Copy, cut, paste, rename, new folder, Trash, restore, permanent delete,
   properties (including an executable-bit toggle for scripts and AppImages),
