@@ -1753,6 +1753,89 @@ impl MainWindow {
         }
     }
 
+    fn new_file(&self) {
+        let Some(page) = self.active_page() else {
+            return;
+        };
+        let Some(name) = ask_text(&self.window, "New File", "File name:", "New File") else {
+            return;
+        };
+        if name.trim().is_empty() {
+            return;
+        }
+        let path = page.path.borrow().join(name.trim());
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => page.reload(),
+            Err(error) => show_error(Some(&self.window), &format!("Cannot create file: {error}")),
+        }
+    }
+
+    /// Spawn a terminal emulator in the active folder.
+    fn open_in_terminal(&self) {
+        let Some(page) = self.active_page() else {
+            return;
+        };
+        let path = page.path.borrow().clone();
+
+        let mut candidates: Vec<(OsString, Vec<OsString>)> = Vec::new();
+        if let Some(terminal) = env::var_os("TERMINAL") {
+            if !terminal.is_empty() {
+                candidates.push((terminal, Vec::new()));
+            }
+        }
+        let with_equals = |prefix: &str| {
+            let mut arg = OsString::from(prefix);
+            arg.push(&path);
+            vec![arg]
+        };
+        let separate = |prefix: &str| vec![OsString::from(prefix), path.as_os_str().to_os_string()];
+        candidates.extend([
+            ("x-terminal-emulator".into(), Vec::new()),
+            ("gnome-terminal".into(), with_equals("--working-directory=")),
+            ("konsole".into(), separate("--workdir")),
+            ("xfce4-terminal".into(), with_equals("--working-directory=")),
+            ("mate-terminal".into(), with_equals("--working-directory=")),
+            ("lxterminal".into(), with_equals("--working-directory=")),
+            ("tilix".into(), with_equals("--working-directory=")),
+            ("alacritty".into(), separate("--working-directory")),
+            ("kitty".into(), separate("--directory")),
+            ("foot".into(), with_equals("--working-directory=")),
+            (
+                "wezterm".into(),
+                vec![
+                    OsString::from("start"),
+                    OsString::from("--cwd"),
+                    path.as_os_str().to_os_string(),
+                ],
+            ),
+            ("st".into(), Vec::new()),
+            ("urxvt".into(), Vec::new()),
+            ("terminator".into(), Vec::new()),
+            ("xterm".into(), Vec::new()),
+        ]);
+
+        for (program, args) in candidates {
+            let mut command = std::process::Command::new(&program);
+            command.args(&args).current_dir(&path);
+            match command.spawn() {
+                Ok(_) => return,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    show_error(
+                        Some(&self.window),
+                        &format!("Cannot open terminal: {error}"),
+                    );
+                    return;
+                }
+            }
+        }
+        show_error(Some(&self.window), "No terminal emulator was found.");
+    }
+
     fn open_selection(&self) {
         let Some(page) = self.active_page() else {
             return;
@@ -2197,6 +2280,121 @@ impl BrowserPage {
             .cloned()
     }
 
+    /// Context menu for the folder itself, shown when the right-click does not
+    /// land on an item.
+    fn show_empty_space_menu(&self, event: &gdk::EventButton) {
+        let in_trash = self.in_trash();
+        let folder = self.path.borrow().clone();
+        let menu = gtk::Menu::new();
+
+        if !in_trash {
+            let new_file = menu_item("New File…", "");
+            let this = self.clone();
+            new_file.connect_activate(move |_| {
+                if let Some(main) = this.main_window() {
+                    main.new_file();
+                }
+            });
+            menu.append(&new_file);
+
+            let new_folder = menu_item("New Folder…", "Ctrl+Shift+N");
+            let this = self.clone();
+            new_folder.connect_activate(move |_| {
+                if let Some(main) = this.main_window() {
+                    main.new_folder();
+                }
+            });
+            menu.append(&new_folder);
+
+            let terminal = menu_item("Open in Terminal", "");
+            let this = self.clone();
+            terminal.connect_activate(move |_| {
+                if let Some(main) = this.main_window() {
+                    main.open_in_terminal();
+                }
+            });
+            menu.append(&terminal);
+            menu.append(&gtk::SeparatorMenuItem::new());
+        }
+
+        let select_all = menu_item("Select All", "Ctrl+A");
+        let this = self.clone();
+        select_all.connect_activate(move |_| this.select_all());
+        menu.append(&select_all);
+
+        let current_sort = self.sort.get();
+        let sort_menu = gtk::Menu::new();
+        let mut radio_group: Option<gtk::RadioMenuItem> = None;
+        for (label, field) in [
+            ("By Name", SortField::Name),
+            ("By Type", SortField::Type),
+            ("By Size", SortField::Size),
+            ("By Modified", SortField::Modified),
+        ] {
+            let item = if let Some(first) = radio_group.as_ref() {
+                let item = gtk::RadioMenuItem::from_widget(first);
+                item.set_label(label);
+                item
+            } else {
+                let first = gtk::RadioMenuItem::new();
+                first.set_label(label);
+                radio_group = Some(first.clone());
+                first
+            };
+            item.set_active(current_sort.field == field);
+            let this = self.clone();
+            item.connect_activate(move |_| {
+                let mut sort = this.sort.get();
+                sort.field = field;
+                this.set_sort(sort);
+            });
+            sort_menu.append(&item);
+        }
+        sort_menu.append(&gtk::SeparatorMenuItem::new());
+        let ascending = gtk::CheckMenuItem::with_label("Ascending");
+        ascending.set_active(current_sort.ascending);
+        let this = self.clone();
+        ascending.connect_activate(move |item| {
+            let mut sort = this.sort.get();
+            sort.ascending = item.is_active();
+            this.set_sort(sort);
+        });
+        sort_menu.append(&ascending);
+        let sort_item = gtk::MenuItem::with_label("Sort By");
+        sort_item.set_submenu(Some(&sort_menu));
+        menu.append(&sort_item);
+
+        let hidden = gtk::CheckMenuItem::with_label("Show Hidden Files");
+        hidden.set_active(self.hidden.get());
+        let this = self.clone();
+        hidden.connect_activate(move |item| this.set_hidden(item.is_active()));
+        menu.append(&hidden);
+        menu.append(&gtk::SeparatorMenuItem::new());
+
+        if !in_trash {
+            let paste = menu_item("Paste", "Ctrl+V");
+            let this = self.clone();
+            let destination = folder.clone();
+            paste.connect_activate(move |_| {
+                if let Some(main) = this.main_window() {
+                    main.paste_into(this.clone(), destination.clone());
+                }
+            });
+            menu.append(&paste);
+        }
+
+        let properties = menu_item("Properties", "");
+        let this = self.clone();
+        let properties_folder = folder.clone();
+        properties.connect_activate(move |_| {
+            show_properties(&this.window, &properties_folder);
+        });
+        menu.append(&properties);
+
+        menu.show_all();
+        menu.popup_easy(event.button(), event.time());
+    }
+
     fn on_button_press(
         &self,
         widget: &impl IsA<gtk::Widget>,
@@ -2230,15 +2428,17 @@ impl BrowserPage {
         } else {
             self.icon_view.path_at_pos(x as i32, y as i32)
         };
-        if let Some(tree_path) = tree_path.as_ref() {
-            self.mark_for_context_menu(tree_path);
-        }
-        let context_entry = tree_path
-            .as_ref()
-            .and_then(|tree_path| self.entry_at(tree_path));
+        let Some(tree_path) = tree_path else {
+            // Right-clicking empty space acts on the open folder rather than
+            // on a selected item.
+            self.show_empty_space_menu(event);
+            return glib::Propagation::Stop;
+        };
+        self.mark_for_context_menu(&tree_path);
+        let context_entry = self.entry_at(&tree_path);
         let in_trash = self.in_trash();
         // Paste into the clicked directory, or into the open folder when the
-        // menu was opened over a file or empty space.
+        // menu was opened over a file.
         let paste_destination = context_entry
             .as_ref()
             .filter(|entry| entry.is_directory)

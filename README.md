@@ -32,6 +32,9 @@ Implemented:
   already exists replaces the destination. For shell scripts and AppImages the
   Properties dialog offers an “Allow executing file as program” checkbox that
   applies the executable bit immediately.
+- Right-clicking empty space opens folder actions: new file, new folder, open
+  a terminal in the folder, select all, sort by name/type/size/modified, show
+  hidden files, paste, and folder properties.
 - Drag and drop: drag files or folders onto a folder in the view or a Places
   entry to move them; drop onto Trash to move them into Trash. The folder under
   the drag pointer is marked as the drop target. Files dragged in from other

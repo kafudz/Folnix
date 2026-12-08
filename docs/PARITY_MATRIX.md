@@ -52,6 +52,8 @@ scoped CSS for the fourth.
 - Copy, cut, paste, rename, new folder, Trash, restore, permanent delete,
   properties (including an executable-bit toggle for scripts and AppImages),
   empty Trash, hidden-file toggle, sorting, and preferences.
+- Item and empty-space context menus, including new file/folder, open in
+  terminal, select all, sort, hidden files, paste, and folder properties.
 - Single-instance forwarding for paths, `--new-win`, `--find-files`,
   `--desktop`, `--desktop-off`, `--desktop-pref`, and wallpaper options.
 - Minimal desktop window with `~/Desktop` items and a wallpaper background.
