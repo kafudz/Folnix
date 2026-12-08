@@ -702,9 +702,11 @@ mod tests {
         assert!(text.contains("[ui]\n"));
         assert!(text.contains("icon_size=48"));
         assert!(text.contains("view_mode=compact"));
+        assert!(text.contains("icon_zoom=-2"));
         assert!(text.contains("sort=size;descending;"));
         let parsed = AppConfig::parse(&text, PathBuf::from("/tmp")).unwrap();
         assert_eq!(parsed.view_mode, ViewMode::Compact);
+        assert_eq!(parsed.icon_zoom, -2);
         assert_eq!(parsed.window_width, 1234);
         assert_eq!(parsed.sort.field, SortField::Size);
         assert!(!parsed.sort.ascending);

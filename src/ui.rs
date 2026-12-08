@@ -74,8 +74,11 @@ const THUMB_VIEW_IMAGE_PX: i32 = 160;
 const THUMB_VIEW_ITEM_WIDTH: i32 = 176;
 const LIST_ICON_PX: i32 = 22;
 const SIDEBAR_ICON_PX: i32 = 24;
+const ICON_ZOOM_MIN: i32 = -4;
+const ICON_ZOOM_MAX: i32 = 4;
+const ICON_ZOOM_STEP: i32 = 16;
 
-type ThumbnailCache = Rc<RefCell<HashMap<PathBuf, (Option<SystemTime>, gdk_pixbuf::Pixbuf)>>>;
+type ThumbnailCache = Rc<RefCell<HashMap<PathBuf, (Option<SystemTime>, i32, gdk_pixbuf::Pixbuf)>>>;
 
 const APP_CSS: &str = r#"
 headerbar {
@@ -406,8 +409,11 @@ struct MainWindow {
     location: Entry,
     menu_button: Button,
     search_button: Button,
+    zoom_in: Button,
+    zoom_out: Button,
+    zoom_normal: Button,
     search_entry: SearchEntry,
-    search_revealer: gtk::Revealer,
+    search_popover: gtk::Popover,
     sidebar: TreeView,
     sidebar_box: GtkBox,
     sidebar_store: ListStore,
@@ -443,6 +449,9 @@ impl MainWindow {
         location.set_hexpand(true);
         header.set_custom_title(Some(&location));
 
+        let menu_button = toolbar_button("open-menu-symbolic", "Menu");
+        header.pack_start(&menu_button);
+
         let back = toolbar_button("go-previous-symbolic", "Back (Alt+Left)");
         let forward = toolbar_button("go-next-symbolic", "Forward (Alt+Right)");
         let up = toolbar_button("go-up-symbolic", "Up (Alt+Up)");
@@ -452,20 +461,23 @@ impl MainWindow {
         header.pack_start(&up);
         header.pack_start(&home);
 
-        let search_entry = SearchEntry::new();
-        search_entry.set_placeholder_text(Some("Search…"));
-        search_entry.set_width_chars(22);
-        search_entry.set_no_show_all(true);
-        let search_revealer = gtk::Revealer::new();
-        search_revealer.set_transition_type(gtk::RevealerTransitionType::SlideRight);
-        search_revealer.set_reveal_child(false);
-        search_revealer.add(&search_entry);
-        header.pack_end(&search_revealer);
-
-        let menu_button = toolbar_button("open-menu-symbolic", "Menu");
         let search_button = toolbar_button("edit-find-symbolic", "Find files (Ctrl+F)");
-        header.pack_end(&menu_button);
+        let search_entry = SearchEntry::new();
+        search_entry.set_widget_name("pcmanfm-search");
+        search_entry.set_placeholder_text(Some("Search…"));
+        search_entry.set_width_chars(32);
+        let search_popover = gtk::Popover::new(Some(&search_button));
+        search_popover.set_position(gtk::PositionType::Bottom);
+        search_popover.add(&search_entry);
+        search_entry.show_all();
         header.pack_end(&search_button);
+
+        let zoom_in = toolbar_button("zoom-in-symbolic", "Zoom In (Ctrl++)");
+        let zoom_out = toolbar_button("zoom-out-symbolic", "Zoom Out (Ctrl+-)");
+        let zoom_normal = toolbar_button("zoom-original-symbolic", "Normal Size (Ctrl+0)");
+        header.pack_end(&zoom_in);
+        header.pack_end(&zoom_normal);
+        header.pack_end(&zoom_out);
 
         let sidebar_store = ListStore::new(&[
             gdk_pixbuf::Pixbuf::static_type(),
@@ -548,8 +560,11 @@ impl MainWindow {
             location,
             menu_button,
             search_button,
+            zoom_in,
+            zoom_out,
+            zoom_normal,
             search_entry,
-            search_revealer,
+            search_popover,
             sidebar,
             sidebar_box,
             sidebar_store,
@@ -638,7 +653,32 @@ impl MainWindow {
 
         let this = self.clone();
         self.search_button.connect_clicked(move |_| {
-            this.show_search();
+            if this.search_popover.is_visible() {
+                this.search_popover.popdown();
+            } else {
+                this.show_search();
+            }
+        });
+
+        let this = self.clone();
+        self.zoom_in.connect_clicked(move |_| {
+            if let Some(page) = this.active_page() {
+                page.set_zoom(page.zoom.get() + 1);
+            }
+        });
+
+        let this = self.clone();
+        self.zoom_out.connect_clicked(move |_| {
+            if let Some(page) = this.active_page() {
+                page.set_zoom(page.zoom.get() - 1);
+            }
+        });
+
+        let this = self.clone();
+        self.zoom_normal.connect_clicked(move |_| {
+            if let Some(page) = this.active_page() {
+                page.set_zoom(0);
+            }
         });
 
         let this = self.clone();
@@ -646,6 +686,7 @@ impl MainWindow {
             if let Some(page) = this.active_page() {
                 page.start_search(entry.text().to_string());
             }
+            this.search_popover.popdown();
         });
 
         let this = self.clone();
@@ -711,8 +752,14 @@ impl MainWindow {
             &self.up,
             &self.home,
             &self.search_button,
+            &self.zoom_in,
+            &self.zoom_out,
+            &self.zoom_normal,
         ] {
             button.set_visible(config.show_toolbar);
+        }
+        if !config.show_toolbar {
+            self.search_popover.popdown();
         }
         self.notebook
             .set_show_tabs(config.show_tabs || self.pages.borrow().len() > 1);
@@ -834,14 +881,13 @@ impl MainWindow {
     }
 
     fn show_search(&self) {
-        self.search_entry.show();
-        self.search_revealer.set_reveal_child(true);
+        self.search_popover.popup();
         self.search_entry.grab_focus();
         self.search_entry.select_region(0, -1);
     }
 
     fn hide_search(&self) {
-        self.search_revealer.set_reveal_child(false);
+        self.search_popover.popdown();
         if let Some(page) = self.active_page() {
             page.search_mode.set(false);
             page.search_pattern.borrow_mut().take();
@@ -1196,6 +1242,24 @@ impl MainWindow {
         }
         if control && key == keyname::f {
             self.show_search();
+            return glib::Propagation::Stop;
+        }
+        if control && (key == keyname::plus || key == keyname::equal || key == keyname::KP_Add) {
+            if let Some(page) = self.active_page() {
+                page.set_zoom(page.zoom.get() + 1);
+            }
+            return glib::Propagation::Stop;
+        }
+        if control && (key == keyname::minus || key == keyname::KP_Subtract) {
+            if let Some(page) = self.active_page() {
+                page.set_zoom(page.zoom.get() - 1);
+            }
+            return glib::Propagation::Stop;
+        }
+        if control && (key == keyname::_0 || key == keyname::KP_0) {
+            if let Some(page) = self.active_page() {
+                page.set_zoom(0);
+            }
             return glib::Propagation::Stop;
         }
         if control && key == keyname::q {
@@ -1568,6 +1632,7 @@ struct BrowserPage {
     hidden: Rc<Cell<bool>>,
     sort: Rc<Cell<SortOptions>>,
     view_mode: Rc<Cell<ViewMode>>,
+    zoom: Rc<Cell<i32>>,
     cancel: Rc<RefCell<Option<ScanCancellation>>>,
     generation: Rc<Cell<u64>>,
     entries: Rc<RefCell<Vec<FileEntry>>>,
@@ -1594,6 +1659,9 @@ impl BrowserPage {
         let hidden = Rc::new(Cell::new(false));
         let sort = Rc::new(Cell::new(config.sort));
         let view_mode = Rc::new(Cell::new(config.view_mode));
+        let zoom = Rc::new(Cell::new(
+            config.icon_zoom.clamp(ICON_ZOOM_MIN, ICON_ZOOM_MAX),
+        ));
         let path = Rc::new(RefCell::new(initial));
         let history = Rc::new(RefCell::new(Vec::new()));
         let history_index = Rc::new(Cell::new(0));
@@ -1689,6 +1757,7 @@ impl BrowserPage {
             hidden,
             sort,
             view_mode,
+            zoom,
             cancel,
             generation,
             entries,
@@ -2139,8 +2208,10 @@ impl BrowserPage {
             &self.state,
             entry,
             self.view_mode.get() == ViewMode::Thumbnail,
+            self.icon_px(),
+            self.thumbnail_px(),
         );
-        let list_icon = load_list_icon(&self.state, entry);
+        let list_icon = load_list_icon(&self.state, entry, self.list_icon_px());
         let name = entry.name.to_string_lossy().into_owned();
         let uri = bookmarks::path_to_uri(&entry.path);
         let size = if entry.is_directory {
@@ -2265,16 +2336,52 @@ impl BrowserPage {
         }
     }
 
+    fn icon_px(&self) -> i32 {
+        let base = if self.view_mode.get() == ViewMode::Thumbnail {
+            THUMB_VIEW_ICON_PX
+        } else {
+            ICON_VIEW_PX
+        };
+        (base + self.zoom.get() * ICON_ZOOM_STEP).clamp(24, 240)
+    }
+
+    fn thumbnail_px(&self) -> i32 {
+        (THUMB_VIEW_IMAGE_PX + self.zoom.get() * ICON_ZOOM_STEP * 2).clamp(64, 480)
+    }
+
+    fn list_icon_px(&self) -> i32 {
+        (LIST_ICON_PX + self.zoom.get() * 4).clamp(12, 48)
+    }
+
+    fn item_width(&self) -> i32 {
+        if self.view_mode.get() == ViewMode::Thumbnail {
+            let padding = THUMB_VIEW_ITEM_WIDTH - THUMB_VIEW_IMAGE_PX;
+            (self.thumbnail_px() + padding).clamp(112, 512)
+        } else {
+            let padding = ICON_VIEW_ITEM_WIDTH - ICON_VIEW_PX;
+            (self.icon_px() + padding).clamp(64, 320)
+        }
+    }
+
+    fn set_zoom(&self, zoom: i32) {
+        let zoom = zoom.clamp(ICON_ZOOM_MIN, ICON_ZOOM_MAX);
+        if self.zoom.get() == zoom {
+            return;
+        }
+        self.zoom.set(zoom);
+        self.state.config.borrow_mut().icon_zoom = zoom;
+        self.state.save_config();
+        self.apply_view_mode();
+        let entries = self.entries.borrow().clone();
+        let extra = self.status_extra.borrow().clone();
+        self.apply_entries(entries, extra);
+    }
+
     fn apply_view_mode(&self) {
         let mode = self.view_mode.get();
         if mode == ViewMode::Icon || mode == ViewMode::Thumbnail {
             self.stack.set_visible_child_name("icons");
-            self.icon_view
-                .set_item_width(if mode == ViewMode::Thumbnail {
-                    THUMB_VIEW_ITEM_WIDTH
-                } else {
-                    ICON_VIEW_ITEM_WIDTH
-                });
+            self.icon_view.set_item_width(self.item_width());
         } else {
             self.stack.set_visible_child_name("list");
         }
@@ -2530,52 +2637,53 @@ fn load_theme_icon(theme: &gtk::IconTheme, name: &str, size: i32) -> Option<gdk_
         .flatten()
 }
 
-fn load_icon(state: &AppState, entry: &FileEntry, thumbnail: bool) -> gdk_pixbuf::Pixbuf {
+fn load_icon(
+    state: &AppState,
+    entry: &FileEntry,
+    thumbnail: bool,
+    icon_px: i32,
+    thumbnail_px: i32,
+) -> gdk_pixbuf::Pixbuf {
     if thumbnail && !entry.is_directory && is_image(&entry.path) {
         let cached = state
             .thumbnail_cache
             .borrow()
             .get(&entry.path)
-            .filter(|(modified, _)| *modified == entry.modified)
-            .map(|(_, pixbuf)| pixbuf.clone());
+            .filter(|(modified, size, _)| *modified == entry.modified && *size == thumbnail_px)
+            .map(|(_, _, pixbuf)| pixbuf.clone());
         if let Some(pixbuf) = cached {
             return pixbuf;
         }
-        if let Ok(pixbuf) = gdk_pixbuf::Pixbuf::from_file_at_scale(
-            &entry.path,
-            THUMB_VIEW_IMAGE_PX,
-            THUMB_VIEW_IMAGE_PX,
-            true,
-        ) {
+        if let Ok(pixbuf) =
+            gdk_pixbuf::Pixbuf::from_file_at_scale(&entry.path, thumbnail_px, thumbnail_px, true)
+        {
             let mut cache = state.thumbnail_cache.borrow_mut();
             if cache.len() >= 512 {
                 cache.clear();
             }
-            cache.insert(entry.path.clone(), (entry.modified, pixbuf.clone()));
+            cache.insert(
+                entry.path.clone(),
+                (entry.modified, thumbnail_px, pixbuf.clone()),
+            );
             return pixbuf;
         }
     }
     let name = icon_name_for(entry);
-    let size = if thumbnail {
-        THUMB_VIEW_ICON_PX
-    } else {
-        ICON_VIEW_PX
-    };
+    let theme = &state.icon_theme;
+    load_theme_icon(theme, name, icon_px)
+        .or_else(|| load_theme_icon(theme, "text-x-generic", icon_px))
+        .or_else(|| load_theme_icon(theme, "folder", icon_px))
+        .unwrap_or_else(|| blank_pixbuf(icon_px))
+}
+
+/// Small icon for the detailed list view, so rows are not 64px tall.
+fn load_list_icon(state: &AppState, entry: &FileEntry, size: i32) -> gdk_pixbuf::Pixbuf {
+    let name = icon_name_for(entry);
     let theme = &state.icon_theme;
     load_theme_icon(theme, name, size)
         .or_else(|| load_theme_icon(theme, "text-x-generic", size))
         .or_else(|| load_theme_icon(theme, "folder", size))
         .unwrap_or_else(|| blank_pixbuf(size))
-}
-
-/// Small icon for the detailed list view, so rows are not 64px tall.
-fn load_list_icon(state: &AppState, entry: &FileEntry) -> gdk_pixbuf::Pixbuf {
-    let name = icon_name_for(entry);
-    let theme = &state.icon_theme;
-    load_theme_icon(theme, name, LIST_ICON_PX)
-        .or_else(|| load_theme_icon(theme, "text-x-generic", LIST_ICON_PX))
-        .or_else(|| load_theme_icon(theme, "folder", LIST_ICON_PX))
-        .unwrap_or_else(|| blank_pixbuf(LIST_ICON_PX))
 }
 
 fn blank_pixbuf(size: i32) -> gdk_pixbuf::Pixbuf {
