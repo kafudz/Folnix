@@ -21,7 +21,7 @@ application; **Partial** = a useful subset exists; **Open** = not implemented.
 | `pref.c` | `ui.rs` (`show_preferences_dialog`) | Partial | tabbed preference pages and desktop preferences |
 | `single-inst.c` | `ipc.rs`, `ui.rs` | Core | peer lifecycle parity and broader request coverage |
 | `connect-server.c` | remote VFS module (planned) | Open | SFTP/SMB/FTP credentials and network locations |
-| File view / libfm | `model.rs`, `ops.rs`, `ui.rs` | Partial | DnD/XDS, libfm MIME actions, permissions UI, full thumbnail cache |
+| File view / libfm | `model.rs`, `ops.rs`, `ui.rs` | Partial | DnD/XDS, libfm MIME actions, full permissions editor, full thumbnail cache |
 | Search | `search.rs`, `ui.rs` | Core | recursive search UI, cancellation, result activation |
 | Trash | `trash.rs`, `ui.rs` | Core | freedesktop.org Trash, cross-filesystem moves, restore, empty |
 | Bookmarks | `bookmarks.rs`, `ui.rs` | Core | GTK bookmark file read/write and sidebar integration |
@@ -50,7 +50,8 @@ scoped CSS for the fourth.
 - Sidebar places and GTK bookmarks.
 - Asynchronous scans with stale-result rejection and idle batching.
 - Copy, cut, paste, rename, new folder, Trash, restore, permanent delete,
-  properties, empty Trash, hidden-file toggle, sorting, and preferences.
+  properties (including an executable-bit toggle for scripts and AppImages),
+  empty Trash, hidden-file toggle, sorting, and preferences.
 - Single-instance forwarding for paths, `--new-win`, `--find-files`,
   `--desktop`, `--desktop-off`, `--desktop-pref`, and wallpaper options.
 - Minimal desktop window with `~/Desktop` items and a wallpaper background.
@@ -65,7 +66,7 @@ scoped CSS for the fourth.
    keyboard actions, menus, toolbar, preferences.
 4. **File-view parity** — in progress: icon/details/thumbnail modes done;
    DnD with replace/skip conflict prompts and drop-target marking done; XDS,
-   MIME actions, permissions, and a thumbnail cache remain.
+   MIME actions, a full permissions editor, and a thumbnail cache remain.
 5. **Desktop and devices** — partial: basic desktop window and wallpaper;
    icon positions, monitor layouts, volume monitoring remain.
 6. **Integration and release** — in progress: local single-instance dispatch

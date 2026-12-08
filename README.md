@@ -29,7 +29,9 @@ Implemented:
   copy, cut, paste into the clicked folder, rename, new folder, move to Trash,
   permanent delete, empty Trash, properties, reload, hidden files, sorting,
   view mode, zoom in/out/normal, search, and preferences. Pasting a name that
-  already exists replaces the destination.
+  already exists replaces the destination. For shell scripts and AppImages the
+  Properties dialog offers an “Allow executing file as program” checkbox that
+  applies the executable bit immediately.
 - Drag and drop: drag files or folders onto a folder in the view or a Places
   entry to move them; drop onto Trash to move them into Trash. The folder under
   the drag pointer is marked as the drop target. Files dragged in from other
