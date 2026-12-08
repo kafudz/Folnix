@@ -71,14 +71,14 @@ const DND_TARGET_INFO: u32 = 0;
 /// Icon sizes in pixels.  Icon view uses large icons, thumbnail view uses
 /// even larger ones, and the compact list/sidebar keep small icons so rows
 /// stay tight.
-const ICON_VIEW_PX: i32 = 96;
+const ICON_VIEW_PX: i32 = 72;
 // GtkIconView treats this as a layout hint: the pixbuf's minimum size keeps
 // cells large enough for the icon while the smaller hint packs columns closer.
-const ICON_VIEW_ITEM_WIDTH: i32 = 64;
-const THUMB_VIEW_ICON_PX: i32 = 112;
-const THUMB_VIEW_IMAGE_PX: i32 = 192;
-const LIST_ICON_PX: i32 = 22;
-const SIDEBAR_ICON_PX: i32 = 24;
+const ICON_VIEW_ITEM_WIDTH: i32 = 56;
+const THUMB_VIEW_ICON_PX: i32 = 96;
+const THUMB_VIEW_IMAGE_PX: i32 = 160;
+const LIST_ICON_PX: i32 = 18;
+const SIDEBAR_ICON_PX: i32 = 20;
 const ICON_ZOOM_MIN: i32 = -4;
 const ICON_ZOOM_MAX: i32 = 4;
 const ICON_ZOOM_STEP: i32 = 16;
