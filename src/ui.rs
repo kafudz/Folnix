@@ -106,6 +106,13 @@ headerbar button {
 #pcmanfm-sidebar treeview:hover {
     background-color: alpha(@theme_fg_color, 0.06);
 }
+#pcmanfm-sidebar treeview.view:selected,
+#pcmanfm-sidebar treeview.view:selected:focus,
+#pcmanfm-sidebar treeview:selected,
+#pcmanfm-sidebar treeview:selected:focus {
+    background-color: shade(@theme_bg_color, 0.5);
+    color: @theme_fg_color;
+}
 #pcmanfm-status {
     min-height: 24px;
     padding: 1px 8px;
@@ -113,7 +120,7 @@ headerbar button {
     color: @theme_fg_color;
 }
 .icon-view {
-    padding: 2px;
+    padding: 4px;
 }
 "#;
 
@@ -867,6 +874,7 @@ impl MainWindow {
                 page.update_title();
             }
         }
+        self.sync_sidebar_selection();
         self.update_navigation_buttons();
         self.apply_config_visibility();
     }
@@ -971,6 +979,36 @@ impl MainWindow {
                 "folder-bookmark",
             );
         }
+        drop(bookmarks);
+        self.sync_sidebar_selection();
+    }
+
+    /// Highlight the sidebar entry matching the active folder, if any.
+    fn sync_sidebar_selection(&self) {
+        let Some(page) = self.active_page() else {
+            return;
+        };
+        let uri = bookmarks::path_to_uri(&page.path.borrow());
+        let count = self.sidebar_store.iter_n_children(None);
+        for index in 0..count.max(0) {
+            let Some(iter) = self.sidebar_store.iter_nth_child(None, index) else {
+                break;
+            };
+            if self
+                .sidebar_store
+                .value(&iter, 2)
+                .get::<String>()
+                .ok()
+                .as_deref()
+                == Some(uri.as_str())
+            {
+                if let Some(path) = self.sidebar_store.path(&iter) {
+                    self.sidebar.selection().select_path(&path);
+                }
+                return;
+            }
+        }
+        self.sidebar.selection().unselect_all();
     }
 
     fn show_main_menu(&self, button: &Button) {
@@ -1716,11 +1754,11 @@ impl BrowserPage {
         icon_view.set_pixbuf_column(ICON_COLUMN);
         icon_view.set_selection_mode(SelectionMode::Multiple);
         icon_view.set_item_width(ICON_VIEW_ITEM_WIDTH);
-        icon_view.set_item_padding(2);
-        icon_view.set_spacing(2);
-        icon_view.set_row_spacing(4);
-        icon_view.set_column_spacing(4);
-        gtk::prelude::WidgetExt::set_margin(&icon_view, 2);
+        icon_view.set_item_padding(4);
+        icon_view.set_spacing(4);
+        icon_view.set_row_spacing(8);
+        icon_view.set_column_spacing(8);
+        gtk::prelude::WidgetExt::set_margin(&icon_view, 6);
         icon_view.set_activate_on_single_click(config.single_click);
         icon_view.style_context().add_class("icon-view");
 
@@ -2067,6 +2105,9 @@ impl BrowserPage {
         if self.is_active.get() {
             self.sync_location();
             self.update_disk_space();
+            if let Some(main) = self.main_window() {
+                main.sync_sidebar_selection();
+            }
         }
 
         if record_history {
