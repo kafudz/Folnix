@@ -505,13 +505,6 @@ impl MainWindow {
         sidebar_scroll.set_shadow_type(ShadowType::None);
         sidebar_scroll.add(&sidebar);
         let sidebar_box = GtkBox::new(Orientation::Vertical, 0);
-        let sidebar_title = Label::new(Some("Places"));
-        sidebar_title.set_halign(Align::Start);
-        sidebar_title.set_margin_start(10);
-        sidebar_title.set_margin_top(6);
-        sidebar_title.set_margin_bottom(4);
-        sidebar_title.style_context().add_class("dim-label");
-        sidebar_box.pack_start(&sidebar_title, false, false, 0);
         sidebar_box.pack_start(&sidebar_scroll, true, true, 0);
 
         let notebook = Notebook::new();
@@ -2478,11 +2471,11 @@ impl BrowserPage {
         match disk_space(path.as_path()) {
             Some((free, total)) => {
                 self.disk_status
-                    .set_text(&format!("{} free", format_size(free)));
+                    .set_text(&format!("{} free", format_gb(free)));
                 self.disk_status.set_tooltip_text(Some(&format!(
                     "{} free of {}",
-                    format_size(free),
-                    format_size(total)
+                    format_gb(free),
+                    format_gb(total)
                 )));
             }
             None => {
@@ -2773,17 +2766,23 @@ fn type_description(entry: &FileEntry) -> String {
 }
 
 fn format_size(size: u64) -> String {
-    if size < 1024 {
-        return format!("{size} B");
-    }
-    let units = ["KiB", "MiB", "GiB", "TiB", "PiB"];
+    let units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
     let mut value = size as f64;
     let mut unit = 0usize;
     while value >= 1024.0 && unit + 1 < units.len() {
         value /= 1024.0;
         unit += 1;
     }
-    format!("{value:.1} {}", units[unit])
+    if unit == 0 {
+        format!("{size} B")
+    } else {
+        format!("{value:.1} {}", units[unit])
+    }
+}
+
+/// Disk space is shown in decimal gigabytes.
+fn format_gb(size: u64) -> String {
+    format!("{:.1} GB", size as f64 / 1_000_000_000.0)
 }
 
 /// Return `(free, total)` bytes for the filesystem containing `path`.
@@ -3238,5 +3237,19 @@ fn dispatch_ipc_request(state: &AppState, request: IpcRequest) {
         if let Some(window) = state.last_window() {
             window.show_search();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_sizes_with_correct_units() {
+        assert_eq!(format_size(999), "999 B");
+        assert_eq!(format_size(1536), "1.5 KiB");
+        assert_eq!(format_size(1024 * 1024), "1.0 MiB");
+        assert_eq!(format_size(395_821_907_968), "368.6 GiB");
+        assert_eq!(format_gb(395_821_907_968), "395.8 GB");
     }
 }
