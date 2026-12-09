@@ -437,7 +437,6 @@ struct MainWindow {
     back: Button,
     forward: Button,
     up: Button,
-    home: Button,
     location: Entry,
     menu_button: Button,
     search_button: Button,
@@ -496,11 +495,9 @@ impl MainWindow {
         let back = toolbar_button("go-previous-symbolic", "Back (Alt+Left)");
         let forward = toolbar_button("go-next-symbolic", "Forward (Alt+Right)");
         let up = toolbar_button("go-up-symbolic", "Up (Alt+Up)");
-        let home = toolbar_button("go-home-symbolic", "Home");
         header.pack_start(&back);
         header.pack_start(&forward);
         header.pack_start(&up);
-        header.pack_start(&home);
 
         let search_button = toolbar_button("edit-find-symbolic", "Find files (Ctrl+F)");
         let search_entry = SearchEntry::new();
@@ -511,7 +508,9 @@ impl MainWindow {
         search_popover.set_position(gtk::PositionType::Bottom);
         search_popover.add(&search_entry);
         search_entry.show_all();
-        header.pack_end(&search_button);
+        // Find Files sits with the navigation buttons, left of the
+        // address bar (instead of at the far right of the header).
+        header.pack_start(&search_button);
 
         let sidebar_store = ListStore::new(&[
             gdk_pixbuf::Pixbuf::static_type(),
@@ -623,7 +622,6 @@ impl MainWindow {
             back,
             forward,
             up,
-            home,
             location,
             menu_button,
             search_button,
@@ -671,13 +669,6 @@ impl MainWindow {
         self.up.connect_clicked(move |_| {
             if let Some(page) = this.active_page() {
                 page.go_up();
-            }
-        });
-
-        let this = self.clone();
-        self.home.connect_clicked(move |_| {
-            if let Some(page) = this.active_page() {
-                page.navigate_to(PathBuf::from("~"), true);
             }
         });
 
@@ -1127,13 +1118,7 @@ impl MainWindow {
         }
         self.location.set_visible(config.show_location_bar);
         self.status_bar.set_visible(config.show_statusbar);
-        for button in [
-            &self.back,
-            &self.forward,
-            &self.up,
-            &self.home,
-            &self.search_button,
-        ] {
+        for button in [&self.back, &self.forward, &self.up, &self.search_button] {
             button.set_visible(config.show_toolbar);
         }
         if !config.show_toolbar {
