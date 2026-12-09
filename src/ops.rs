@@ -5,6 +5,7 @@
 
 use std::{
     fs, io,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -15,6 +16,17 @@ pub enum ExistingTarget {
 }
 
 pub fn copy_path(source: &Path, destination: &Path, policy: ExistingTarget) -> io::Result<()> {
+    copy_path_with_progress(source, destination, policy, &mut |_| {})
+}
+
+/// Like [`copy_path`], but reports cumulative bytes copied via `progress`
+/// (delta per call) so callers can show transfer progress.
+pub fn copy_path_with_progress(
+    source: &Path,
+    destination: &Path,
+    policy: ExistingTarget,
+    progress: &mut dyn FnMut(u64),
+) -> io::Result<()> {
     let source_meta = fs::symlink_metadata(source)?;
     ensure_not_nested_copy(source, destination, &source_meta)?;
 
@@ -45,10 +57,15 @@ pub fn copy_path(source: &Path, destination: &Path, policy: ExistingTarget) -> i
         }
     }
 
-    copy_entry(source, destination, &source_meta)
+    copy_entry_with_progress(source, destination, &source_meta, progress)
 }
 
-fn copy_entry(source: &Path, destination: &Path, metadata: &fs::Metadata) -> io::Result<()> {
+fn copy_entry_with_progress(
+    source: &Path,
+    destination: &Path,
+    metadata: &fs::Metadata,
+    progress: &mut dyn FnMut(u64),
+) -> io::Result<()> {
     let file_type = metadata.file_type();
 
     if file_type.is_symlink() {
@@ -60,12 +77,12 @@ fn copy_entry(source: &Path, destination: &Path, metadata: &fs::Metadata) -> io:
             let child = child?;
             let child_destination = destination.join(child.file_name());
             let child_meta = fs::symlink_metadata(child.path())?;
-            copy_entry(&child.path(), &child_destination, &child_meta)?;
+            copy_entry_with_progress(&child.path(), &child_destination, &child_meta, progress)?;
         }
         fs::set_permissions(destination, metadata.permissions())?;
         Ok(())
     } else if file_type.is_file() {
-        fs::copy(source, destination)?;
+        copy_file_counted(source, destination, progress)?;
         fs::set_permissions(destination, metadata.permissions())
     } else {
         Err(io::Error::new(
@@ -73,6 +90,49 @@ fn copy_entry(source: &Path, destination: &Path, metadata: &fs::Metadata) -> io:
             "unsupported filesystem entry type",
         ))
     }
+}
+
+/// `fs::copy` with byte-count reporting for transfer progress.
+fn copy_file_counted(
+    source: &Path,
+    destination: &Path,
+    progress: &mut dyn FnMut(u64),
+) -> io::Result<()> {
+    let mut reader = fs::File::open(source)?;
+    let mut writer = fs::File::create(destination)?;
+    let mut buffer = vec![0u8; 128 * 1024];
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        writer.write_all(&buffer[..read])?;
+        progress(read as u64);
+    }
+    Ok(())
+}
+
+/// Total file bytes under `root` (symlinks contribute 0), for reporting a
+/// completed rename as progress.
+fn tree_bytes(root: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+                if let Ok(entries) = fs::read_dir(&path) {
+                    for entry in entries.flatten() {
+                        stack.push(entry.path());
+                    }
+                }
+            }
+            Ok(metadata) if !metadata.file_type().is_symlink() => {
+                total = total.saturating_add(metadata.len());
+            }
+            _ => {}
+        }
+    }
+    total
 }
 
 #[cfg(unix)]
@@ -128,6 +188,18 @@ fn ensure_not_nested_copy(
 }
 
 pub fn move_path(source: &Path, destination: &Path, policy: ExistingTarget) -> io::Result<()> {
+    move_path_with_progress(source, destination, policy, &mut |_| {})
+}
+
+/// Like [`move_path`], but reports copied bytes via `progress` when the move
+/// falls back to copy-then-remove, and the entry's full size after an
+/// instant rename.
+pub fn move_path_with_progress(
+    source: &Path,
+    destination: &Path,
+    policy: ExistingTarget,
+    progress: &mut dyn FnMut(u64),
+) -> io::Result<()> {
     if path_exists(destination)? {
         match policy {
             ExistingTarget::Refuse => {
@@ -152,9 +224,15 @@ pub fn move_path(source: &Path, destination: &Path, policy: ExistingTarget) -> i
         }
     }
     match fs::rename(source, destination) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            let bytes = tree_bytes(destination);
+            if bytes > 0 {
+                progress(bytes);
+            }
+            Ok(())
+        }
         Err(error) if error.raw_os_error() == Some(18) => {
-            copy_path(source, destination, ExistingTarget::Replace)?;
+            copy_path_with_progress(source, destination, ExistingTarget::Replace, progress)?;
             remove_path(source)
         }
         Err(error) => Err(error),
@@ -239,6 +317,42 @@ mod tests {
             io::ErrorKind::InvalidInput
         );
         assert_eq!(fs::read(&src).unwrap(), b"safe copy");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn copy_progress_reports_all_bytes() {
+        let dir = temp_dir();
+        let source = dir.join("tree");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("a.bin"), vec![7u8; 300_000]).unwrap();
+        let sub = source.join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("b.txt"), b"hello").unwrap();
+
+        let destination = dir.join("tree-copy");
+        let mut reported = 0u64;
+        copy_path_with_progress(
+            &source,
+            &destination,
+            ExistingTarget::Refuse,
+            &mut |bytes| reported += bytes,
+        )
+        .unwrap();
+        assert_eq!(reported, 300_005);
+        assert_eq!(fs::read(destination.join("a.bin")).unwrap().len(), 300_000);
+
+        let mut reported = 0u64;
+        move_path_with_progress(
+            &destination,
+            &dir.join("tree-moved"),
+            ExistingTarget::Refuse,
+            &mut |bytes| reported += bytes,
+        )
+        .unwrap();
+        assert_eq!(reported, 300_005);
+        assert!(dir.join("tree-moved").join("sub/b.txt").exists());
+
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -36,7 +36,9 @@ Implemented:
   delete permanently, restore/empty Trash when inside Trash, properties, reload,
   hidden files, sorting, view mode, zoom in/out/normal, search, and preferences.
   Properties shows the recursive size and item count of folders.
-  Pasting a name that already exists replaces the destination. For shell scripts
+  Pasting a name that already exists replaces the destination. Copy, paste,
+  and drag-and-drop transfers show live progress in the status bar (current
+  item, percentage, and a progress bar) while running. For shell scripts
   and AppImages the Properties dialog offers an “Allow executing file as program”
   checkbox that applies the executable bit immediately.
 - Right-clicking empty space opens folder actions: new file, new folder, open

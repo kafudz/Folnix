@@ -439,6 +439,7 @@ struct MainWindow {
     pane: Paned,
     status_bar: GtkBox,
     volume_monitor: gio::VolumeMonitor,
+    transfer_bar: gtk::ProgressBar,
 }
 
 impl MainWindow {
@@ -559,9 +560,15 @@ impl MainWindow {
         disk_status.set_ellipsize(pango::EllipsizeMode::End);
         disk_status.set_widget_name("pcmanfm-disk-status");
         disk_status.style_context().add_class("dim-label");
+        let transfer_bar = gtk::ProgressBar::new();
+        transfer_bar.set_show_text(true);
+        transfer_bar.set_visible(false);
+        transfer_bar.set_size_request(180, -1);
+
         let status_bar = GtkBox::new(Orientation::Horizontal, 0);
         status_bar.set_widget_name("pcmanfm-statusbar");
         status_bar.pack_start(&status, true, true, 0);
+        status_bar.pack_start(&transfer_bar, false, false, 6);
         status_bar.pack_end(&disk_status, false, false, 0);
 
         let content = GtkBox::new(Orientation::Vertical, 0);
@@ -592,11 +599,15 @@ impl MainWindow {
             pane,
             status_bar,
             volume_monitor: gio::VolumeMonitor::get(),
+            transfer_bar,
         };
 
         main_window.connect_signals();
         main_window.load_sidebar();
         main_window.window.show_all();
+        // show_all() unhides every descendant; the transfer bar must start
+        // (and stay) hidden until an operation actually runs.
+        main_window.transfer_bar.set_visible(false);
         main_window.apply_config_visibility();
         main_window
     }
@@ -1081,6 +1092,7 @@ impl MainWindow {
             self.window.clone(),
             self.status.clone(),
             self.disk_status.clone(),
+            self.transfer_bar.clone(),
             self.location.clone(),
             path.clone(),
         );
@@ -1917,27 +1929,55 @@ impl MainWindow {
         if cut {
             self.state.clipboard.borrow_mut().paths.clear();
         }
-        page.spawn_operation(if cut { "Moving…" } else { "Copying…" }, move || {
-            let mut copied = 0usize;
-            for source in paths {
-                if source.parent() == Some(destination.as_path()) {
-                    continue;
-                }
-                let name = source
-                    .file_name()
-                    .ok_or_else(|| format!("{} has no file name", source.display()))?;
-                let candidate = destination.join(name);
-                if cut {
-                    ops::move_path(&source, &candidate, ExistingTarget::Replace)
+        let total_bytes: u64 = paths
+            .iter()
+            .filter(|source| source.parent() != Some(destination.as_path()))
+            .map(|source| transfer_source_bytes(source))
+            .sum();
+        page.spawn_operation_with_progress(
+            if cut { "Moving" } else { "Copying" },
+            total_bytes,
+            move |progress| {
+                let mut done = 0u64;
+                let mut copied = 0usize;
+                for source in paths {
+                    if source.parent() == Some(destination.as_path()) {
+                        continue;
+                    }
+                    let name = source
+                        .file_name()
+                        .ok_or_else(|| format!("{} has no file name", source.display()))?;
+                    let display = name.to_string_lossy().into_owned();
+                    progress(done, &display);
+                    let candidate = destination.join(name);
+                    if cut {
+                        ops::move_path_with_progress(
+                            &source,
+                            &candidate,
+                            ExistingTarget::Replace,
+                            &mut |bytes| {
+                                done += bytes;
+                                progress(done, &display);
+                            },
+                        )
                         .map_err(|error| error.to_string())?;
-                } else {
-                    ops::copy_path(&source, &candidate, ExistingTarget::Replace)
+                    } else {
+                        ops::copy_path_with_progress(
+                            &source,
+                            &candidate,
+                            ExistingTarget::Replace,
+                            &mut |bytes| {
+                                done += bytes;
+                                progress(done, &display);
+                            },
+                        )
                         .map_err(|error| error.to_string())?;
+                    }
+                    copied += 1;
                 }
-                copied += 1;
-            }
-            Ok(format!("{} item(s) pasted", copied))
-        });
+                Ok(format!("{} item(s) pasted", copied))
+            },
+        );
     }
 
     fn delete_selection(&self, permanent: bool) {
@@ -2259,6 +2299,7 @@ struct BrowserPage {
     is_active: Rc<Cell<bool>>,
     status: Label,
     disk_status: Label,
+    transfer_bar: gtk::ProgressBar,
     tab_label: Label,
 }
 
@@ -2268,6 +2309,7 @@ impl BrowserPage {
         window: ApplicationWindow,
         status: Label,
         disk_status: Label,
+        transfer_bar: gtk::ProgressBar,
         location: Entry,
         initial: PathBuf,
     ) -> Self {
@@ -2400,6 +2442,7 @@ impl BrowserPage {
             is_active,
             status,
             disk_status,
+            transfer_bar,
             tab_label,
         };
         page.connect_signals();
@@ -3586,6 +3629,26 @@ impl BrowserPage {
         }
     }
 
+    /// Show transfer progress (text + determinate bar, or pulsing when
+    /// `fraction` is None) in the shared status bar.
+    fn show_transfer(&self, text: &str, fraction: Option<f64>) {
+        if self.is_active.get() {
+            self.transfer_bar.set_visible(true);
+            match fraction {
+                Some(fraction) => self.transfer_bar.set_fraction(fraction.clamp(0.0, 1.0)),
+                None => self.transfer_bar.pulse(),
+            }
+            self.transfer_bar.set_text(Some(text));
+            self.set_status(text);
+        }
+    }
+
+    fn hide_transfer(&self) {
+        self.transfer_bar.set_visible(false);
+        self.transfer_bar.set_fraction(0.0);
+        self.transfer_bar.set_text(None);
+    }
+
     fn show_status(&self) {
         self.update_status();
     }
@@ -3771,29 +3834,60 @@ impl BrowserPage {
             return;
         }
 
-        self.spawn_operation(if copy { "Copying…" } else { "Moving…" }, move || {
-            let mut count = 0usize;
-            for transfer in transfers {
-                let policy = if transfer.replace {
-                    ExistingTarget::Replace
-                } else {
-                    ExistingTarget::Refuse
-                };
-                if copy {
-                    ops::copy_path(&transfer.source, &transfer.target, policy)
+        let total_bytes: u64 = transfers
+            .iter()
+            .map(|transfer| transfer_source_bytes(&transfer.source))
+            .sum();
+        self.spawn_operation_with_progress(
+            if copy { "Copying" } else { "Moving" },
+            total_bytes,
+            move |progress| {
+                let mut done = 0u64;
+                let mut count = 0usize;
+                for transfer in transfers {
+                    let policy = if transfer.replace {
+                        ExistingTarget::Replace
+                    } else {
+                        ExistingTarget::Refuse
+                    };
+                    let display = transfer
+                        .source
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| transfer.target.to_string_lossy().into_owned());
+                    progress(done, &display);
+                    if copy {
+                        ops::copy_path_with_progress(
+                            &transfer.source,
+                            &transfer.target,
+                            policy,
+                            &mut |bytes| {
+                                done += bytes;
+                                progress(done, &display);
+                            },
+                        )
                         .map_err(|error| error.to_string())?;
-                } else {
-                    ops::move_path(&transfer.source, &transfer.target, policy)
+                    } else {
+                        ops::move_path_with_progress(
+                            &transfer.source,
+                            &transfer.target,
+                            policy,
+                            &mut |bytes| {
+                                done += bytes;
+                                progress(done, &display);
+                            },
+                        )
                         .map_err(|error| error.to_string())?;
+                    }
+                    count += 1;
                 }
-                count += 1;
-            }
-            Ok(if copy {
-                format!("{count} item(s) copied")
-            } else {
-                format!("{count} item(s) moved")
-            })
-        });
+                Ok(if copy {
+                    format!("{count} item(s) copied")
+                } else {
+                    format!("{count} item(s) moved")
+                })
+            },
+        );
     }
 
     fn spawn_operation<F>(&self, label: &str, operation: F)
@@ -3825,6 +3919,80 @@ impl BrowserPage {
             let _ = sender.send(operation());
         });
     }
+
+    /// Like [`Self::spawn_operation`], but the worker reports byte progress
+    /// (cumulative done bytes + current item name) so the status bar can
+    /// show a live transfer percentage. Reports are throttled to at most
+    /// one per MiB (plus one per item change).
+    fn spawn_operation_with_progress<F>(&self, label: &str, total_bytes: u64, operation: F)
+    where
+        F: FnOnce(&(dyn Fn(u64, &str) + Send + Sync)) -> Result<String, String> + Send + 'static,
+    {
+        self.show_transfer(&format!("{label}…"), Some(0.0));
+        let page = self.clone();
+        let label = label.to_owned();
+        let (sender, receiver) = glib::MainContext::channel(glib::Priority::DEFAULT);
+        receiver.attach(None, move |event: TransferEvent| match event {
+            TransferEvent::Progress(done, name) => {
+                let (text, fraction) = if total_bytes > 0 {
+                    let fraction = done as f64 / total_bytes as f64;
+                    (
+                        format!(
+                            "{label} {name} — {:.0}%",
+                            (fraction * 100.0).clamp(0.0, 100.0)
+                        ),
+                        Some(fraction),
+                    )
+                } else {
+                    (format!("{label} {name}…"), None)
+                };
+                page.show_transfer(&text, fraction);
+                glib::ControlFlow::Continue
+            }
+            TransferEvent::Done(result) => {
+                page.hide_transfer();
+                match result {
+                    Ok(message) => {
+                        page.set_status(&message);
+                        page.reload();
+                        if let Some(main) = page.main_window() {
+                            main.rebuild_sidebar();
+                        }
+                    }
+                    Err(error) => {
+                        page.set_status("Operation failed");
+                        show_error(Some(&page.window), &error);
+                    }
+                }
+                glib::ControlFlow::Break
+            }
+        });
+        thread::spawn(move || {
+            let last = std::sync::Arc::new(std::sync::Mutex::new((0u64, String::new())));
+            let progress = {
+                let sender = sender.clone();
+                let last = std::sync::Arc::clone(&last);
+                move |done: u64, name: &str| {
+                    let mut last = last.lock().unwrap();
+                    let advanced =
+                        done >= last.0.saturating_add(1024 * 1024) || done >= total_bytes;
+                    if name != last.1 || advanced {
+                        *last = (done, name.to_owned());
+                        let _ = sender.send(TransferEvent::Progress(done, name.to_owned()));
+                    }
+                }
+            };
+            let result = operation(&progress);
+            let _ = sender.send(TransferEvent::Done(result));
+        });
+    }
+}
+
+/// Events from a background transfer: throttled byte progress, then the
+/// final result.
+enum TransferEvent {
+    Progress(u64, String),
+    Done(Result<String, String>),
 }
 
 /// A validated drag-and-drop transfer waiting to run on a worker thread.
@@ -4288,6 +4456,16 @@ fn format_size_detailed(size: u64) -> String {
 struct FolderSize {
     bytes: u64,
     items: u64,
+}
+
+/// Bytes a transfer of `path` will move: recursive total for folders,
+/// own length for files and symlinks.
+fn transfer_source_bytes(path: &Path) -> u64 {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => folder_size(path).bytes,
+        Ok(metadata) => metadata.len(),
+        Err(_) => 0,
+    }
 }
 
 fn folder_size(root: &Path) -> FolderSize {
