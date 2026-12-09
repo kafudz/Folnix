@@ -109,6 +109,13 @@ headerbar button {
 #pcmanfm-statusbar {
     border-top: 1px solid alpha(@theme_fg_color, 0.18);
 }
+#pcmanfm-transfer {
+    background-color: @theme_bg_color;
+    border: 1px solid alpha(@theme_fg_color, 0.22);
+    border-radius: 10px;
+    box-shadow: 0 6px 20px alpha(black, 0.35);
+    padding: 10px 14px;
+}
 #pcmanfm-sidebar treeview {
     padding: 4px 4px;
 }
@@ -444,6 +451,9 @@ struct MainWindow {
     status_bar: GtkBox,
     volume_monitor: gio::VolumeMonitor,
     transfer_bar: gtk::ProgressBar,
+    transfer_card: GtkBox,
+    transfer_title: Label,
+    transfer_detail: Label,
 }
 
 impl MainWindow {
@@ -564,19 +574,42 @@ impl MainWindow {
         disk_status.set_ellipsize(pango::EllipsizeMode::End);
         disk_status.set_widget_name("pcmanfm-disk-status");
         disk_status.style_context().add_class("dim-label");
+        // Floating transfer indicator: a compact card overlaid at the
+        // bottom-right of the main pane while copy/paste/compress/extract
+        // operations run.
+        let transfer_title = Label::new(Some("Copying"));
+        transfer_title.set_halign(Align::Start);
+        let transfer_detail = Label::new(None);
+        transfer_detail.set_halign(Align::Start);
+        transfer_detail.set_ellipsize(pango::EllipsizeMode::End);
+        transfer_detail.set_max_width_chars(38);
+        transfer_detail.style_context().add_class("dim-label");
         let transfer_bar = gtk::ProgressBar::new();
-        transfer_bar.set_show_text(true);
-        transfer_bar.set_visible(false);
-        transfer_bar.set_size_request(240, -1);
+        transfer_bar.set_show_text(false);
+        transfer_bar.set_size_request(260, -1);
+
+        let transfer_card = GtkBox::new(Orientation::Vertical, 6);
+        transfer_card.set_widget_name("pcmanfm-transfer");
+        transfer_card.set_halign(Align::End);
+        transfer_card.set_valign(Align::End);
+        transfer_card.set_margin_end(12);
+        transfer_card.set_margin_bottom(12);
+        transfer_card.pack_start(&transfer_title, false, false, 0);
+        transfer_card.pack_start(&transfer_detail, false, false, 0);
+        transfer_card.pack_start(&transfer_bar, false, false, 0);
+        transfer_card.set_visible(false);
+
+        let overlay = gtk::Overlay::new();
+        overlay.add(&pane);
+        overlay.add_overlay(&transfer_card);
 
         let status_bar = GtkBox::new(Orientation::Horizontal, 0);
         status_bar.set_widget_name("pcmanfm-statusbar");
         status_bar.pack_start(&status, true, true, 0);
-        status_bar.pack_start(&transfer_bar, false, false, 6);
         status_bar.pack_end(&disk_status, false, false, 0);
 
         let content = GtkBox::new(Orientation::Vertical, 0);
-        content.pack_start(&pane, true, true, 0);
+        content.pack_start(&overlay, true, true, 0);
         content.pack_end(&status_bar, false, false, 0);
         window.add(&content);
         drop(config);
@@ -604,6 +637,9 @@ impl MainWindow {
             status_bar,
             volume_monitor: gio::VolumeMonitor::get(),
             transfer_bar,
+            transfer_card,
+            transfer_title,
+            transfer_detail,
         };
 
         main_window.connect_signals();
@@ -611,7 +647,7 @@ impl MainWindow {
         main_window.window.show_all();
         // show_all() unhides every descendant; the transfer bar must start
         // (and stay) hidden until an operation actually runs.
-        main_window.transfer_bar.set_visible(false);
+        main_window.transfer_card.set_visible(false);
         main_window.apply_config_visibility();
         main_window
     }
@@ -1140,6 +1176,9 @@ impl MainWindow {
             self.status.clone(),
             self.disk_status.clone(),
             self.transfer_bar.clone(),
+            self.transfer_card.clone(),
+            self.transfer_title.clone(),
+            self.transfer_detail.clone(),
             self.location.clone(),
             path.clone(),
         );
@@ -2378,16 +2417,23 @@ struct BrowserPage {
     status: Label,
     disk_status: Label,
     transfer_bar: gtk::ProgressBar,
+    transfer_card: GtkBox,
+    transfer_title: Label,
+    transfer_detail: Label,
     tab_label: Label,
 }
 
 impl BrowserPage {
+    #[allow(clippy::too_many_arguments)] // shared window widgets passed through
     fn new(
         state: AppState,
         window: ApplicationWindow,
         status: Label,
         disk_status: Label,
         transfer_bar: gtk::ProgressBar,
+        transfer_card: GtkBox,
+        transfer_title: Label,
+        transfer_detail: Label,
         location: Entry,
         initial: PathBuf,
     ) -> Self {
@@ -2525,6 +2571,9 @@ impl BrowserPage {
             status,
             disk_status,
             transfer_bar,
+            transfer_card,
+            transfer_title,
+            transfer_detail,
             tab_label,
         };
         page.connect_signals();
@@ -3805,22 +3854,22 @@ impl BrowserPage {
 
     /// Show transfer progress (text + determinate bar, or pulsing when
     /// `fraction` is None) in the shared status bar.
-    fn show_transfer(&self, text: &str, fraction: Option<f64>) {
+    fn show_transfer(&self, title: &str, detail: &str, fraction: Option<f64>) {
         if self.is_active.get() {
-            self.transfer_bar.set_visible(true);
+            self.transfer_card.set_visible(true);
+            self.transfer_title
+                .set_markup(&format!("<b>{}</b>", glib::markup_escape_text(title)));
+            self.transfer_detail.set_text(detail);
             match fraction {
                 Some(fraction) => self.transfer_bar.set_fraction(fraction.clamp(0.0, 1.0)),
                 None => self.transfer_bar.pulse(),
             }
-            self.transfer_bar.set_text(Some(text));
-            self.set_status(text);
         }
     }
 
     fn hide_transfer(&self) {
-        self.transfer_bar.set_visible(false);
+        self.transfer_card.set_visible(false);
         self.transfer_bar.set_fraction(0.0);
-        self.transfer_bar.set_text(None);
     }
 
     fn show_status(&self) {
@@ -4120,27 +4169,24 @@ impl BrowserPage {
             + Send
             + 'static,
     {
-        self.show_transfer(&format!("{label}…"), Some(0.0));
+        self.show_transfer(label, "", Some(0.0));
         let page = self.clone();
         let label = label.to_owned();
         let (sender, receiver) = glib::MainContext::channel(glib::Priority::DEFAULT);
         receiver.attach(None, move |event: TransferEvent| match event {
             TransferEvent::Progress(done, total, name) => {
-                let (text, fraction) = match total {
+                let (detail, fraction) = match total {
                     Some(total) if total > 0 => {
                         let fraction = done as f64 / total as f64;
                         (
-                            format!(
-                                "{label} {name} — {:.0}%",
-                                (fraction * 100.0).clamp(0.0, 100.0)
-                            ),
+                            format!("{name} — {:.0}%", (fraction * 100.0).clamp(0.0, 100.0)),
                             Some(fraction),
                         )
                     }
-                    _ if done > 0 => (format!("{label} {name} ({})", format_size(done)), None),
-                    _ => (format!("{label} {name}…"), None),
+                    _ if done > 0 => (format!("{name} ({})", format_size(done)), None),
+                    _ => (format!("{name}…"), None),
                 };
-                page.show_transfer(&text, fraction);
+                page.show_transfer(&label, &detail, fraction);
                 glib::ControlFlow::Continue
             }
             TransferEvent::Done(result) => {

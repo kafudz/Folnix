@@ -38,8 +38,8 @@ Implemented:
   hidden files, sorting, view mode, zoom in/out/normal, search, and preferences.
   Properties shows the recursive size and item count of folders.
   Pasting a name that already exists replaces the destination. Copy, paste,
-  and drag-and-drop transfers show live progress in the status bar (current
-  item, percentage, and a progress bar) while running. For shell scripts
+  and drag-and-drop transfers show live progress in a compact floating card
+  (operation, current item, percentage, and progress bar) while running. For shell scripts
   and AppImages the Properties dialog offers an “Allow executing file as program”
   checkbox that applies the executable bit immediately.
 - Right-clicking empty space opens folder actions: new file, new folder, open
@@ -68,7 +68,7 @@ Implemented:
   `.rar`. Everything except RAR is pure Rust (no external `zip`/`unzip`/`tar`/
   `7z` binaries); RAR extraction uses an installed `unrar`, `7z`, or `bsdtar`
   (RAR creation is not supported). Runs in the
-  background with live progress in the status bar (current entry and
+  background with live progress in a floating card (current entry and
   percentage), never overwrites existing
   files, and rejects path-traversal and symlink-escape entries on extraction.
 - freedesktop.org Trash support, including cross-filesystem moves, `.trashinfo`
