@@ -664,6 +664,12 @@ impl MainWindow {
             };
             let Some(iter) = model.iter(path) else { return };
             let uri = model.value(&iter, 2).get::<String>().unwrap_or_default();
+            if uri.starts_with(VOLUME_URI_PREFIX) {
+                if let Some(volume) = find_volume_by_uri(&uri) {
+                    this.mount_volume(volume);
+                }
+                return;
+            }
             if let Some(path) = bookmarks::uri_to_path(&uri) {
                 if let Some(page) = this.active_page() {
                     page.navigate_to(path, true);
@@ -689,6 +695,29 @@ impl MainWindow {
                 return glib::Propagation::Proceed;
             };
             let uri = model.value(&iter, 2).get::<String>().unwrap_or_default();
+            if uri.starts_with(VOLUME_URI_PREFIX) {
+                let Some(volume) = find_volume_by_uri(&uri) else {
+                    return glib::Propagation::Proceed;
+                };
+                let menu = gtk::Menu::new();
+                if volume.can_mount() {
+                    let item = menu_item("Mount", "");
+                    let this_mount = this.clone();
+                    let vol = volume.clone();
+                    item.connect_activate(move |_| this_mount.mount_volume(vol.clone()));
+                    menu.append(&item);
+                }
+                if volume.can_eject() {
+                    let item = menu_item("Safely Remove", "");
+                    let this_eject = this.clone();
+                    let vol = volume.clone();
+                    item.connect_activate(move |_| this_eject.eject_volume(vol.clone()));
+                    menu.append(&item);
+                }
+                menu.show_all();
+                menu.popup_easy(event.button(), event.time());
+                return glib::Propagation::Stop;
+            }
             let Some(target) = bookmarks::uri_to_path(&uri) else {
                 return glib::Propagation::Proceed;
             };
@@ -742,6 +771,39 @@ impl MainWindow {
                 show_properties(&this_properties.window, &properties_target);
             });
             menu.append(&properties);
+
+            // Safely remove removable media and phones. Internal/system
+            // mounts are deliberately not offered here.
+            let monitor = gio::VolumeMonitor::get();
+            if let Some(mount) = monitor
+                .mounts()
+                .into_iter()
+                .find(|mount| mount.root().path().as_deref() == Some(target.as_path()))
+            {
+                let phone = mount_is_phone(&mount);
+                let removable = mount
+                    .drive()
+                    .map(|drive| drive.is_removable())
+                    .unwrap_or(false);
+                if phone || removable {
+                    if mount.can_eject() {
+                        let item = menu_item("Safely Remove", "");
+                        let this_eject = this.clone();
+                        let m = mount.clone();
+                        item.connect_activate(move |_| this_eject.eject_mount(m.clone()));
+                        menu.append(&item);
+                    } else if mount.can_unmount() {
+                        // Unmounting is the safe disconnect for GVFS phone
+                        // mounts (MTP/AFC), so label it the same way.
+                        let label = if phone { "Safely Remove" } else { "Unmount" };
+                        let item = menu_item(label, "");
+                        let this_unmount = this.clone();
+                        let m = mount.clone();
+                        item.connect_activate(move |_| this_unmount.unmount_mount(m.clone()));
+                        menu.append(&item);
+                    }
+                }
+            }
 
             if in_trash {
                 menu.append(&gtk::SeparatorMenuItem::new());
@@ -1117,6 +1179,102 @@ impl MainWindow {
         self.load_sidebar();
     }
 
+    /// Mount a volume, then open it. VolumeMonitor signals also refresh the
+    /// sidebar; rebuilding here covers backends that don't emit them.
+    fn mount_volume(&self, volume: gio::Volume) {
+        let this = self.clone();
+        let window = self.window.clone();
+        let mounted = volume.clone();
+        volume.mount(
+            gio::MountMountFlags::NONE,
+            None::<&gio::MountOperation>,
+            gio::Cancellable::NONE,
+            move |result| match result {
+                Ok(()) => {
+                    this.rebuild_sidebar();
+                    if let Some(page) = this.active_page() {
+                        if let Some(mount) = mounted.get_mount() {
+                            if let Some(path) = mount.root().path() {
+                                page.navigate_to(path, true);
+                            }
+                        }
+                    }
+                }
+                Err(error) => show_error(Some(&window), &format!("Cannot mount device: {error}")),
+            },
+        );
+    }
+
+    /// If the active page is showing the removed mount, fall back home so the
+    /// view doesn't sit on a path that no longer exists.
+    fn leave_removed_mount(&self, root: Option<PathBuf>) {
+        let Some(root) = root else {
+            return;
+        };
+        if let Some(page) = self.active_page() {
+            let current = page.path.borrow().clone();
+            if current == root || current.starts_with(&root) {
+                page.navigate_to(home_dir(), true);
+            }
+        }
+    }
+
+    fn eject_mount(&self, mount: gio::Mount) {
+        let this = self.clone();
+        let window = self.window.clone();
+        let root = mount.root().path();
+        mount.eject_with_operation(
+            gio::MountUnmountFlags::NONE,
+            None::<&gio::MountOperation>,
+            gio::Cancellable::NONE,
+            move |result| match result {
+                Ok(()) => {
+                    this.leave_removed_mount(root);
+                    this.rebuild_sidebar();
+                }
+                Err(error) => show_error(
+                    Some(&window),
+                    &format!("Cannot safely remove device: {error}"),
+                ),
+            },
+        );
+    }
+
+    fn unmount_mount(&self, mount: gio::Mount) {
+        let this = self.clone();
+        let window = self.window.clone();
+        let root = mount.root().path();
+        mount.unmount_with_operation(
+            gio::MountUnmountFlags::NONE,
+            None::<&gio::MountOperation>,
+            gio::Cancellable::NONE,
+            move |result| match result {
+                Ok(()) => {
+                    this.leave_removed_mount(root);
+                    this.rebuild_sidebar();
+                }
+                Err(error) => show_error(Some(&window), &format!("Cannot unmount device: {error}")),
+            },
+        );
+    }
+
+    fn eject_volume(&self, volume: gio::Volume) {
+        let this = self.clone();
+        let window = self.window.clone();
+        volume.eject_with_operation(
+            gio::MountUnmountFlags::NONE,
+            None::<&gio::MountOperation>,
+            gio::Cancellable::NONE,
+            move |result| match result {
+                Ok(()) => this.rebuild_sidebar(),
+                Err(error) => show_error(
+                    Some(&window),
+                    &format!("Cannot safely remove device: {error}"),
+                ),
+            },
+        );
+    }
+
     fn load_sidebar(&self) {
         self.sidebar_store.clear();
         let home = home_dir();
@@ -1183,6 +1341,37 @@ impl MainWindow {
                 &icon,
             );
         }
+
+        // Unmounted removable volumes (USB sticks, phones not yet mounted):
+        // listed so they can be mounted from the sidebar. Fixed internal
+        // disks are left to their built-in places above.
+        let mut seen_volumes: HashSet<String> = HashSet::new();
+        for volume in monitor.volumes() {
+            if volume.get_mount().is_some() || !volume.can_mount() {
+                continue;
+            }
+            let removable = match volume.drive() {
+                Some(drive) => drive.is_removable(),
+                None => true,
+            };
+            if !removable {
+                continue;
+            }
+            let uri = volume_uri(&volume);
+            if !seen_volumes.insert(uri.clone()) {
+                continue;
+            }
+            let name = volume.name().to_string();
+            let icon = volume_icon_name(&volume);
+            add_place_uri(
+                &self.sidebar_store,
+                &self.state.icon_theme,
+                &name,
+                &uri,
+                &icon,
+            );
+        }
+
         let trash = TrashContext::default();
         let trash_path = trash.files_dir();
         if trash_path.exists() {
@@ -3776,28 +3965,93 @@ fn uri_targets() -> [TargetEntry; 1] {
 }
 
 fn add_place(store: &ListStore, theme: &gtk::IconTheme, label: &str, path: &Path, icon_name: &str) {
+    let uri = bookmarks::path_to_uri(path);
+    add_place_uri(store, theme, label, &uri, icon_name);
+}
+
+fn add_place_uri(
+    store: &ListStore,
+    theme: &gtk::IconTheme,
+    label: &str,
+    uri: &str,
+    icon_name: &str,
+) {
     let icon = load_theme_icon(theme, icon_name, SIDEBAR_ICON_PX)
         .or_else(|| load_theme_icon(theme, "folder", SIDEBAR_ICON_PX))
         .unwrap_or_else(|| blank_pixbuf(SIDEBAR_ICON_PX));
-    let uri = bookmarks::path_to_uri(path);
     store.insert_with_values(None, &[(0, &icon), (1, &label), (2, &uri)]);
 }
 
+/// Sidebar URI prefix for unmounted volumes (they have no path yet).
+const VOLUME_URI_PREFIX: &str = "volume://";
+
+/// Stable sidebar key for a volume, derived from its unix-device identifier
+/// (falling back to its name) and URI-escaped.
+fn volume_uri(volume: &gio::Volume) -> String {
+    let key = volume
+        .identifier("unix-device")
+        .or_else(|| volume.identifier("class"))
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| volume.name().to_string());
+    format!(
+        "{VOLUME_URI_PREFIX}{}",
+        glib::uri_escape_string(&key, Option::<&str>::None, true)
+    )
+}
+
+fn find_volume_by_uri(uri: &str) -> Option<gio::Volume> {
+    if !uri.starts_with(VOLUME_URI_PREFIX) {
+        return None;
+    }
+    gio::VolumeMonitor::get()
+        .volumes()
+        .into_iter()
+        .find(|volume| volume_uri(volume) == uri)
+}
+
+/// Android phones appear as GVFS `mtp:` mounts and iPhones/iPads as `afc:`
+/// mounts (libimobiledevice via GVFS); both surface here as local FUSE paths.
+fn mount_is_phone(mount: &gio::Mount) -> bool {
+    let root = mount.root().uri().to_string().to_lowercase();
+    if root.starts_with("mtp:")
+        || root.starts_with("afc:")
+        || root.starts_with("gphoto2:")
+        || root.contains("/mtp:")
+        || root.contains("/afc:")
+    {
+        return true;
+    }
+    let name = mount.name().to_lowercase();
+    name.contains("iphone") || name.contains("ipad")
+}
+
 fn mount_icon_name(mount: &gio::Mount) -> String {
+    if mount_is_phone(mount) {
+        return "phone".to_string();
+    }
     let icon = mount.icon();
     if let Some(themed) = icon.downcast_ref::<gio::ThemedIcon>() {
-        let names = themed.names();
-        for name in names {
+        for name in themed.names() {
             if !name.trim().is_empty() {
                 return name.to_string();
             }
         }
     }
-    // Prefer a generic phone/media icon for MTP-style mounts when the theme
-    // doesn't provide a specific name.
-    let root = mount.root().uri().to_string().to_lowercase();
-    if root.starts_with("mtp:") || root.contains("/mtp:") {
+    "drive-removable-media".to_string()
+}
+
+fn volume_icon_name(volume: &gio::Volume) -> String {
+    let name = volume.name().to_lowercase();
+    if name.contains("iphone") || name.contains("ipad") {
         return "phone".to_string();
+    }
+    let icon = volume.icon();
+    if let Some(themed) = icon.downcast_ref::<gio::ThemedIcon>() {
+        for name in themed.names() {
+            if !name.trim().is_empty() {
+                return name.to_string();
+            }
+        }
     }
     "drive-removable-media".to_string()
 }

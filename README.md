@@ -22,11 +22,13 @@ Implemented:
 - Back/forward/up/home navigation, editable location entry, history, and
   `--new-win` dispatch through a single-instance Unix socket.
 - Places sidebar with `$HOME`, XDG user directories, filesystem root, Trash,
-  GTK bookmarks, and mounted volumes reported by `Gio::VolumeMonitor` (including
-  GVFS mounts such as MTP phones when available at a local FUSE path). The
-  sidebar refreshes when mounts change. Bookmarks are read and written in the
+  GTK bookmarks, and volumes reported by `Gio::VolumeMonitor` (including GVFS
+  mounts such as Android MTP phones and iPhones when available at a local FUSE
+  path). The sidebar refreshes when mounts change. Unmounted removable volumes
+  are listed too and mount on click. Bookmarks are read and written in the
   standard GTK format. Right-clicking a place offers open, open in new tab/window,
-  paste into the folder, properties, and Empty Trash where applicable. The Trash
+  paste into the folder, copy path, properties, safely remove/unmount for
+  removable media and phones, and Empty Trash where applicable. The Trash
   entry uses a distinct full icon whenever it contains items.
 - Item context menus and keyboard actions for open, open in new tab/window,
   copy, cut, copy path / copy path as URI (also `Ctrl+Shift+C` / `Ctrl+Alt+C`),
@@ -110,11 +112,13 @@ startup, following the hardened reference behavior.
 ## Important limitations
 
 - No libfm integration and no remote protocol backends of its own (SFTP/SMB/FTP).
-  File operations work on local paths. Mounted volumes are shown in the sidebar
-  via `Gio::VolumeMonitor`; GVFS-provided mounts (including MTP phones, when
-  GVFS/gvfs-mtp exposes them as a local FUSE path) can be browsed through that
-  local path, but this is not a native MTP implementation.
-- No volume manager actions: devices are not mounted, unmounted, or ejected.
+  File operations work on local paths. Devices are handled through
+  `Gio::VolumeMonitor` and GVFS: Android phones (`gvfs-mtp`, MTP) and iPhones
+  (`gvfs-afc`, AFC via libimobiledevice) appear in the sidebar when GVFS exposes
+  them as a local FUSE path, and can be browsed, mounted, unmounted, and safely
+  removed (eject, or unmount for phone mounts) from there. This is not a native
+  MTP/AFC implementation: the phone must be unlocked/trusted and the GVFS
+  backends installed on the system. Mounts without a local path are not shown.
 - No XDS clipboard protocol; dragging between application windows moves local
   files, dragging in from other applications copies them, and copying inside the
   app uses URI text plus an internal clipboard.
