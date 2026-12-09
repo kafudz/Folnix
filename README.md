@@ -50,10 +50,12 @@ Implemented:
 - Drag and drop: drag files or folders onto a folder in the view or a Places
   entry to move them; drop onto Trash to move them into Trash. The folder under
   the drag pointer is marked as the drop target. Files dragged in from other
-  applications are copied. If a destination name already exists, a prompt
-  offers Replace, Skip, or Cancel; nothing is overwritten unless the user
-  confirms, and invalid destinations are rejected. Right-clicking an item
-  marks it before the context menu opens.
+  applications are copied, as are drags between different devices (e.g. PC to
+  USB drive or phone and back), so sources there are never deleted by a drag;
+  dropping onto an unmounted drive mounts it first. If a destination name
+  already exists, a prompt offers Replace, Skip, or Cancel; nothing is
+  overwritten unless the user confirms, and invalid destinations are rejected.
+  Right-clicking an item marks it before the context menu opens.
 - Asynchronous, cancellable directory scans and recursive search. Results are
   delivered to the GTK main loop in batches so large directories remain
   responsive.

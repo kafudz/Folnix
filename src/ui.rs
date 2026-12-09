@@ -1013,14 +1013,22 @@ impl MainWindow {
                     return;
                 };
                 let uri = model.value(&iter, 2).get::<String>().unwrap_or_default();
-                let Some(destination) = bookmarks::uri_to_path(&uri) else {
-                    context.drag_finish(false, false, time);
-                    return;
-                };
                 let copy = !this.state.internal_drag.get();
                 // Finish the drag before showing any conflict prompt so an
                 // external drag source is not left waiting on our dialog.
                 context.drag_finish(true, false, time);
+                if uri.starts_with(VOLUME_URI_PREFIX) {
+                    // Unmounted drive: mount it, then deliver the drop.
+                    if let Some(volume) = find_volume_by_uri(&uri) {
+                        if let Some(page) = this.active_page() {
+                            this.mount_volume_for_drop(volume, page, paths, copy);
+                        }
+                    }
+                    return;
+                }
+                let Some(destination) = bookmarks::uri_to_path(&uri) else {
+                    return;
+                };
                 // Defer the transfer until the drag context has released its
                 // pointer grab; otherwise a modal conflict prompt can appear
                 // with the grab still active and the app looks frozen.
@@ -1289,6 +1297,36 @@ impl MainWindow {
                     Some(&window),
                     &format!("Cannot safely remove device: {error}"),
                 ),
+            },
+        );
+    }
+
+    /// Mount an unmounted volume specifically to receive a drop: once
+    /// mounted, deliver the paths to its root.
+    fn mount_volume_for_drop(
+        &self,
+        volume: gio::Volume,
+        page: BrowserPage,
+        paths: Vec<PathBuf>,
+        copy: bool,
+    ) {
+        let this = self.clone();
+        let window = self.window.clone();
+        let mounted = volume.clone();
+        volume.mount(
+            gio::MountMountFlags::NONE,
+            None::<&gio::MountOperation>,
+            gio::Cancellable::NONE,
+            move |result| match result {
+                Ok(()) => {
+                    this.rebuild_sidebar();
+                    if let Some(mount) = mounted.get_mount() {
+                        if let Some(root) = mount.root().path() {
+                            page.drop_paths(root, paths, copy);
+                        }
+                    }
+                }
+                Err(error) => show_error(Some(&window), &format!("Cannot mount device: {error}")),
             },
         );
     }
@@ -3800,6 +3838,14 @@ impl BrowserPage {
             return;
         }
 
+        // Between different devices (local disk vs USB drive, PC vs phone)
+        // a drag copies instead of moving: the source stays put, matching
+        // other file managers. Same-device drops keep move semantics.
+        let copy = copy
+            || paths
+                .iter()
+                .any(|source| cross_device(source, &destination));
+
         // Plan on the UI thread so the conflict prompt can run before any
         // worker starts touching the filesystem. The worker only receives the
         // resulting transfer list.
@@ -4015,6 +4061,17 @@ enum ConflictChoice {
 /// Resolve drop sources into destination paths without modifying anything.
 /// Keeping this on the caller's thread lets the UI ask about conflicts before
 /// a background worker starts copying or moving files.
+/// Whether `source` lives on a different filesystem than the destination
+/// directory, by comparing device ids. Unknown on error (treated as same).
+fn cross_device(source: &Path, destination_dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let source_dir = source.parent().unwrap_or(source);
+    match (fs::metadata(source_dir), fs::metadata(destination_dir)) {
+        (Ok(source_meta), Ok(destination_meta)) => source_meta.dev() != destination_meta.dev(),
+        _ => false,
+    }
+}
+
 fn plan_drop(
     destination: &Path,
     paths: Vec<PathBuf>,
@@ -5332,6 +5389,17 @@ mod tests {
         let transfers = plan_drop(&dir, vec![source.clone(), source], true).unwrap();
         assert!(transfers.is_empty());
 
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cross_device_detects_different_filesystems() {
+        let dir = temp_dir("cross-device");
+        let file = dir.join("a.txt");
+        fs::write(&file, b"x").unwrap();
+        assert!(!cross_device(&file, &dir));
+        // /dev is a different device than any regular temp directory.
+        assert!(cross_device(&file, Path::new("/dev")));
         fs::remove_dir_all(dir).unwrap();
     }
 
