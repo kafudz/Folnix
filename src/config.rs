@@ -53,6 +53,8 @@ pub struct AppConfig {
     pub single_click: bool,
     pub use_trash: bool,
     pub confirm_delete: bool,
+    /// User-chosen terminal command for "Open in Terminal" (empty = auto-detect).
+    pub terminal_command: String,
     values: BTreeMap<String, String>,
 }
 
@@ -147,6 +149,7 @@ impl Default for AppConfig {
             single_click: false,
             use_trash: true,
             confirm_delete: true,
+            terminal_command: String::new(),
             values: BTreeMap::new(),
         };
         config.write_defaults();
@@ -374,6 +377,7 @@ impl AppConfig {
             "ui.confirm_delete".into(),
             bool_int(self.confirm_delete).to_string(),
         );
+        values.insert("ui.terminal".into(), self.terminal_command.clone());
 
         let mut out = String::from("# PCManFM Rust configuration\n");
         let mut current_section: Option<String> = None;
@@ -472,6 +476,9 @@ impl AppConfig {
             ("ui", "confirm_delete") => {
                 self.confirm_delete = parse_bool(value).unwrap_or(self.confirm_delete)
             }
+            ("ui", "terminal") => {
+                self.terminal_command = value.trim().to_owned();
+            }
             _ => {}
         }
     }
@@ -543,6 +550,8 @@ impl AppConfig {
             &bool_int(self.confirm_delete).to_string(),
         )
         .ok();
+        self.set("ui", "terminal", &self.terminal_command.clone())
+            .ok();
     }
 }
 

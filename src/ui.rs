@@ -2262,6 +2262,10 @@ impl MainWindow {
         let path = page.path.borrow().clone();
 
         let mut candidates: Vec<(OsString, Vec<OsString>)> = Vec::new();
+        let configured = self.state.config.borrow().terminal_command.clone();
+        if let Some(candidate) = terminal_command_candidate(&configured, &path) {
+            candidates.push(candidate);
+        }
         if let Some(terminal) = env::var_os("TERMINAL") {
             if !terminal.is_empty() {
                 candidates.push((terminal, Vec::new()));
@@ -2273,6 +2277,20 @@ impl MainWindow {
             vec![arg]
         };
         let separate = |prefix: &str| vec![OsString::from(prefix), path.as_os_str().to_os_string()];
+        // st-family starts its shell in $HOME; wrap with -e sh that cd's first.
+        let st_like = |program: &'static str| {
+            (
+                OsString::from(program),
+                vec![
+                    OsString::from("-e"),
+                    OsString::from("sh"),
+                    OsString::from("-c"),
+                    OsString::from("cd -- \"$1\" && exec \"${SHELL:-sh}\""),
+                    OsString::from("sh"),
+                    path.as_os_str().to_os_string(),
+                ],
+            )
+        };
         candidates.extend([
             ("x-terminal-emulator".into(), Vec::new()),
             ("gnome-terminal".into(), with_equals("--working-directory=")),
@@ -2292,7 +2310,8 @@ impl MainWindow {
                     path.as_os_str().to_os_string(),
                 ],
             ),
-            ("st".into(), Vec::new()),
+            st_like("st-rust"),
+            st_like("st"),
             ("urxvt".into(), Vec::new()),
             ("terminator".into(), Vec::new()),
             ("xterm".into(), Vec::new()),
@@ -4834,6 +4853,67 @@ fn xds_prepare(source: &gdk::Window, dest_dir: &Path) -> bool {
     true
 }
 
+/// Parse a configured terminal command into program + args for `dir`.
+/// `{dir}` in any argument is replaced with the folder path; without a
+/// placeholder, a working-directory flag is appended for known terminals
+/// (others inherit the directory as the child process's cwd).
+fn terminal_command_candidate(command: &str, dir: &Path) -> Option<(OsString, Vec<OsString>)> {
+    let mut parts = command.split_whitespace();
+    let program = parts.next()?;
+    let has_placeholder = command.contains("{dir}");
+    let mut args: Vec<OsString> = parts
+        .map(|arg| arg.replace("{dir}", &dir.to_string_lossy()).into())
+        .collect();
+    if !has_placeholder {
+        let base = Path::new(program)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| program.to_owned());
+        match base.as_str() {
+            "gnome-terminal" | "mate-terminal" | "xfce4-terminal" | "lxterminal" | "tilix"
+            | "foot" => {
+                let mut arg = OsString::from("--working-directory=");
+                arg.push(dir);
+                args.push(arg);
+            }
+            "konsole" => {
+                args.push("--workdir".into());
+                args.push(dir.as_os_str().to_os_string());
+            }
+            "alacritty" => {
+                args.push("--working-directory".into());
+                args.push(dir.as_os_str().to_os_string());
+            }
+            "kitty" => {
+                args.push("--directory".into());
+                args.push(dir.as_os_str().to_os_string());
+            }
+            "wezterm" if args.is_empty() => {
+                args = vec![
+                    "start".into(),
+                    "--cwd".into(),
+                    dir.as_os_str().to_os_string(),
+                ];
+            }
+            "st" | "st-rust" => {
+                // st-family terminals start the shell in $HOME regardless
+                // of the inherited cwd, so enter via -e and cd first.
+                args.extend([
+                    "-e".into(),
+                    "sh".into(),
+                    "-c".into(),
+                    "cd -- \"$1\" && exec \"${SHELL:-sh}\"".into(),
+                    "sh".into(),
+                    dir.as_os_str().to_os_string(),
+                ]);
+                return Some((OsString::from(program), args));
+            }
+            _ => {}
+        }
+    }
+    Some((OsString::from(program), args))
+}
+
 fn uri_targets() -> [TargetEntry; 1] {
     [TargetEntry::new(
         DND_URI_TARGET,
@@ -5848,6 +5928,16 @@ fn show_preferences_dialog(state: &AppState, parent: Option<&ApplicationWindow>)
     ] {
         content.add(button);
     }
+    let terminal_row = gtk::Box::new(Orientation::Horizontal, 8);
+    let terminal_label = Label::new(Some("Terminal:"));
+    let terminal_entry = Entry::new();
+    terminal_entry.set_text(&config.terminal_command);
+    terminal_entry.set_placeholder_text(Some("Auto-detect (e.g. st-rust)"));
+    terminal_entry.set_hexpand(true);
+    terminal_row.pack_start(&terminal_label, false, false, 0);
+    terminal_row.pack_start(&terminal_entry, true, true, 0);
+    content.add(&terminal_row);
+
     let note = Label::new(Some(
         "These preferences are stored in the current PCManFM profile.",
     ));
@@ -5868,6 +5958,7 @@ fn show_preferences_dialog(state: &AppState, parent: Option<&ApplicationWindow>)
     config.show_location_bar = show_location.is_active();
     config.show_statusbar = show_status.is_active();
     config.show_tabs = show_tabs.is_active();
+    config.terminal_command = terminal_entry.text().trim().to_owned();
     drop(config);
     dialog.close();
     state.save_config();
@@ -6039,6 +6130,34 @@ mod tests {
         }
         assert!(!is_image(Path::new("a.txt")));
         assert!(!is_image(Path::new("a.rar")));
+    }
+
+    #[test]
+    fn terminal_command_parsing() {
+        let dir = Path::new("/tmp/somewhere");
+        let (program, args) = terminal_command_candidate("st-rust", dir).unwrap();
+        assert_eq!(program, "st-rust");
+        assert_eq!(
+            args.first().map(|a| a.to_string_lossy().into_owned()),
+            Some("-e".to_owned())
+        );
+        assert!(args.iter().any(|a| a.to_string_lossy() == "/tmp/somewhere"));
+
+        let (program, args) = terminal_command_candidate("gnome-terminal", dir).unwrap();
+        assert_eq!(program, "gnome-terminal");
+        assert_eq!(
+            args,
+            vec![OsString::from("--working-directory=/tmp/somewhere")]
+        );
+
+        let (_, args) = terminal_command_candidate("foot --working-directory={dir}", dir).unwrap();
+        assert_eq!(
+            args,
+            vec![OsString::from("--working-directory=/tmp/somewhere")]
+        );
+
+        assert!(terminal_command_candidate("", dir).is_none());
+        assert!(terminal_command_candidate("   ", dir).is_none());
     }
 
     #[test]
