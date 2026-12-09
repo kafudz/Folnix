@@ -2285,7 +2285,11 @@ impl MainWindow {
                     OsString::from("-e"),
                     OsString::from("sh"),
                     OsString::from("-c"),
-                    OsString::from("cd -- \"$1\" && exec \"${SHELL:-sh}\""),
+                    // Not exec: kill our parent st-rust afterwards; it
+                    // stays open after its command exits (unlike st).
+                    OsString::from(
+                        "cd -- \"$1\"; \"${SHELL:-sh}\"; kill -TERM \"$PPID\" 2>/dev/null",
+                    ),
                     OsString::from("sh"),
                     path.as_os_str().to_os_string(),
                 ],
@@ -2320,8 +2324,8 @@ impl MainWindow {
         for (program, args) in candidates {
             let mut command = std::process::Command::new(&program);
             command.args(&args).current_dir(&path);
-            match command.spawn() {
-                Ok(_) => return,
+            match spawn_reaping(&mut command) {
+                Ok(()) => return,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => {
                     show_error(
@@ -4875,7 +4879,7 @@ fn terminal_command_candidate(command: &str, dir: &Path) -> Option<(OsString, Ve
                 "-e".into(),
                 "sh".into(),
                 "-c".into(),
-                "cd -- \"$1\" && exec \"${SHELL:-sh}\"".into(),
+                "cd -- \"$1\"; \"${SHELL:-sh}\"; kill -TERM \"$PPID\" 2>/dev/null".into(),
                 "sh".into(),
                 dir.as_os_str().to_os_string(),
             ]);
@@ -4958,7 +4962,9 @@ fn terminal_prefix(dir: &Path, configured: &str) -> Option<(OsString, Vec<OsStri
                 "-e".into(),
                 "sh".into(),
                 "-c".into(),
-                "cd -- \"$1\"; shift; exec \"$@\"".into(),
+                // Not exec: kill our parent st-rust once the editor
+                // exits; it lingers after its command ends.
+                "cd -- \"$1\"; shift; \"$@\"; kill -TERM \"$PPID\" 2>/dev/null".into(),
                 "sh".into(),
                 dir.as_os_str().to_os_string(),
             ]);
@@ -5099,6 +5105,16 @@ fn editor_argv(commandline: &str, path: &Path, uri: &str) -> Vec<OsString> {
     argv
 }
 
+/// Spawn `command` and reap it on a helper thread so exited terminals
+/// don't linger as zombies (we otherwise drop the `Child` handle).
+fn spawn_reaping(command: &mut std::process::Command) -> std::io::Result<()> {
+    let mut child = command.spawn()?;
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 fn launch_in_default_terminal(
     app: &gio::AppInfo,
     file: &gio::File,
@@ -5135,7 +5151,7 @@ fn launch_in_default_terminal(
     args.extend(editor_argv);
     let mut command = std::process::Command::new(&program);
     command.args(&args).current_dir(&dir);
-    command.spawn().is_ok()
+    spawn_reaping(&mut command).is_ok()
 }
 
 /// Launch `app` on `file`, wrapping terminal applications in the default
