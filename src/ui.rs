@@ -3061,7 +3061,11 @@ impl BrowserPage {
 
         if let Some(entry) = &context_entry {
             if !entry.is_directory {
-                menu.append(&open_with_menu_item(&self.window, &entry.path));
+                menu.append(&open_with_menu_item(
+                    &self.window,
+                    &entry.path,
+                    &self.state.config.borrow().terminal_command.clone(),
+                ));
             }
         }
         menu.append(&gtk::SeparatorMenuItem::new());
@@ -4663,7 +4667,11 @@ fn menu_item(label: &str, accelerator: &str) -> gtk::MenuItem {
 /// "Open With" submenu for a file: the default application first, then
 /// every shown app that supports the file's MIME type, then the system
 /// application chooser.
-fn open_with_menu_item(window: &ApplicationWindow, path: &Path) -> gtk::MenuItem {
+fn open_with_menu_item(
+    window: &ApplicationWindow,
+    path: &Path,
+    configured_terminal: &str,
+) -> gtk::MenuItem {
     let item = gtk::MenuItem::with_label("Open With");
     let submenu = gtk::Menu::new();
 
@@ -4697,14 +4705,9 @@ fn open_with_menu_item(window: &ApplicationWindow, path: &Path) -> gtk::MenuItem
         let entry = menu_item(&name, "");
         let launch_file = file.clone();
         let error_window = window.clone();
+        let configured = configured_terminal.to_owned();
         entry.connect_activate(move |_| {
-            let context = gio::AppLaunchContext::new();
-            if let Err(error) = app.launch(std::slice::from_ref(&launch_file), Some(&context)) {
-                show_error(
-                    Some(&error_window),
-                    &format!("Cannot open with {name}: {error}"),
-                );
-            }
+            launch_app_on_file(&app, &launch_file, &error_window, &configured);
         });
         submenu.append(&entry);
     }
@@ -4713,9 +4716,11 @@ fn open_with_menu_item(window: &ApplicationWindow, path: &Path) -> gtk::MenuItem
     let other = menu_item("Other Application…", "");
     let chooser_window = window.clone();
     let chooser_path = path.to_path_buf();
+    let chooser_terminal = configured_terminal.to_owned();
     other.connect_activate(move |_| {
         let window = chooser_window.clone();
         let path = chooser_path.clone();
+        let configured_terminal = chooser_terminal.clone();
         // Open after the menu has popped down so its grab cannot swallow
         // the modal chooser (same pattern as Preferences/About).
         glib::idle_add_local_once(move || {
@@ -4725,13 +4730,7 @@ fn open_with_menu_item(window: &ApplicationWindow, path: &Path) -> gtk::MenuItem
             let response = dialog.run();
             if response == ResponseType::Ok {
                 if let Some(app) = dialog.app_info() {
-                    let context = gio::AppLaunchContext::new();
-                    if let Err(error) = app.launch(&[file], Some(&context)) {
-                        show_error(
-                            Some(&window),
-                            &format!("Cannot open with {}: {error}", app.name()),
-                        );
-                    }
+                    launch_app_on_file(&app, &file, &window, &configured_terminal);
                 }
             }
             dialog.close();
@@ -4869,49 +4868,294 @@ fn terminal_command_candidate(command: &str, dir: &Path) -> Option<(OsString, Ve
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| program.to_owned());
-        match base.as_str() {
-            "gnome-terminal" | "mate-terminal" | "xfce4-terminal" | "lxterminal" | "tilix"
-            | "foot" => {
-                let mut arg = OsString::from("--working-directory=");
-                arg.push(dir);
-                args.push(arg);
-            }
-            "konsole" => {
-                args.push("--workdir".into());
-                args.push(dir.as_os_str().to_os_string());
-            }
-            "alacritty" => {
-                args.push("--working-directory".into());
-                args.push(dir.as_os_str().to_os_string());
-            }
-            "kitty" => {
-                args.push("--directory".into());
-                args.push(dir.as_os_str().to_os_string());
-            }
-            "wezterm" if args.is_empty() => {
-                args = vec![
-                    "start".into(),
-                    "--cwd".into(),
-                    dir.as_os_str().to_os_string(),
-                ];
-            }
-            "st" | "st-rust" => {
-                // st-family terminals start the shell in $HOME regardless
-                // of the inherited cwd, so enter via -e and cd first.
-                args.extend([
-                    "-e".into(),
-                    "sh".into(),
-                    "-c".into(),
-                    "cd -- \"$1\" && exec \"${SHELL:-sh}\"".into(),
-                    "sh".into(),
-                    dir.as_os_str().to_os_string(),
-                ]);
-                return Some((OsString::from(program), args));
-            }
-            _ => {}
+        if matches!(base.as_str(), "st" | "st-rust") {
+            // st-family terminals start the shell in $HOME regardless
+            // of the inherited cwd, so enter via -e and cd first.
+            args.extend([
+                "-e".into(),
+                "sh".into(),
+                "-c".into(),
+                "cd -- \"$1\" && exec \"${SHELL:-sh}\"".into(),
+                "sh".into(),
+                dir.as_os_str().to_os_string(),
+            ]);
+            return Some((OsString::from(program), args));
         }
+        append_terminal_cwd_args(&base, &mut args, dir);
     }
     Some((OsString::from(program), args))
+}
+
+/// Append the working-directory flag `base` understands (nothing for
+/// terminals that simply inherit the child process's cwd).
+fn append_terminal_cwd_args(base: &str, args: &mut Vec<OsString>, dir: &Path) {
+    match base {
+        "gnome-terminal" | "mate-terminal" | "xfce4-terminal" | "lxterminal" | "tilix" | "foot" => {
+            let mut arg = OsString::from("--working-directory=");
+            arg.push(dir);
+            args.push(arg);
+        }
+        "konsole" => {
+            args.push("--workdir".into());
+            args.push(dir.as_os_str().to_os_string());
+        }
+        "alacritty" => {
+            args.push("--working-directory".into());
+            args.push(dir.as_os_str().to_os_string());
+        }
+        "kitty" => {
+            args.push("--directory".into());
+            args.push(dir.as_os_str().to_os_string());
+        }
+        "wezterm" if args.is_empty() => {
+            *args = vec![
+                "start".into(),
+                "--cwd".into(),
+                dir.as_os_str().to_os_string(),
+            ];
+        }
+        _ => {}
+    }
+}
+
+fn program_in_path(program: &str) -> bool {
+    if program.contains('/') {
+        return Path::new(program).is_file();
+    }
+    use std::os::unix::fs::PermissionsExt;
+    env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|dir| {
+                let candidate = dir.join(program);
+                candidate
+                    .metadata()
+                    .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// Terminal (program, args-before-command, basename) for running a command
+/// inside a terminal in `dir`: configured terminal first, then `$TERMINAL`,
+/// then the first installed known terminal.
+fn terminal_prefix(dir: &Path, configured: &str) -> Option<(OsString, Vec<OsString>, String)> {
+    let from_command = |command: &str| -> Option<(OsString, Vec<OsString>, String)> {
+        let mut parts = command.split_whitespace();
+        let program = parts.next()?;
+        let has_placeholder = command.contains("{dir}");
+        let mut args: Vec<OsString> = parts
+            .map(|arg| arg.replace("{dir}", &dir.to_string_lossy()).into())
+            .collect();
+        let base = Path::new(program)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| program.to_owned());
+        if matches!(base.as_str(), "st" | "st-rust") && !has_placeholder {
+            // The editor argv appended by the caller becomes the -e
+            // command's "$@" tail, run after cd-ing to `dir`.
+            args.extend([
+                "-e".into(),
+                "sh".into(),
+                "-c".into(),
+                "cd -- \"$1\"; shift; exec \"$@\"".into(),
+                "sh".into(),
+                dir.as_os_str().to_os_string(),
+            ]);
+        } else if !has_placeholder {
+            append_terminal_cwd_args(&base, &mut args, dir);
+        }
+        Some((OsString::from(program), args, base))
+    };
+
+    if let Some(prefix) = from_command(configured) {
+        return Some(prefix);
+    }
+    if let Ok(env_terminal) = env::var("TERMINAL") {
+        if let Some(prefix) = from_command(&env_terminal) {
+            return Some(prefix);
+        }
+    }
+    for name in [
+        "x-terminal-emulator",
+        "gnome-terminal",
+        "konsole",
+        "xfce4-terminal",
+        "mate-terminal",
+        "lxterminal",
+        "tilix",
+        "alacritty",
+        "kitty",
+        "foot",
+        "wezterm",
+        "st-rust",
+        "st",
+        "urxvt",
+        "terminator",
+        "xterm",
+    ] {
+        if program_in_path(name) {
+            return from_command(name);
+        }
+    }
+    None
+}
+
+/// Whether `app` needs a terminal to run (desktop entry `Terminal=true`,
+/// or a known TUI program when the entry doesn't say).
+fn app_needs_terminal(app: &gio::AppInfo) -> bool {
+    if let Some(desktop) = app.downcast_ref::<gio::DesktopAppInfo>() {
+        if let Some(value) = desktop.string("Terminal") {
+            return value == "true";
+        }
+    }
+    let exe = app
+        .commandline()
+        .and_then(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default();
+    matches!(
+        exe.as_str(),
+        "nvim" | "vim" | "vi" | "nano" | "hx" | "helix" | "kak" | "micro" | "joe" | "ed" | "emacs"
+    )
+}
+
+/// Run `app` on `file` inside the default terminal. Needed because GLib
+/// can only do this itself when a default `x-terminal-emulator` app is
+/// registered; when none is (e.g. st-rust declares no such MIME type),
+/// GLib fails with "Unable to find terminal required for application".
+/// Tokenize a desktop-entry Exec string (whitespace split with double
+/// quotes and backslash escapes, per the Desktop Entry Spec).
+fn split_exec(command: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut started = false;
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if in_quotes => {
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                    started = true;
+                }
+            }
+            '"' => {
+                in_quotes = !in_quotes;
+                started = true;
+            }
+            ' ' | '\t' if !in_quotes => {
+                if started || !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                    started = false;
+                }
+            }
+            _ => {
+                current.push(c);
+                started = true;
+            }
+        }
+    }
+    if started || !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+/// Expand an Exec command line for one file: `%f`/`%F` become the path,
+/// `%u`/`%U` the URI, `%%` a literal percent, other field codes are dropped.
+fn editor_argv(commandline: &str, path: &Path, uri: &str) -> Vec<OsString> {
+    let mut argv = Vec::new();
+    for token in split_exec(commandline) {
+        if token == "%f" || token == "%F" {
+            argv.push(path.as_os_str().to_os_string());
+            continue;
+        }
+        if token == "%u" || token == "%U" {
+            argv.push(uri.into());
+            continue;
+        }
+        let mut expanded = String::new();
+        let mut chars = token.chars();
+        while let Some(c) = chars.next() {
+            if c != '%' {
+                expanded.push(c);
+                continue;
+            }
+            match chars.next() {
+                Some('%') => expanded.push('%'),
+                Some('f') | Some('F') => expanded.push_str(&path.to_string_lossy()),
+                Some('u') | Some('U') => expanded.push_str(uri),
+                Some(_) => {}
+                None => expanded.push('%'),
+            }
+        }
+        if !expanded.is_empty() {
+            argv.push(expanded.into());
+        }
+    }
+    argv
+}
+
+fn launch_in_default_terminal(
+    app: &gio::AppInfo,
+    file: &gio::File,
+    configured_terminal: &str,
+) -> bool {
+    let Some(path) = file.path() else {
+        return false;
+    };
+    let Some(dir) = path.parent().map(Path::to_path_buf) else {
+        return false;
+    };
+    let Some(commandline) = app.commandline() else {
+        return false;
+    };
+    // g_app_info_get_commandline returns the raw Exec string (field codes
+    // included, e.g. "nvim %F"), so tokenize and expand it ourselves.
+    let uri = bookmarks::path_to_uri(&path);
+    let editor_argv = editor_argv(&commandline.to_string_lossy(), &path, &uri);
+    if editor_argv.is_empty() {
+        return false;
+    }
+    let Some((program, mut args, base)) = terminal_prefix(&dir, configured_terminal) else {
+        return false;
+    };
+    match base.as_str() {
+        "st" | "st-rust" | "kitty" | "foot" | "wezterm" => {
+            // Prefix already ends where the command goes, or the terminal
+            // runs trailing args as the command directly.
+        }
+        "gnome-terminal" | "mate-terminal" => args.push("--".into()),
+        "terminator" => args.push("-x".into()),
+        _ => args.push("-e".into()),
+    }
+    args.extend(editor_argv);
+    let mut command = std::process::Command::new(&program);
+    command.args(&args).current_dir(&dir);
+    command.spawn().is_ok()
+}
+
+/// Launch `app` on `file`, wrapping terminal applications in the default
+/// terminal so TUI editors (nvim, vim, ...) get a TTY.
+fn launch_app_on_file(
+    app: &gio::AppInfo,
+    file: &gio::File,
+    window: &ApplicationWindow,
+    configured_terminal: &str,
+) {
+    if app_needs_terminal(app) && launch_in_default_terminal(app, file, configured_terminal) {
+        return;
+    }
+    let context = gio::AppLaunchContext::new();
+    if let Err(error) = app.launch(std::slice::from_ref(file), Some(&context)) {
+        show_error(
+            Some(window),
+            &format!("Cannot open with {}: {error}", app.name()),
+        );
+    }
 }
 
 fn uri_targets() -> [TargetEntry; 1] {
@@ -6130,6 +6374,36 @@ mod tests {
         }
         assert!(!is_image(Path::new("a.txt")));
         assert!(!is_image(Path::new("a.rar")));
+    }
+
+    #[test]
+    fn editor_argv_expands_exec_field_codes() {
+        let path = Path::new("/tmp/notes.txt");
+        assert_eq!(
+            editor_argv("nvim %F", path, "file:///tmp/notes.txt"),
+            vec![OsString::from("nvim"), OsString::from("/tmp/notes.txt")]
+        );
+        assert_eq!(
+            editor_argv("code --reuse-window %f", path, "file:///tmp/notes.txt"),
+            vec![
+                OsString::from("code"),
+                OsString::from("--reuse-window"),
+                OsString::from("/tmp/notes.txt"),
+            ]
+        );
+        assert_eq!(
+            editor_argv(
+                "sh -c \"exec editor 'a b' %%\" %u",
+                path,
+                "file:///tmp/notes.txt"
+            ),
+            vec![
+                OsString::from("sh"),
+                OsString::from("-c"),
+                OsString::from("exec editor 'a b' %"),
+                OsString::from("file:///tmp/notes.txt"),
+            ]
+        );
     }
 
     #[test]
