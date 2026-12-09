@@ -137,6 +137,13 @@ headerbar button {
 .icon-view {
     padding: 8px;
 }
+menu {
+    padding: 4px;
+}
+menuitem {
+    padding: 4px 8px;
+    border-radius: 6px;
+}
 "#;
 
 /// Entry point used by `main.rs`.  Returns an error string only for failures
@@ -1169,6 +1176,8 @@ impl MainWindow {
         );
         let index = self.pages.borrow().len();
         let tab_label = gtk::Box::new(Orientation::Horizontal, 4);
+        let tab_icon = gtk::Image::from_icon_name(Some("folder"), IconSize::Menu);
+        tab_label.pack_start(&tab_icon, false, false, 0);
         let title = page.tab_label.clone();
         tab_label.pack_start(&title, true, true, 0);
         let close = Button::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
@@ -2414,6 +2423,8 @@ struct BrowserPage {
     transfer_card: GtkBox,
     transfer_title: Label,
     transfer_detail: Label,
+    empty_box: GtkBox,
+    empty_label: Label,
     tab_label: Label,
 }
 
@@ -2523,8 +2534,29 @@ impl BrowserPage {
         stack.add_named(&icon_scroll, "icons");
         stack.add_named(&list_scroll, "list");
 
+        // Centered placeholder shown when the folder has no entries.
+        let empty_icon = gtk::Image::from_pixbuf(Some(
+            &load_theme_icon(&state.icon_theme, "folder-open-symbolic", 96)
+                .unwrap_or_else(|| blank_pixbuf(96)),
+        ));
+        empty_icon.set_halign(Align::Center);
+        empty_icon.style_context().add_class("dim-label");
+        let empty_label = Label::new(Some("This folder is empty"));
+        empty_label.set_halign(Align::Center);
+        empty_label.style_context().add_class("dim-label");
+        let empty_box = GtkBox::new(Orientation::Vertical, 10);
+        empty_box.set_halign(Align::Center);
+        empty_box.set_valign(Align::Center);
+        empty_box.pack_start(&empty_icon, false, false, 0);
+        empty_box.pack_start(&empty_label, false, false, 0);
+        empty_box.set_visible(false);
+
+        let overlay = gtk::Overlay::new();
+        overlay.add(&stack);
+        overlay.add_overlay(&empty_box);
+
         let root = GtkBox::new(Orientation::Vertical, 0);
-        root.pack_start(&stack, true, true, 0);
+        root.pack_start(&overlay, true, true, 0);
 
         let tab_label = Label::new(Some("Home"));
         tab_label.set_ellipsize(pango::EllipsizeMode::End);
@@ -2575,6 +2607,8 @@ impl BrowserPage {
             transfer_card,
             transfer_title,
             transfer_detail,
+            empty_box,
+            empty_label,
             tab_label,
         };
         page.connect_signals();
@@ -3503,6 +3537,7 @@ impl BrowserPage {
         }
         self.populate_index.set(0);
         *self.status_extra.borrow_mut() = extra;
+        self.sync_empty_state();
         let page = self.clone();
         let generation = self.generation.get();
         if page.entries.borrow().is_empty() {
@@ -3894,6 +3929,19 @@ impl BrowserPage {
 
     fn show_status(&self) {
         self.update_status();
+    }
+
+    /// Show the centered placeholder when the view has no entries.
+    fn sync_empty_state(&self) {
+        let text = if self.search_mode.get() {
+            "No matches found"
+        } else if self.in_trash() {
+            "Trash is empty"
+        } else {
+            "This folder is empty"
+        };
+        self.empty_label.set_text(text);
+        self.empty_box.set_visible(self.entries.borrow().is_empty());
     }
 
     fn update_status(&self) {
@@ -4435,6 +4483,7 @@ impl BrowserPage {
             self.reload();
             return;
         }
+        self.sync_empty_state();
         self.update_status();
     }
 
