@@ -1,7 +1,7 @@
 # Maintainer: kafudz
 pkgname=pcmanfm-rust
 pkgver=0.2.0
-pkgrel=2
+pkgrel=3
 pkgdesc='Memory-safe Rust implementation of PCManFM (parity work in progress)'
 arch=('x86_64' 'aarch64')
 url='https://codeberg.org/kafudz/pcmanfm-rust'
