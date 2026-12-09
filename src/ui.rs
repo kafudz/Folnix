@@ -67,6 +67,10 @@ const BATCH_SIZE: usize = 128;
 /// Shared drag-and-drop target for moving files between views and Places.
 const DND_URI_TARGET: &str = "text/uri-list";
 const DND_TARGET_INFO: u32 = 0;
+/// XDS direct-save target: a source app (GIMP, Emacs, ...) drags unsaved
+/// content onto a folder and writes it to the path we advertise.
+const DND_XDS_TARGET: &str = "XdndDirectSave0";
+const DND_XDS_INFO: u32 = 1;
 
 /// Icon sizes in pixels.  Icon view uses large icons, thumbnail view uses
 /// even larger ones, and the compact list/sidebar keep small icons so rows
@@ -943,13 +947,35 @@ impl MainWindow {
         // drag context and crashes the process.
         self.sidebar.drag_dest_set(
             DestDefaults::MOTION | DestDefaults::HIGHLIGHT,
-            &uri_targets(),
+            &drop_targets(),
             gdk::DragAction::MOVE | gdk::DragAction::COPY,
         );
 
         self.sidebar
-            .connect_drag_drop(move |view, context, _x, _y, time| {
+            .connect_drag_drop(move |view, context, x, y, time| {
                 match view.drag_dest_find_target(context, None) {
+                    Some(target) if target.name() == DND_XDS_TARGET => {
+                        // XDS direct save onto a mounted place. Unmounted
+                        // volumes have no path to advertise, so they
+                        // refuse the drop (mount the drive first).
+                        let prepared = (|| {
+                            let Some((Some(tree_path), _, _, _)) = view.path_at_pos(x, y) else {
+                                return None;
+                            };
+                            let model = view.model()?;
+                            let iter = model.iter(&tree_path)?;
+                            let uri = model.value(&iter, 2).get::<String>().ok()?;
+                            let dest = bookmarks::uri_to_path(&uri)?;
+                            xds_prepare(&context.source_window(), &dest).then_some(())
+                        })()
+                        .is_some();
+                        if prepared {
+                            view.drag_get_data(context, &target, time);
+                        } else {
+                            context.drag_finish(false, false, time);
+                        }
+                        true
+                    }
                     Some(target) => {
                         view.drag_get_data(context, &target, time);
                         true
@@ -987,6 +1013,19 @@ impl MainWindow {
             .connect_drag_data_received(move |view, context, x, y, data, info, time| {
                 // Drop is over; restore the place that matches the open folder.
                 this.sync_sidebar_selection();
+                if info == DND_XDS_INFO {
+                    match data.data().first().copied() {
+                        Some(b'S') => {
+                            if let Some(page) = this.active_page() {
+                                page.reload();
+                            }
+                        }
+                        Some(b'F') => xds_clear_target(&context.source_window()),
+                        _ => {}
+                    }
+                    context.drag_finish(true, false, time);
+                    return;
+                }
                 if info != DND_TARGET_INFO {
                     context.drag_finish(false, false, time);
                     return;
@@ -2600,12 +2639,24 @@ impl BrowserPage {
         // runs exactly once.
         widget.drag_dest_set(
             DestDefaults::MOTION | DestDefaults::HIGHLIGHT,
-            &uri_targets(),
+            &drop_targets(),
             gdk::DragAction::MOVE | gdk::DragAction::COPY,
         );
 
-        widget.connect_drag_drop(move |widget, context, _x, _y, time| {
+        let this = self.clone();
+        widget.connect_drag_drop(move |widget, context, x, y, time| {
             match widget.drag_dest_find_target(context, None) {
+                Some(target) if target.name() == DND_XDS_TARGET => {
+                    // XDS direct save: advertise the destination path on
+                    // the source window before requesting its data.
+                    let dest_dir = this.drop_destination_at(is_icon_view, x, y);
+                    if xds_prepare(&context.source_window(), &dest_dir) {
+                        widget.drag_get_data(context, &target, time);
+                    } else {
+                        context.drag_finish(false, false, time);
+                    }
+                    true
+                }
                 Some(target) => {
                     widget.drag_get_data(context, &target, time);
                     true
@@ -2650,6 +2701,21 @@ impl BrowserPage {
         let this = self.clone();
         widget.connect_drag_data_received(move |_, context, x, y, data, info, time| {
             this.clear_drop_target();
+            if info == DND_XDS_INFO {
+                match data.data().first().copied() {
+                    Some(b'S') => {
+                        this.reload();
+                        this.set_status("Saved by direct save");
+                    }
+                    Some(b'F') => {
+                        xds_clear_target(&context.source_window());
+                        this.set_status("Direct save fallback not supported");
+                    }
+                    _ => {}
+                }
+                context.drag_finish(true, false, time);
+                return;
+            }
             if info != DND_TARGET_INFO {
                 context.drag_finish(false, false, time);
                 return;
@@ -2664,20 +2730,7 @@ impl BrowserPage {
                 return;
             }
 
-            let target = if is_icon_view {
-                this.icon_view
-                    .path_at_pos(x, y)
-                    .and_then(|tree_path| this.entry_at(&tree_path))
-            } else {
-                this.list_view
-                    .path_at_pos(x, y)
-                    .and_then(|(tree_path, _, _, _)| tree_path)
-                    .and_then(|tree_path| this.entry_at(&tree_path))
-            };
-            let destination = target
-                .filter(|entry| entry.is_directory)
-                .map(|entry| entry.path)
-                .unwrap_or_else(|| this.path.borrow().clone());
+            let destination = this.drop_destination_at(is_icon_view, x, y);
             let copy = !this.state.internal_drag.get();
             // Finish the drag before showing any conflict prompt so an
             // external drag source is not left waiting on our dialog.
@@ -3047,6 +3100,25 @@ impl BrowserPage {
     fn entry_at(&self, tree_path: &TreePath) -> Option<FileEntry> {
         let index = tree_path.indices().first().copied()? as usize;
         self.entries.borrow().get(index).cloned()
+    }
+
+    /// Folder a drop at (`x`, `y`) lands in: the folder under the pointer,
+    /// or the open folder when dropped over a file / empty space.
+    fn drop_destination_at(&self, is_icon_view: bool, x: i32, y: i32) -> PathBuf {
+        let target = if is_icon_view {
+            self.icon_view
+                .path_at_pos(x, y)
+                .and_then(|tree_path| self.entry_at(&tree_path))
+        } else {
+            self.list_view
+                .path_at_pos(x, y)
+                .and_then(|(tree_path, _, _, _)| tree_path)
+                .and_then(|tree_path| self.entry_at(&tree_path))
+        };
+        target
+            .filter(|entry| entry.is_directory)
+            .map(|entry| entry.path)
+            .unwrap_or_else(|| self.path.borrow().clone())
     }
 
     fn in_trash(&self) -> bool {
@@ -4230,6 +4302,96 @@ fn copy_path_submenu(page: BrowserPage, fixed: Option<PathBuf>) -> gtk::MenuItem
     item
 }
 
+fn drop_targets() -> [TargetEntry; 2] {
+    [
+        TargetEntry::new(
+            DND_URI_TARGET,
+            TargetFlags::SAME_APP | TargetFlags::OTHER_APP,
+            DND_TARGET_INFO,
+        ),
+        TargetEntry::new(DND_XDS_TARGET, TargetFlags::OTHER_APP, DND_XDS_INFO),
+    ]
+}
+
+/// Read the basename an XDS source suggests, from its window property.
+fn xds_suggested_name(source: &gdk::Window) -> Option<String> {
+    let atom = gdk::Atom::intern(DND_XDS_TARGET);
+    let text = gdk::Atom::intern("text/plain");
+    let (_, _, bytes) = gdk::property_get(source, &atom, &text, 0, 1024, 0)?;
+    let name = String::from_utf8(bytes).ok()?;
+    let name = name.trim_end_matches('\0').to_owned();
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+        None
+    } else {
+        Some(name)
+    }
+}
+
+fn xds_set_target_path(source: &gdk::Window, chosen: &Path) {
+    let atom = gdk::Atom::intern(DND_XDS_TARGET);
+    let text = gdk::Atom::intern("text/plain");
+    let uri = bookmarks::path_to_uri(chosen);
+    gdk::property_change(
+        source,
+        &atom,
+        &text,
+        8,
+        gdk::PropMode::Replace,
+        gdk::ChangeData::UChars(uri.as_bytes()),
+    );
+}
+
+fn xds_clear_target(source: &gdk::Window) {
+    let atom = gdk::Atom::intern(DND_XDS_TARGET);
+    let text = gdk::Atom::intern("text/plain");
+    gdk::property_change(
+        source,
+        &atom,
+        &text,
+        8,
+        gdk::PropMode::Replace,
+        gdk::ChangeData::UChars(&[]),
+    );
+}
+
+/// First non-existing path for `name` inside `dir` ("name (1).ext", ...).
+fn free_dest_path(dir: &Path, name: &str) -> PathBuf {
+    let candidate = dir.join(name);
+    if fs::symlink_metadata(&candidate).is_err() {
+        return candidate;
+    }
+    let stem = Path::new(name)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| name.to_owned());
+    let extension = Path::new(name)
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy()))
+        .unwrap_or_default();
+    for index in 1..10_000u32 {
+        let candidate = dir.join(format!("{stem} ({index}){extension}"));
+        if fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+    }
+    candidate
+}
+
+/// Prepare an XDS direct-save drop into `dest_dir`: pick a free filename
+/// from the source's suggestion and advertise its full URI on the source
+/// window, before any data is requested.
+fn xds_prepare(source: &gdk::Window, dest_dir: &Path) -> bool {
+    if !dest_dir.is_dir() {
+        return false;
+    }
+    let Some(name) = xds_suggested_name(source) else {
+        return false;
+    };
+    let chosen = free_dest_path(dest_dir, &name);
+    xds_set_target_path(source, &chosen);
+    true
+}
+
 fn uri_targets() -> [TargetEntry; 1] {
     [TargetEntry::new(
         DND_URI_TARGET,
@@ -4353,6 +4515,87 @@ fn load_theme_icon(theme: &gtk::IconTheme, name: &str, size: i32) -> Option<gdk_
         .flatten()
 }
 
+/// Thumbnail fallback for formats gdk-pixbuf cannot decode here (HEIF/AVIF
+/// without the heif loader, TIFF without the tiff loader, ...): convert with
+/// the first available external tool (`heif-convert`, ImageMagick, then
+/// ffmpeg) into a temp PNG and load that. Results land in the caller's
+/// in-memory thumbnail cache, so conversion happens once per file.
+fn convert_thumbnail(path: &Path, px: i32) -> Option<gdk_pixbuf::Pixbuf> {
+    use std::process::{Command, Stdio};
+
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp =
+        std::env::temp_dir().join(format!("pcmanfm-thumb-{}-{stamp}.png", std::process::id()));
+
+    let mut attempts: Vec<Command> = Vec::new();
+    if matches!(
+        extension.as_str(),
+        "heic" | "heif" | "heics" | "heifs" | "avif" | "avifs"
+    ) {
+        let mut command = Command::new("heif-convert");
+        command
+            .arg("--quiet")
+            .arg(path)
+            .arg(&tmp)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        attempts.push(command);
+    }
+    for program in ["magick", "convert"] {
+        let mut command = Command::new(program);
+        command
+            .arg(format!("{}[0]", path.display()))
+            .arg("-resize")
+            .arg(format!("{px}x{px}"))
+            .arg(&tmp)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        attempts.push(command);
+    }
+    let mut ffmpeg = Command::new("ffmpeg");
+    ffmpeg
+        .args(["-v", "error", "-y", "-i"])
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            &format!("scale={px}:{px}:force_original_aspect_ratio=decrease"),
+        ])
+        .arg(&tmp)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    attempts.push(ffmpeg);
+
+    for mut command in attempts {
+        let ok = command
+            .status()
+            .map(|status| status.success() && tmp.exists())
+            .unwrap_or(false);
+        if !ok {
+            let _ = fs::remove_file(&tmp);
+            continue;
+        }
+        let pixbuf = gdk_pixbuf::Pixbuf::from_file_at_scale(&tmp, px, px, true).ok();
+        let _ = fs::remove_file(&tmp);
+        if pixbuf.is_some() {
+            return pixbuf;
+        }
+    }
+    None
+}
+
 fn load_icon(
     state: &AppState,
     entry: &FileEntry,
@@ -4370,9 +4613,11 @@ fn load_icon(
         if let Some(pixbuf) = cached {
             return pixbuf;
         }
-        if let Ok(pixbuf) =
+        let loaded =
             gdk_pixbuf::Pixbuf::from_file_at_scale(&entry.path, thumbnail_px, thumbnail_px, true)
-        {
+                .ok()
+                .or_else(|| convert_thumbnail(&entry.path, thumbnail_px));
+        if let Some(pixbuf) = loaded {
             let mut cache = state.thumbnail_cache.borrow_mut();
             if cache.len() >= 512 {
                 cache.clear();
@@ -4426,9 +4671,8 @@ fn icon_name_for(entry: &FileEntry) -> &'static str {
         .unwrap_or_default()
         .to_ascii_lowercase();
     match extension.as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "tif" | "tiff" | "ico" => {
-            "image-x-generic"
-        }
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "tif" | "tiff" | "ico"
+        | "heic" | "heif" | "heics" | "heifs" | "avif" | "avifs" => "image-x-generic",
         "mp3" | "flac" | "ogg" | "wav" | "m4a" | "opus" | "aac" => "audio-x-generic",
         "mp4" | "mkv" | "avi" | "webm" | "mov" | "mpg" | "mpeg" => "video-x-generic",
         "pdf" => "application-pdf",
@@ -4448,7 +4692,22 @@ fn is_image(path: &Path) -> bool {
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "tif" | "tiff" | "ico"
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "bmp"
+            | "webp"
+            | "svg"
+            | "tif"
+            | "tiff"
+            | "ico"
+            | "heic"
+            | "heif"
+            | "heics"
+            | "heifs"
+            | "avif"
+            | "avifs"
     )
 }
 
@@ -4586,6 +4845,22 @@ fn format_gb(size: u64) -> String {
 }
 
 /// Return `(free, total)` bytes for the filesystem containing `path`.
+/// `(free, total)` when `path` is exactly a mount root (drive, phone,
+/// filesystem root), so Properties can report volume usage instead of a
+/// recursive folder walk.
+fn mount_filesystem_info(path: &Path) -> Option<(u64, u64)> {
+    let monitor = gio::VolumeMonitor::get();
+    let is_root = monitor
+        .mounts()
+        .iter()
+        .any(|mount| mount.root().path().as_deref() == Some(path));
+    if is_root {
+        disk_space(path)
+    } else {
+        None
+    }
+}
+
 fn disk_space(path: &Path) -> Option<(u64, u64)> {
     let file = gtk::gio::File::for_path(path);
     let info = file
@@ -4943,20 +5218,28 @@ fn show_properties(parent: &ApplicationWindow, path: &Path) {
             add_property_row(&content, &format!("Type: {kind}"));
 
             if metadata.is_dir() {
-                // Folder totals can be slow on big trees, so walk on a worker
-                // thread and fill the rows in when the result arrives.
-                let size_label = add_property_row(&content, "Size: Calculating…");
-                let items_label = add_property_row(&content, "Items: Calculating…");
-                let (sender, receiver) = glib::MainContext::channel(glib::Priority::DEFAULT);
-                receiver.attach(None, move |total: FolderSize| {
-                    size_label.set_text(&format!("Size: {}", format_size_detailed(total.bytes)));
-                    items_label.set_text(&format!("Items: {}", total.items));
-                    glib::ControlFlow::Break
-                });
-                let target = path.to_path_buf();
-                thread::spawn(move || {
-                    let _ = sender.send(folder_size(&target));
-                });
+                if let Some((free, total)) = mount_filesystem_info(path) {
+                    // A mount root (drive/phone): report the filesystem
+                    // instead of walking the whole volume.
+                    add_property_row(&content, &format!("Size: {}", format_size_detailed(total)));
+                    add_property_row(&content, &format!("Free: {}", format_size_detailed(free)));
+                } else {
+                    // Folder totals can be slow on big trees, so walk on a worker
+                    // thread and fill the rows in when the result arrives.
+                    let size_label = add_property_row(&content, "Size: Calculating…");
+                    let items_label = add_property_row(&content, "Items: Calculating…");
+                    let (sender, receiver) = glib::MainContext::channel(glib::Priority::DEFAULT);
+                    receiver.attach(None, move |total: FolderSize| {
+                        size_label
+                            .set_text(&format!("Size: {}", format_size_detailed(total.bytes)));
+                        items_label.set_text(&format!("Items: {}", total.items));
+                        glib::ControlFlow::Break
+                    });
+                    let target = path.to_path_buf();
+                    thread::spawn(move || {
+                        let _ = sender.send(folder_size(&target));
+                    });
+                }
             } else {
                 add_property_row(
                     &content,
@@ -5295,6 +5578,17 @@ fn dispatch_ipc_request(state: &AppState, request: IpcRequest) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_webp_heif_and_tiff_images() {
+        for name in [
+            "a.webp", "a.WEBP", "a.heic", "a.heif", "a.avif", "a.tif", "a.tiff", "a.png",
+        ] {
+            assert!(is_image(Path::new(name)), "{name} should be an image");
+        }
+        assert!(!is_image(Path::new("a.txt")));
+        assert!(!is_image(Path::new("a.rar")));
+    }
 
     #[test]
     fn formats_sizes_with_correct_units() {

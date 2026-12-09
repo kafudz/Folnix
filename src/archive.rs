@@ -1,5 +1,7 @@
 //! Archive creation and extraction: `.zip`, `.tar`, `.tar.gz` / `.tgz` and
-//! `.7z`.
+//! `.7z` (pure Rust), plus `.rar` *extraction* via an external tool
+//! (`unrar`, `7z`, or `bsdtar`) when one is installed — RAR creation is not
+//! supported by free tools, so nothing writes `.rar` files.
 //!
 //! Everything is pure Rust (no external `zip`/`unzip`/`tar`/`7z` binaries).
 //!
@@ -33,6 +35,7 @@ pub enum ArchiveFormat {
     Tar,
     TarGz,
     SevenZ,
+    Rar,
 }
 
 impl ArchiveFormat {
@@ -43,6 +46,7 @@ impl ArchiveFormat {
             Self::Tar => ".tar",
             Self::TarGz => ".tar.gz",
             Self::SevenZ => ".7z",
+            Self::Rar => ".rar",
         }
     }
 
@@ -55,6 +59,8 @@ impl ArchiveFormat {
             Some(Self::TarGz)
         } else if name.ends_with(".7z") {
             Some(Self::SevenZ)
+        } else if name.ends_with(".rar") {
+            Some(Self::Rar)
         } else if name.ends_with(".tar") {
             Some(Self::Tar)
         } else {
@@ -85,6 +91,8 @@ impl ArchiveFormat {
                 Some(Self::TarGz)
             } else if head.starts_with(&[0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) {
                 Some(Self::SevenZ)
+            } else if head.starts_with(b"Rar!\x1a\x07") {
+                Some(Self::Rar)
             } else if head.len() >= 262 && &head[257..262] == b"ustar" {
                 Some(Self::Tar)
             } else {
@@ -370,6 +378,9 @@ fn write_archive(sources: &[PathBuf], temp: &Path, format: ArchiveFormat) -> io:
             let mut inner = encoder.finish()?;
             inner.flush()
         }
+        ArchiveFormat::Rar => Err(invalid(
+            "creating RAR archives is not supported (no free RAR encoder)",
+        )),
         ArchiveFormat::SevenZ => {
             let mut writer = SevenZWriter::new(output).map_err(sevenz_error)?;
             for source in sources {
@@ -570,9 +581,140 @@ fn extract_7z(archive: &Path, staging: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Extract a RAR archive with whichever external tool is available
+/// (`unrar`, then `7z`, then `bsdtar`). Entry names are listed and validated
+/// with the same traversal rules as the pure-Rust extractors before
+/// anything is written into the staging directory.
+fn extract_rar(archive: &Path, staging: &Path) -> io::Result<()> {
+    use std::process::{Command, Stdio};
+
+    #[derive(Clone, Copy)]
+    enum ListParse {
+        Lines,
+        SevenZ,
+    }
+
+    fn run(program: &str, args: &[OsString]) -> io::Result<std::process::Output> {
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+    }
+
+    fn listed_names(output: &[u8], parse: ListParse) -> Vec<String> {
+        let text = String::from_utf8_lossy(output);
+        match parse {
+            ListParse::Lines => text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            ListParse::SevenZ => {
+                // `7z l -slt` prints a `Path = <archive>` header first,
+                // then one `Path = <entry>` per file or folder.
+                text.lines()
+                    .filter_map(|line| line.strip_prefix("Path = "))
+                    .skip(1)
+                    .map(str::to_owned)
+                    .collect()
+            }
+        }
+    }
+
+    let archive_arg = archive.as_os_str().to_owned();
+    let staging_arg = staging.as_os_str().to_owned();
+    let staging_slash = OsString::from(format!("{}/", staging.display()));
+    let sevenz_out = OsString::from(format!("-o{}", staging.display()));
+    let tools: Vec<(&str, Vec<OsString>, ListParse, Vec<OsString>)> = vec![
+        (
+            "unrar",
+            vec![
+                OsString::from("lb"),
+                OsString::from("--"),
+                archive_arg.clone(),
+            ],
+            ListParse::Lines,
+            vec![
+                OsString::from("x"),
+                OsString::from("-o+"),
+                OsString::from("-y"),
+                OsString::from("--"),
+                archive_arg.clone(),
+                staging_slash,
+            ],
+        ),
+        (
+            "7z",
+            vec![
+                OsString::from("l"),
+                OsString::from("-slt"),
+                OsString::from("--"),
+                archive_arg.clone(),
+            ],
+            ListParse::SevenZ,
+            vec![
+                OsString::from("x"),
+                OsString::from("-y"),
+                sevenz_out,
+                OsString::from("--"),
+                archive_arg.clone(),
+            ],
+        ),
+        (
+            "bsdtar",
+            vec![OsString::from("-tf"), archive_arg.clone()],
+            ListParse::Lines,
+            vec![
+                OsString::from("-xf"),
+                archive_arg.clone(),
+                OsString::from("-C"),
+                staging_arg,
+            ],
+        ),
+    ];
+
+    for (program, list_args, parse, extract_args) in &tools {
+        let Ok(listed) = run(program, list_args) else {
+            continue;
+        };
+        if !listed.status.success() {
+            continue;
+        }
+        let names = listed_names(&listed.stdout, *parse);
+        if names.is_empty() {
+            // Some tools (bsdtar/libarchive) "successfully" list garbage
+            // as empty; treating that as a failed listing keeps a corrupt
+            // archive from producing a bogus empty extraction.
+            continue;
+        }
+        for name in names {
+            if safe_relative(Path::new(&name)).is_none() {
+                return Err(invalid(format!("unsafe path in archive: {name}")));
+            }
+        }
+        let extracted = run(program, extract_args)?;
+        if extracted.status.success() {
+            return Ok(());
+        }
+        let message = String::from_utf8_lossy(&extracted.stderr).trim().to_owned();
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{program} failed to extract {}: {message}",
+                archive.display()
+            ),
+        ));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "no working RAR extractor found: install unrar, 7zip or libarchive (bsdtar)",
+    ))
+}
+
 fn strip_archive_suffix(name: &str) -> &str {
     let lower = name.to_ascii_lowercase();
-    for suffix in [".tar.gz", ".tgz", ".zip", ".7z", ".tar"] {
+    for suffix in [".tar.gz", ".tgz", ".zip", ".7z", ".tar", ".rar"] {
         if lower.ends_with(suffix) {
             return &name[..name.len() - suffix.len()];
         }
@@ -641,6 +783,9 @@ pub fn extract(archive: &Path, destination_dir: &Path) -> io::Result<PathBuf> {
             }
             ArchiveFormat::SevenZ => {
                 extract_7z(archive, &staging)?;
+            }
+            ArchiveFormat::Rar => {
+                extract_rar(archive, &staging)?;
             }
         }
 
@@ -757,6 +902,25 @@ mod tests {
     #[test]
     fn tar_gz_roundtrip() {
         roundtrip(ArchiveFormat::TarGz);
+    }
+
+    #[test]
+    fn detects_rar_by_name_and_magic() {
+        assert_eq!(
+            ArchiveFormat::from_name(Path::new("backup.RAR")),
+            Some(ArchiveFormat::Rar)
+        );
+        assert!(looks_like_archive(Path::new("backup.rar")));
+        assert_eq!(ArchiveFormat::Rar.extension(), ".rar");
+
+        let dir = temp_dir("rar-detect");
+        let magic = dir.join("no-extension");
+        fs::write(&magic, b"Rar!\x1a\x07\x01\x00rest").unwrap();
+        assert_eq!(
+            ArchiveFormat::detect(&magic).unwrap(),
+            Some(ArchiveFormat::Rar)
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

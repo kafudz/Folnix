@@ -9,13 +9,14 @@ the current milestone is the first usable GTK 3 build.
 
 The application launches a GTK 3 file-manager window and is usable for everyday
 local browsing. It is not yet a complete replacement for PCManFM: remote VFS,
-volume management, XDS drag-and-drop, translation, and the full desktop-manager
-feature set remain open.
+translation, and the full desktop-manager feature set remain open.
 
 Implemented:
 
 - GTK 3 application shell with a header bar, side pane, tabs, icon view,
-  detailed list view, thumbnails for common image formats, and a status bar
+  detailed list view, thumbnails for common image formats (including HEIF,
+  AVIF, and TIFF via `heif-convert` / ImageMagick / `ffmpeg` fallbacks when
+  gdk-pixbuf lacks a loader), and a status bar
   that shows free space for the current filesystem. Folders inside the
   Pictures directory (or containing mostly images) open in thumbnail view
   automatically.
@@ -60,8 +61,10 @@ Implemented:
   delivered to the GTK main loop in batches so large directories remain
   responsive.
 - Archives: right-click → Compress (`.zip`, `.7z`, `.tar.gz`, `.tar`) and
-  Extract Here / Extract To… for `.zip`, `.7z`, `.tar`, `.tar.gz` and `.tgz`.
-  Pure Rust (no external `zip`/`unzip`/`tar`/`7z` binaries), runs in the
+  Extract Here / Extract To… for `.zip`, `.7z`, `.tar`, `.tar.gz`, `.tgz` and
+  `.rar`. Everything except RAR is pure Rust (no external `zip`/`unzip`/`tar`/
+  `7z` binaries); RAR extraction uses an installed `unrar`, `7z`, or `bsdtar`
+  (RAR creation is not supported). Runs in the
   background, never overwrites existing
   files, and rejects path-traversal and symlink-escape entries on extraction.
 - freedesktop.org Trash support, including cross-filesystem moves, `.trashinfo`
@@ -120,12 +123,17 @@ startup, following the hardened reference behavior.
   `Gio::VolumeMonitor` and GVFS: Android phones (`gvfs-mtp`, MTP) and iPhones
   (`gvfs-afc`, AFC via libimobiledevice) appear in the sidebar when GVFS exposes
   them as a local FUSE path, and can be browsed, mounted, unmounted, and safely
-  removed (eject, or unmount for phone mounts) from there. This is not a native
+  removed (eject, or unmount for phone mounts) from there; the sidebar updates
+  live as devices are plugged, mounted, and removed, and a mount root's
+  Properties show total/free space. This is not a native
   MTP/AFC implementation: the phone must be unlocked/trusted and the GVFS
   backends installed on the system. Mounts without a local path are not shown.
-- No XDS clipboard protocol; dragging between application windows moves local
-  files, dragging in from other applications copies them, and copying inside the
-  app uses URI text plus an internal clipboard.
+- Drag and drop is XDND (`text/uri-list`) plus XDS direct-save destination
+  support (`XdndDirectSave0`): dragging a file being saved by another app
+  (GIMP, Emacs, ...) onto a folder writes it there directly, under a
+  collision-free name we choose. Dragging between application windows moves
+  local files, dragging in from other applications copies them, and copying
+  inside the app uses URI text plus an internal clipboard.
 - The desktop manager is intentionally minimal: it displays items from
   `~/Desktop` behind other windows and supports a basic wallpaper, but does not
   persist icon positions, support multiple monitors, or handle desktop file
