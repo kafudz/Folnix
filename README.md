@@ -29,9 +29,11 @@ Implemented:
   paste into the folder, properties, and Empty Trash where applicable. The Trash
   entry uses a distinct full icon whenever it contains items.
 - Item context menus and keyboard actions for open, open in new tab/window,
-  copy, cut, paste into the clicked folder, rename, new folder, move to Trash,
+  copy, cut, copy path / copy path as URI (also `Ctrl+Shift+C` / `Ctrl+Alt+C`),
+  paste into the clicked folder, rename, new folder, move to Trash,
   delete permanently, restore/empty Trash when inside Trash, properties, reload,
   hidden files, sorting, view mode, zoom in/out/normal, search, and preferences.
+  Properties shows the recursive size and item count of folders.
   Pasting a name that already exists replaces the destination. For shell scripts
   and AppImages the Properties dialog offers an “Allow executing file as program”
   checkbox that applies the executable bit immediately.

@@ -724,6 +724,10 @@ impl MainWindow {
                 menu.append(&paste);
             }
 
+            if let Some(page) = this.active_page() {
+                menu.append(&copy_path_submenu(page, Some(target.clone())));
+            }
+
             menu.append(&gtk::SeparatorMenuItem::new());
             let properties = menu_item("Properties", "");
             let this_properties = this.clone();
@@ -1514,6 +1518,14 @@ impl MainWindow {
             self.state.open_paths(vec![home_dir()], true);
             return glib::Propagation::Stop;
         }
+        if control && shift && (key == keyname::c || key == keyname::C) {
+            self.copy_selection_paths(false);
+            return glib::Propagation::Stop;
+        }
+        if control && alt && (key == keyname::c || key == keyname::C) {
+            self.copy_selection_paths(true);
+            return glib::Propagation::Stop;
+        }
         if control && key == keyname::c {
             self.copy_selection();
             return glib::Propagation::Stop;
@@ -1599,6 +1611,19 @@ impl MainWindow {
                 page.set_status(&format!("Copied {} item(s)", paths.len()));
             }
         }
+    }
+
+    /// Copy the selected paths (or the open folder when nothing is selected)
+    /// as plain text, or as URIs when `as_uri` is set.
+    fn copy_selection_paths(&self, as_uri: bool) {
+        let Some(page) = self.active_page() else {
+            return;
+        };
+        let mut paths = page.selected_paths();
+        if paths.is_empty() {
+            paths = vec![page.path.borrow().clone()];
+        }
+        page.copy_paths_to_clipboard(&paths, as_uri);
     }
 
     fn cut_selection(&self) {
@@ -2459,6 +2484,9 @@ impl BrowserPage {
         properties.connect_activate(move |_| {
             show_properties(&this.window, &properties_folder);
         });
+        if !in_trash {
+            menu.append(&copy_path_submenu(self.clone(), Some(folder.clone())));
+        }
         menu.append(&properties);
 
         menu.show_all();
@@ -2561,6 +2589,7 @@ impl BrowserPage {
             }
         });
         menu.append(&copy);
+        menu.append(&copy_path_submenu(self.clone(), None));
 
         if !in_trash {
             let paste = menu_item("Paste", "Ctrl+V");
@@ -2728,6 +2757,29 @@ impl BrowserPage {
             }
         }
         paths
+    }
+
+    /// Put paths on the system clipboard as plain text (or URIs) for pasting
+    /// into a terminal/editor. Unlike Copy, this does not touch the internal
+    /// file clipboard used for paste operations.
+    fn copy_paths_to_clipboard(&self, paths: &[PathBuf], as_uri: bool) {
+        if paths.is_empty() {
+            return;
+        }
+        set_clipboard_text(&copy_path_text(paths, as_uri));
+        let count = paths.len();
+        let noun = if as_uri {
+            if count == 1 {
+                "URI"
+            } else {
+                "URIs"
+            }
+        } else if count == 1 {
+            "path"
+        } else {
+            "paths"
+        };
+        self.set_status(&format!("Copied {count} {noun} to clipboard"));
     }
 
     /// Select the item under a right-click so the context menu always acts on
@@ -3687,6 +3739,28 @@ fn menu_item(label: &str, accelerator: &str) -> gtk::MenuItem {
     item
 }
 
+/// "Copy Path" submenu: plain paths for a terminal, or URIs. With `fixed`
+/// set the given path is copied; otherwise the page's current selection is.
+fn copy_path_submenu(page: BrowserPage, fixed: Option<PathBuf>) -> gtk::MenuItem {
+    let item = gtk::MenuItem::with_label("Copy Path");
+    let submenu = gtk::Menu::new();
+    for (label, as_uri) in [("Path", false), ("Path as URI", true)] {
+        let entry = gtk::MenuItem::with_label(label);
+        let page = page.clone();
+        let fixed = fixed.clone();
+        entry.connect_activate(move |_| {
+            let paths = match &fixed {
+                Some(path) => vec![path.clone()],
+                None => page.selected_paths(),
+            };
+            page.copy_paths_to_clipboard(&paths, as_uri);
+        });
+        submenu.append(&entry);
+    }
+    item.set_submenu(Some(&submenu));
+    item
+}
+
 fn uri_targets() -> [TargetEntry; 1] {
     [TargetEntry::new(
         DND_URI_TARGET,
@@ -3888,6 +3962,65 @@ fn type_description(entry: &FileEntry) -> String {
     }
 }
 
+/// Human-readable size with the exact byte count appended, for the
+/// Properties dialog (e.g. `1.5 KiB (1536 bytes)`).
+fn format_size_detailed(size: u64) -> String {
+    if size < 1024 {
+        format!("{size} B")
+    } else {
+        format!("{} ({size} bytes)", format_size(size))
+    }
+}
+
+/// Total size and item count of a folder tree. Symlinks are counted by their
+/// own length and never followed, so a linked folder cannot inflate (or loop)
+/// the total. Unreadable entries are skipped rather than failing the walk.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct FolderSize {
+    bytes: u64,
+    items: u64,
+}
+
+fn folder_size(root: &Path) -> FolderSize {
+    let mut total = FolderSize::default();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            total.items = total.items.saturating_add(1);
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_dir() => stack.push(path),
+                Ok(metadata) => {
+                    total.bytes = total.bytes.saturating_add(metadata.len());
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    total
+}
+
+/// Clipboard text for `paths`: plain paths for pasting into a terminal or
+/// editor, or `file://` URIs (the form internal Copy already used).
+fn copy_path_text(paths: &[PathBuf], as_uri: bool) -> String {
+    if as_uri {
+        paths
+            .iter()
+            .map(|path| bookmarks::path_to_uri(path))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 fn format_size(size: u64) -> String {
     let units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
     let mut value = size as f64;
@@ -4000,6 +4133,11 @@ fn parse_wallpaper_mode(mode: &str) -> crate::config::WallpaperMode {
         "screen" => crate::config::WallpaperMode::Screen,
         _ => crate::config::WallpaperMode::Fill,
     }
+}
+
+fn set_clipboard_text(text: &str) {
+    let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+    clipboard.set_text(text);
 }
 
 fn set_clipboard_paths(window: &ApplicationWindow, paths: &[PathBuf]) {
@@ -4199,52 +4337,16 @@ fn show_about(parent: &ApplicationWindow) {
     dialog.show_all();
 }
 
+fn add_property_row(content: &gtk::Box, text: &str) -> Label {
+    let label = Label::new(Some(text));
+    label.set_halign(Align::Start);
+    label.set_selectable(true);
+    content.add(&label);
+    label
+}
+
 fn show_properties(parent: &ApplicationWindow, path: &Path) {
     let metadata = fs::symlink_metadata(path);
-    let text = match &metadata {
-        Ok(metadata) => {
-            let kind = if metadata.is_dir() {
-                "Folder"
-            } else if metadata.file_type().is_symlink() {
-                "Symbolic link"
-            } else {
-                "File"
-            };
-            let size = if metadata.is_dir() {
-                "—".to_owned()
-            } else {
-                let bytes = metadata.len();
-                if bytes < 1024 {
-                    format!("{bytes} B")
-                } else {
-                    // Show the exact byte count next to the rounded size so the
-                    // dialog is useful for both quick reading and verification.
-                    format!("{} ({bytes} bytes)", format_size(bytes))
-                }
-            };
-            let modified = metadata
-                .modified()
-                .map(format_time)
-                .unwrap_or_else(|_| "—".into());
-            let readonly = if metadata.permissions().readonly() {
-                "yes"
-            } else {
-                "no"
-            };
-            format!(
-                "Name: {}\nLocation: {}\nType: {}\nSize: {}\nModified: {}\nRead-only: {}",
-                path.file_name().unwrap_or_default().to_string_lossy(),
-                path.parent()
-                    .map(|parent| parent.display().to_string())
-                    .unwrap_or_default(),
-                kind,
-                size,
-                modified,
-                readonly
-            )
-        }
-        Err(error) => format!("Cannot read properties: {error}"),
-    };
 
     let dialog = gtk::Dialog::with_buttons(
         Some("Properties"),
@@ -4257,10 +4359,70 @@ fn show_properties(parent: &ApplicationWindow, path: &Path) {
     content.set_spacing(10);
     content.set_margin(12);
 
-    let label = Label::new(Some(&text));
-    label.set_halign(Align::Start);
-    label.set_selectable(true);
-    content.add(&label);
+    match &metadata {
+        Err(error) => {
+            add_property_row(&content, &format!("Cannot read properties: {error}"));
+        }
+        Ok(metadata) => {
+            let kind = if metadata.is_dir() {
+                "Folder"
+            } else if metadata.file_type().is_symlink() {
+                "Symbolic link"
+            } else {
+                "File"
+            };
+            let modified = metadata
+                .modified()
+                .map(format_time)
+                .unwrap_or_else(|_| "—".into());
+            let readonly = if metadata.permissions().readonly() {
+                "yes"
+            } else {
+                "no"
+            };
+            add_property_row(
+                &content,
+                &format!(
+                    "Name: {}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ),
+            );
+            add_property_row(
+                &content,
+                &format!(
+                    "Location: {}",
+                    path.parent()
+                        .map(|parent| parent.display().to_string())
+                        .unwrap_or_default()
+                ),
+            );
+            add_property_row(&content, &format!("Type: {kind}"));
+
+            if metadata.is_dir() {
+                // Folder totals can be slow on big trees, so walk on a worker
+                // thread and fill the rows in when the result arrives.
+                let size_label = add_property_row(&content, "Size: Calculating…");
+                let items_label = add_property_row(&content, "Items: Calculating…");
+                let (sender, receiver) = glib::MainContext::channel(glib::Priority::DEFAULT);
+                receiver.attach(None, move |total: FolderSize| {
+                    size_label.set_text(&format!("Size: {}", format_size_detailed(total.bytes)));
+                    items_label.set_text(&format!("Items: {}", total.items));
+                    glib::ControlFlow::Break
+                });
+                let target = path.to_path_buf();
+                thread::spawn(move || {
+                    let _ = sender.send(folder_size(&target));
+                });
+            } else {
+                add_property_row(
+                    &content,
+                    &format!("Size: {}", format_size_detailed(metadata.len())),
+                );
+            }
+            add_property_row(&content, &format!("Modified: {modified}"));
+            add_property_row(&content, &format!("Read-only: {readonly}"));
+        }
+    }
 
     if let Ok(metadata) = &metadata {
         // Scripts and AppImages usually need the executable bit before the
@@ -4597,6 +4759,45 @@ mod tests {
         assert_eq!(format_size(1024 * 1024), "1.0 MiB");
         assert_eq!(format_size(395_821_907_968), "368.6 GiB");
         assert_eq!(format_gb(395_821_907_968), "395.8 GB");
+    }
+
+    #[test]
+    fn folder_size_sums_files_recursively() {
+        let dir = temp_dir("folder-size");
+        fs::write(dir.join("a.txt"), b"12345").unwrap();
+        let sub = dir.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("b.bin"), b"123").unwrap();
+
+        let total = folder_size(&dir);
+        assert_eq!(total.bytes, 8);
+        assert_eq!(total.items, 3);
+
+        // A symlink back to the folder itself must not be followed.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&dir, dir.join("loop")).unwrap();
+            let total = folder_size(&dir);
+            assert_eq!(
+                total.bytes,
+                8 + fs::symlink_metadata(dir.join("loop")).unwrap().len()
+            );
+            assert_eq!(total.items, 4);
+        }
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn copy_path_text_renders_paths_and_uris() {
+        let paths = vec![PathBuf::from("/tmp/a b.txt"), PathBuf::from("/tmp/c.txt")];
+        assert_eq!(copy_path_text(&paths, false), "/tmp/a b.txt\n/tmp/c.txt");
+        assert_eq!(
+            copy_path_text(&paths, true),
+            "file:///tmp/a%20b.txt\nfile:///tmp/c.txt"
+        );
+        assert_eq!(format_size_detailed(500), "500 B");
+        assert_eq!(format_size_detailed(1536), "1.5 KiB (1536 bytes)");
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
