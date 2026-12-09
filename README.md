@@ -31,7 +31,9 @@ Implemented:
   paste into the folder, copy path, properties, safely remove/unmount for
   removable media and phones, and Empty Trash where applicable. The Trash
   entry uses a distinct full icon whenever it contains items.
-- Item context menus and keyboard actions for open, open in new tab/window,
+- Item context menus and keyboard actions for open, open with (default app
+  first, then every app supporting the file's type, plus the system app
+  chooser), open in new tab/window,
   copy, cut, copy path / copy path as URI (also `Ctrl+Shift+C` / `Ctrl+Alt+C`),
   paste into the clicked folder, rename, new folder, move to Trash,
   delete permanently, restore/empty Trash when inside Trash, properties, reload,

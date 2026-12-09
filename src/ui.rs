@@ -3039,6 +3039,12 @@ impl BrowserPage {
             }
         });
         menu.append(&open_window);
+
+        if let Some(entry) = &context_entry {
+            if !entry.is_directory {
+                menu.append(&open_with_menu_item(&self.window, &entry.path));
+            }
+        }
         menu.append(&gtk::SeparatorMenuItem::new());
 
         let cut = menu_item("Cut", "Ctrl+X");
@@ -4635,6 +4641,89 @@ fn menu_item(label: &str, accelerator: &str) -> gtk::MenuItem {
 
 /// "Copy Path" submenu: plain paths for a terminal, or URIs. With `fixed`
 /// set the given path is copied; otherwise the page's current selection is.
+/// "Open With" submenu for a file: the default application first, then
+/// every shown app that supports the file's MIME type, then the system
+/// application chooser.
+fn open_with_menu_item(window: &ApplicationWindow, path: &Path) -> gtk::MenuItem {
+    let item = gtk::MenuItem::with_label("Open With");
+    let submenu = gtk::Menu::new();
+
+    // Guess from the basename only: guessing from the full path can pick
+    // odd specializations (notes.txt -> text/x-log), which no app lists.
+    let (mime, _) = gio::content_type_guess(path.file_name().map(Path::new), &[]);
+    let default = gio::AppInfo::default_for_type(&mime, true);
+    let mut apps: Vec<gio::AppInfo> = gio::AppInfo::all()
+        .into_iter()
+        .filter(|app| {
+            app.should_show()
+                && app.supported_types().iter().any(|supported| {
+                    // Exact, wildcard, or subclass (e.g. text/x-log is-a
+                    // text/plain) matches all count.
+                    supported.as_str() == mime.as_str()
+                        || (supported.ends_with("/*")
+                            && mime.starts_with(&format!("{}/", &supported[..supported.len() - 2])))
+                        || gio::content_type_is_a(&mime, supported)
+                })
+        })
+        .collect();
+    apps.sort_by_key(|app| app.name().to_lowercase());
+    if let Some(default) = &default {
+        apps.retain(|app| app.id() != default.id());
+        apps.insert(0, default.clone());
+    }
+
+    let file = gio::File::for_path(path);
+    for app in apps.into_iter().take(12) {
+        let name = app.name().to_string();
+        let entry = menu_item(&name, "");
+        let launch_file = file.clone();
+        let error_window = window.clone();
+        entry.connect_activate(move |_| {
+            let context = gio::AppLaunchContext::new();
+            if let Err(error) = app.launch(std::slice::from_ref(&launch_file), Some(&context)) {
+                show_error(
+                    Some(&error_window),
+                    &format!("Cannot open with {name}: {error}"),
+                );
+            }
+        });
+        submenu.append(&entry);
+    }
+
+    submenu.append(&gtk::SeparatorMenuItem::new());
+    let other = menu_item("Other Application…", "");
+    let chooser_window = window.clone();
+    let chooser_path = path.to_path_buf();
+    other.connect_activate(move |_| {
+        let window = chooser_window.clone();
+        let path = chooser_path.clone();
+        // Open after the menu has popped down so its grab cannot swallow
+        // the modal chooser (same pattern as Preferences/About).
+        glib::idle_add_local_once(move || {
+            let file = gio::File::for_path(&path);
+            let dialog = gtk::AppChooserDialog::new(Some(&window), DialogFlags::MODAL, &file);
+            dialog.set_title("Open With");
+            let response = dialog.run();
+            if response == ResponseType::Ok {
+                if let Some(app) = dialog.app_info() {
+                    let context = gio::AppLaunchContext::new();
+                    if let Err(error) = app.launch(&[file], Some(&context)) {
+                        show_error(
+                            Some(&window),
+                            &format!("Cannot open with {}: {error}", app.name()),
+                        );
+                    }
+                }
+            }
+            dialog.close();
+        });
+    });
+    submenu.append(&other);
+
+    item.set_submenu(Some(&submenu));
+    item
+}
+
 fn copy_path_submenu(page: BrowserPage, fixed: Option<PathBuf>) -> gtk::MenuItem {
     let item = gtk::MenuItem::with_label("Copy Path");
     let submenu = gtk::Menu::new();
