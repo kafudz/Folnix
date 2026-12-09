@@ -40,8 +40,8 @@ use crate::{
     filter::HiddenFilter,
     ipc::{self, IpcRequest, IpcServer},
     model::{
-        scan_directory, DirectoryScan, EntryKind, FileEntry, ScanCancellation, ScanError,
-        SortField, SortOptions,
+        insertion_index, scan_directory, DirectoryScan, EntryKind, FileEntry, ScanCancellation,
+        ScanError, SortField, SortOptions,
     },
     ops::{self, ExistingTarget},
     search::{self, SearchOptions},
@@ -2368,6 +2368,8 @@ struct BrowserPage {
     drag_hover: Rc<RefCell<Option<DropHover>>>,
     dir_monitor: Rc<RefCell<Option<gio::FileMonitor>>>,
     reload_pending: Rc<Cell<bool>>,
+    monitor_batch: Rc<RefCell<Vec<PathBuf>>>,
+    monitor_full: Rc<Cell<bool>>,
     search_mode: Rc<Cell<bool>>,
     search_pattern: Rc<RefCell<Option<String>>>,
     status_text: Rc<RefCell<String>>,
@@ -2411,6 +2413,8 @@ impl BrowserPage {
         let drag_hover = Rc::new(RefCell::new(None));
         let dir_monitor = Rc::new(RefCell::new(None));
         let reload_pending = Rc::new(Cell::new(false));
+        let monitor_batch = Rc::new(RefCell::new(Vec::new()));
+        let monitor_full = Rc::new(Cell::new(false));
         let search_mode = Rc::new(Cell::new(false));
         let search_pattern = Rc::new(RefCell::new(None));
         let status_text = Rc::new(RefCell::new("Loading…".to_owned()));
@@ -2511,6 +2515,8 @@ impl BrowserPage {
             drag_hover,
             dir_monitor,
             reload_pending,
+            monitor_batch,
+            monitor_full,
             search_mode,
             search_pattern,
             status_text,
@@ -3479,7 +3485,19 @@ impl BrowserPage {
         });
     }
 
-    fn append_row(&self, entry: &FileEntry) {
+    /// Display values for one entry's rows in both stores.
+    fn row_values(
+        &self,
+        entry: &FileEntry,
+    ) -> (
+        gdk_pixbuf::Pixbuf,
+        gdk_pixbuf::Pixbuf,
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) {
         let icon = load_icon(
             &self.state,
             entry,
@@ -3500,9 +3518,21 @@ impl BrowserPage {
             .modified
             .map(format_time)
             .unwrap_or_else(|| String::from("—"));
+        (icon, list_icon, name, uri, size, kind, modified)
+    }
 
+    fn append_row(&self, entry: &FileEntry) {
+        let index = self.icon_store.iter_n_children(None).max(0) as usize;
+        self.insert_row(entry, index);
+    }
+
+    /// Insert `entry`'s rows at `index` in both stores (append when at end).
+    fn insert_row(&self, entry: &FileEntry, index: usize) {
+        let (icon, list_icon, name, uri, size, kind, modified) = self.row_values(entry);
+        let icon_pos =
+            (index < self.icon_store.iter_n_children(None).max(0) as usize).then_some(index as u32);
         self.icon_store.insert_with_values(
-            None,
+            icon_pos,
             &[
                 (ICON_COLUMN as u32, &icon),
                 (ICON_NAME_COLUMN as u32, &name),
@@ -3512,8 +3542,10 @@ impl BrowserPage {
                 (ICON_MODIFIED_COLUMN as u32, &modified),
             ],
         );
+        let list_pos =
+            (index < self.list_store.iter_n_children(None).max(0) as usize).then_some(index as u32);
         self.list_store.insert_with_values(
-            None,
+            list_pos,
             &[
                 (LIST_ICON_COLUMN as u32, &list_icon),
                 (LIST_NAME_COLUMN as u32, &name),
@@ -3523,6 +3555,39 @@ impl BrowserPage {
                 (LIST_PATH_COLUMN as u32, &uri),
             ],
         );
+    }
+
+    /// Refresh an existing entry's row values in place (same position).
+    fn update_row(&self, entry: &FileEntry, index: usize) {
+        let (icon, list_icon, name, uri, size, kind, modified) = self.row_values(entry);
+        if let Some(iter) = row_iter(&self.icon_store, index) {
+            self.icon_store
+                .set_value(&iter, ICON_COLUMN as u32, &icon.to_value());
+            self.icon_store
+                .set_value(&iter, ICON_NAME_COLUMN as u32, &name.to_value());
+            self.icon_store
+                .set_value(&iter, ICON_PATH_COLUMN as u32, &uri.to_value());
+            self.icon_store
+                .set_value(&iter, ICON_SIZE_COLUMN as u32, &size.to_value());
+            self.icon_store
+                .set_value(&iter, ICON_TYPE_COLUMN as u32, &kind.to_value());
+            self.icon_store
+                .set_value(&iter, ICON_MODIFIED_COLUMN as u32, &modified.to_value());
+        }
+        if let Some(iter) = row_iter(&self.list_store, index) {
+            self.list_store
+                .set_value(&iter, LIST_ICON_COLUMN as u32, &list_icon.to_value());
+            self.list_store
+                .set_value(&iter, LIST_NAME_COLUMN as u32, &name.to_value());
+            self.list_store
+                .set_value(&iter, LIST_SIZE_COLUMN as u32, &size.to_value());
+            self.list_store
+                .set_value(&iter, LIST_TYPE_COLUMN as u32, &kind.to_value());
+            self.list_store
+                .set_value(&iter, LIST_MODIFIED_COLUMN as u32, &modified.to_value());
+            self.list_store
+                .set_value(&iter, LIST_PATH_COLUMN as u32, &uri.to_value());
+        }
     }
 
     fn clear_models(&self) {
@@ -4207,6 +4272,8 @@ impl BrowserPage {
     fn stop_directory_watch(&self) {
         *self.dir_monitor.borrow_mut() = None;
         self.reload_pending.set(false);
+        self.monitor_batch.borrow_mut().clear();
+        self.monitor_full.set(false);
     }
 
     fn watch_directory(&self, directory: &Path) {
@@ -4222,7 +4289,7 @@ impl BrowserPage {
             Err(_) => return,
         };
         let this = self.clone();
-        monitor.connect_changed(move |_, _, _, event| {
+        monitor.connect_changed(move |_, file, other, event| {
             use gio::FileMonitorEvent;
             match event {
                 FileMonitorEvent::Changed
@@ -4234,26 +4301,186 @@ impl BrowserPage {
                 | FileMonitorEvent::MovedOut
                 | FileMonitorEvent::Renamed
                 | FileMonitorEvent::Moved => {}
+                FileMonitorEvent::Unmounted | FileMonitorEvent::PreUnmount => {
+                    this.monitor_full.set(true);
+                }
                 _ => return,
             }
-            // Coalesce bursts (downloads write many chunks) into one reload.
-            if this.reload_pending.get() || this.search_mode.get() {
+            if this.search_mode.get() {
+                return;
+            }
+            if let Some(path) = file.path() {
+                this.monitor_batch.borrow_mut().push(path);
+            }
+            if let Some(other) = other {
+                if let Some(path) = other.path() {
+                    this.monitor_batch.borrow_mut().push(path);
+                }
+            }
+            // Coalesce bursts (downloads write many chunks) into one batch.
+            if this.reload_pending.get() {
                 return;
             }
             this.reload_pending.set(true);
             let this2 = this.clone();
-            glib::timeout_add_local(std::time::Duration::from_millis(350), move || {
-                // If watch was stopped/replaced, skip the stale reload.
+            glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
+                // If watch was stopped/replaced, skip the stale batch.
                 if !this2.reload_pending.replace(false) {
                     return glib::ControlFlow::Break;
                 }
-                if !this2.search_mode.get() {
-                    this2.reload();
-                }
+                this2.process_monitor_batch();
                 glib::ControlFlow::Break
             });
         });
         *self.dir_monitor.borrow_mut() = Some(monitor);
+    }
+
+    /// Apply one coalesced batch of monitor events. Changed children are
+    /// upserted/removed incrementally so selection and scroll survive;
+    /// anything ambiguous (the directory itself changed, unmount, a
+    /// still-loading view, or a bulk burst) falls back to a full reload.
+    fn process_monitor_batch(&self) {
+        let batch = std::mem::take(&mut *self.monitor_batch.borrow_mut());
+        let full = self.monitor_full.replace(false);
+        if batch.is_empty() && !full {
+            return;
+        }
+        if self.search_mode.get() {
+            return;
+        }
+        let populating = self.populate_index.get() < self.entries.borrow().len();
+        let distinct: HashSet<&PathBuf> = batch.iter().collect();
+        if full || populating || distinct.len() > 128 {
+            self.reload();
+            return;
+        }
+        let dir = self.path.borrow().clone();
+        let mut needs_reload = false;
+        for path in distinct {
+            if *path == dir {
+                needs_reload = true;
+                break;
+            }
+            if path.parent() == Some(dir.as_path()) {
+                self.upsert_entry(path);
+            }
+        }
+        if needs_reload {
+            self.reload();
+            return;
+        }
+        self.update_status();
+    }
+
+    /// Re-scan one child path and insert, update, hide, or remove its entry
+    /// to match what is actually on disk now.
+    fn upsert_entry(&self, path: &Path) {
+        let visible = FileEntry::from_path(path.to_path_buf())
+            .ok()
+            .filter(|entry| {
+                let mut filter = HiddenFilter::default();
+                filter.set(self.hidden.get());
+                filter.should_show(&entry.name.to_string_lossy())
+            });
+        match visible {
+            Some(entry) => self.insert_or_update_entry(entry),
+            None => self.remove_entry(path),
+        }
+    }
+
+    fn insert_or_update_entry(&self, entry: FileEntry) {
+        let existing = self.entry_index.borrow().get(&entry.path).copied();
+        match existing {
+            None => {
+                let index = insertion_index(&self.entries.borrow(), &entry, self.sort.get(), None);
+                self.insert_entry_at(entry, index);
+            }
+            Some(old_index) => {
+                let new_index = insertion_index(
+                    &self.entries.borrow(),
+                    &entry,
+                    self.sort.get(),
+                    Some(old_index),
+                );
+                if new_index == old_index {
+                    self.entries.borrow_mut()[old_index] = entry.clone();
+                    self.update_row(&entry, old_index);
+                } else {
+                    let was_selected = self.entry_is_selected(old_index);
+                    self.remove_entry_at(old_index);
+                    self.insert_entry_at(entry, new_index);
+                    if was_selected {
+                        self.select_entry_at(new_index);
+                    }
+                }
+            }
+        }
+    }
+
+    fn insert_entry_at(&self, entry: FileEntry, index: usize) {
+        self.entries.borrow_mut().insert(index, entry.clone());
+        self.rebuild_entry_index_from(index);
+        self.insert_row(&entry, index);
+    }
+
+    fn remove_entry(&self, path: &Path) {
+        // End the index borrow before mutating it in remove_entry_at;
+        // holding it across the call panics (RefCell already borrowed).
+        let index = self.entry_index.borrow().get(path).copied();
+        if let Some(index) = index {
+            self.remove_entry_at(index);
+        }
+    }
+
+    fn remove_entry_at(&self, index: usize) {
+        if index >= self.entries.borrow().len() {
+            return;
+        }
+        let removed = self.entries.borrow_mut().remove(index).path;
+        self.entry_index.borrow_mut().remove(&removed);
+        self.rebuild_entry_index_from(index);
+        if let Some(iter) = row_iter(&self.icon_store, index) {
+            self.icon_store.remove(&iter);
+        }
+        if let Some(iter) = row_iter(&self.list_store, index) {
+            self.list_store.remove(&iter);
+        }
+    }
+
+    fn rebuild_entry_index_from(&self, start: usize) {
+        let entries = self.entries.borrow();
+        let mut index = self.entry_index.borrow_mut();
+        for (position, entry) in entries.iter().enumerate().skip(start) {
+            index.insert(entry.path.clone(), position);
+        }
+    }
+
+    fn entry_is_selected(&self, index: usize) -> bool {
+        let wanted = index as i32;
+        self.icon_view
+            .selected_items()
+            .iter()
+            .any(|path| path.indices().first() == Some(&wanted))
+            || self
+                .list_view
+                .selection()
+                .selected_rows()
+                .0
+                .iter()
+                .any(|path| path.indices().first() == Some(&wanted))
+    }
+
+    fn select_entry_at(&self, index: usize) {
+        if let Some(iter) = row_iter(&self.icon_store, index) {
+            if let Some(path) = self.icon_store.path(&iter) {
+                self.icon_view.select_path(&path);
+            }
+        }
+        if let Some(iter) = row_iter(&self.list_store, index) {
+            if let Some(path) = self.list_store.path(&iter) {
+                self.list_view.selection().select_path(&path);
+            }
+        }
     }
 }
 
@@ -4501,6 +4728,15 @@ fn volume_icon_name(volume: &gio::Volume) -> String {
         }
     }
     "drive-removable-media".to_string()
+}
+
+/// Iterator for row `index` in `store`, or `None` when past the end
+/// (which `insert_with_values` treats as append).
+fn row_iter(store: &ListStore, index: usize) -> Option<gtk::TreeIter> {
+    if index > i32::MAX as usize {
+        return None;
+    }
+    store.iter_nth_child(None, index as i32)
 }
 
 fn sidebar_contains(store: &ListStore, path: &Path) -> bool {

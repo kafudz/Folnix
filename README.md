@@ -59,7 +59,10 @@ Implemented:
   Right-clicking an item marks it before the context menu opens.
 - Asynchronous, cancellable directory scans and recursive search. Results are
   delivered to the GTK main loop in batches so large directories remain
-  responsive.
+  responsive. The open folder is watched live: external file/folder
+  creations, deletions, renames, and modifications update just the affected
+  entries in place (preserving selection and scroll), with a full reload only
+  as a fallback for bulk or ambiguous changes.
 - Archives: right-click → Compress (`.zip`, `.7z`, `.tar.gz`, `.tar`) and
   Extract Here / Extract To… for `.zip`, `.7z`, `.tar`, `.tar.gz`, `.tgz` and
   `.rar`. Everything except RAR is pure Rust (no external `zip`/`unzip`/`tar`/

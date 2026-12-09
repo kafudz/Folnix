@@ -206,6 +206,29 @@ pub(crate) fn compare_entries(a: &FileEntry, b: &FileEntry, options: SortOptions
     }
 }
 
+/// Index at which `entry` belongs in `entries` (already sorted by
+/// `compare_entries`), optionally ignoring the element at `exclude` (its
+/// current position when re-inserting an updated entry).
+pub(crate) fn insertion_index(
+    entries: &[FileEntry],
+    entry: &FileEntry,
+    sort: SortOptions,
+    exclude: Option<usize>,
+) -> usize {
+    let mut index = 0;
+    for (position, existing) in entries.iter().enumerate() {
+        if exclude == Some(position) {
+            continue;
+        }
+        if compare_entries(existing, entry, sort) == Ordering::Less {
+            index += 1;
+        } else {
+            break;
+        }
+    }
+    index
+}
+
 fn kind_rank(kind: EntryKind) -> u8 {
     match kind {
         EntryKind::Directory => 0,
@@ -233,6 +256,67 @@ mod tests {
             std::env::temp_dir().join(format!("pcmanfm-rs-model-{}-{stamp}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    #[test]
+    fn insertion_index_respects_sort_and_exclude() {
+        let dir = temp_dir();
+        let make = |name: &str, size: u64, dir: bool| FileEntry {
+            path: dir_path(name),
+            name: name.into(),
+            kind: if dir {
+                EntryKind::Directory
+            } else {
+                EntryKind::File
+            },
+            is_directory: dir,
+            is_hidden: false,
+            size,
+            modified: None,
+            readonly: false,
+        };
+        fn dir_path(name: &str) -> PathBuf {
+            PathBuf::from(name)
+        }
+        let entries = vec![
+            make("docs", 0, true),
+            make("a.txt", 10, false),
+            make("b.txt", 20, false),
+        ];
+
+        let by_name = SortOptions::default();
+        assert_eq!(
+            insertion_index(&entries, &make("aa.txt", 0, false), by_name, None),
+            2
+        );
+        assert_eq!(
+            insertion_index(&entries, &make("0.txt", 0, false), by_name, None),
+            1
+        );
+        assert_eq!(
+            insertion_index(&entries, &make("z-dir", 0, true), by_name, None),
+            1
+        );
+        // Re-inserting b.txt (index 2) after a size change keeps it last.
+        assert_eq!(
+            insertion_index(&entries, &make("b.txt", 99, false), by_name, Some(2)),
+            2
+        );
+
+        let by_size = SortOptions {
+            field: SortField::Size,
+            ..SortOptions::default()
+        };
+        assert_eq!(
+            insertion_index(&entries, &make("big.bin", 99, false), by_size, None),
+            3
+        );
+        assert_eq!(
+            insertion_index(&entries, &make("tiny", 1, false), by_size, None),
+            1
+        );
+
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
