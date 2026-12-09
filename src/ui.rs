@@ -567,7 +567,7 @@ impl MainWindow {
         let transfer_bar = gtk::ProgressBar::new();
         transfer_bar.set_show_text(true);
         transfer_bar.set_visible(false);
-        transfer_bar.set_size_request(180, -1);
+        transfer_bar.set_size_request(240, -1);
 
         let status_bar = GtkBox::new(Orientation::Horizontal, 0);
         status_bar.set_widget_name("pcmanfm-statusbar");
@@ -2013,7 +2013,6 @@ impl MainWindow {
             .sum();
         page.spawn_operation_with_progress(
             if cut { "Moving" } else { "Copying" },
-            total_bytes,
             move |progress| {
                 let mut done = 0u64;
                 let mut copied = 0usize;
@@ -2025,7 +2024,7 @@ impl MainWindow {
                         .file_name()
                         .ok_or_else(|| format!("{} has no file name", source.display()))?;
                     let display = name.to_string_lossy().into_owned();
-                    progress(done, &display);
+                    progress(done, Some(total_bytes), &display);
                     let candidate = destination.join(name);
                     if cut {
                         ops::move_path_with_progress(
@@ -2034,7 +2033,7 @@ impl MainWindow {
                             ExistingTarget::Replace,
                             &mut |bytes| {
                                 done += bytes;
-                                progress(done, &display);
+                                progress(done, Some(total_bytes), &display);
                             },
                         )
                         .map_err(|error| error.to_string())?;
@@ -2045,7 +2044,7 @@ impl MainWindow {
                             ExistingTarget::Replace,
                             &mut |bytes| {
                                 done += bytes;
-                                progress(done, &display);
+                                progress(done, Some(total_bytes), &display);
                             },
                         )
                         .map_err(|error| error.to_string())?;
@@ -3842,10 +3841,19 @@ impl BrowserPage {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        self.spawn_operation(&format!("Compressing to {name}…"), move || {
-            archive::compress(&sources, &destination, format)
-                .map(|_| format!("Created {name}"))
-                .map_err(|error| format!("Compression failed: {error}"))
+        let total_bytes: u64 = sources
+            .iter()
+            .map(|source| transfer_source_bytes(source))
+            .sum();
+        self.spawn_operation_with_progress("Compressing", move |progress| {
+            archive::compress_with_progress(
+                &sources,
+                &destination,
+                format,
+                &mut |done, _total, entry| progress(done, Some(total_bytes), entry),
+            )
+            .map(|_| format!("Created {name}"))
+            .map_err(|error| format!("Compression failed: {error}"))
         });
     }
 
@@ -3874,14 +3882,14 @@ impl BrowserPage {
                 None => return,
             }
         }
-        let name = archive_path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        self.spawn_operation(&format!("Extracting {name}…"), move || {
-            archive::extract(&archive_path, &destination)
-                .map(|path| format!("Extracted to {}", path.display()))
-                .map_err(|error| format!("Extraction failed: {error}"))
+        self.spawn_operation_with_progress("Extracting", move |progress| {
+            archive::extract_with_progress(
+                &archive_path,
+                &destination,
+                &mut |done, total, entry| progress(done, total, entry),
+            )
+            .map(|path| format!("Extracted to {}", path.display()))
+            .map_err(|error| format!("Extraction failed: {error}"))
         });
     }
 
@@ -3958,7 +3966,6 @@ impl BrowserPage {
             .sum();
         self.spawn_operation_with_progress(
             if copy { "Copying" } else { "Moving" },
-            total_bytes,
             move |progress| {
                 let mut done = 0u64;
                 let mut count = 0usize;
@@ -3973,7 +3980,7 @@ impl BrowserPage {
                         .file_name()
                         .map(|name| name.to_string_lossy().into_owned())
                         .unwrap_or_else(|| transfer.target.to_string_lossy().into_owned());
-                    progress(done, &display);
+                    progress(done, Some(total_bytes), &display);
                     if copy {
                         ops::copy_path_with_progress(
                             &transfer.source,
@@ -3981,7 +3988,7 @@ impl BrowserPage {
                             policy,
                             &mut |bytes| {
                                 done += bytes;
-                                progress(done, &display);
+                                progress(done, Some(total_bytes), &display);
                             },
                         )
                         .map_err(|error| error.to_string())?;
@@ -3992,7 +3999,7 @@ impl BrowserPage {
                             policy,
                             &mut |bytes| {
                                 done += bytes;
-                                progress(done, &display);
+                                progress(done, Some(total_bytes), &display);
                             },
                         )
                         .map_err(|error| error.to_string())?;
@@ -4042,27 +4049,31 @@ impl BrowserPage {
     /// (cumulative done bytes + current item name) so the status bar can
     /// show a live transfer percentage. Reports are throttled to at most
     /// one per MiB (plus one per item change).
-    fn spawn_operation_with_progress<F>(&self, label: &str, total_bytes: u64, operation: F)
+    fn spawn_operation_with_progress<F>(&self, label: &str, operation: F)
     where
-        F: FnOnce(&(dyn Fn(u64, &str) + Send + Sync)) -> Result<String, String> + Send + 'static,
+        F: FnOnce(&(dyn Fn(u64, Option<u64>, &str) + Send + Sync)) -> Result<String, String>
+            + Send
+            + 'static,
     {
         self.show_transfer(&format!("{label}…"), Some(0.0));
         let page = self.clone();
         let label = label.to_owned();
         let (sender, receiver) = glib::MainContext::channel(glib::Priority::DEFAULT);
         receiver.attach(None, move |event: TransferEvent| match event {
-            TransferEvent::Progress(done, name) => {
-                let (text, fraction) = if total_bytes > 0 {
-                    let fraction = done as f64 / total_bytes as f64;
-                    (
-                        format!(
-                            "{label} {name} — {:.0}%",
-                            (fraction * 100.0).clamp(0.0, 100.0)
-                        ),
-                        Some(fraction),
-                    )
-                } else {
-                    (format!("{label} {name}…"), None)
+            TransferEvent::Progress(done, total, name) => {
+                let (text, fraction) = match total {
+                    Some(total) if total > 0 => {
+                        let fraction = done as f64 / total as f64;
+                        (
+                            format!(
+                                "{label} {name} — {:.0}%",
+                                (fraction * 100.0).clamp(0.0, 100.0)
+                            ),
+                            Some(fraction),
+                        )
+                    }
+                    _ if done > 0 => (format!("{label} {name} ({})", format_size(done)), None),
+                    _ => (format!("{label} {name}…"), None),
                 };
                 page.show_transfer(&text, fraction);
                 glib::ControlFlow::Continue
@@ -4090,13 +4101,13 @@ impl BrowserPage {
             let progress = {
                 let sender = sender.clone();
                 let last = std::sync::Arc::clone(&last);
-                move |done: u64, name: &str| {
+                move |done: u64, total: Option<u64>, name: &str| {
                     let mut last = last.lock().unwrap();
-                    let advanced =
-                        done >= last.0.saturating_add(1024 * 1024) || done >= total_bytes;
+                    let advanced = done >= last.0.saturating_add(1024 * 1024)
+                        || total.is_some_and(|total| done >= total);
                     if name != last.1 || advanced {
                         *last = (done, name.to_owned());
-                        let _ = sender.send(TransferEvent::Progress(done, name.to_owned()));
+                        let _ = sender.send(TransferEvent::Progress(done, total, name.to_owned()));
                     }
                 }
             };
@@ -4109,7 +4120,7 @@ impl BrowserPage {
 /// Events from a background transfer: throttled byte progress, then the
 /// final result.
 enum TransferEvent {
-    Progress(u64, String),
+    Progress(u64, Option<u64>, String),
     Done(Result<String, String>),
 }
 

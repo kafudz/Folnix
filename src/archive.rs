@@ -166,7 +166,14 @@ pub fn default_archive_path(
 
 trait Sink {
     fn directory(&mut self, name: &str, path: &Path, meta: &fs::Metadata) -> io::Result<()>;
-    fn file(&mut self, name: &str, path: &Path, meta: &fs::Metadata) -> io::Result<()>;
+    fn file(
+        &mut self,
+        name: &str,
+        path: &Path,
+        meta: &fs::Metadata,
+        progress: &mut dyn FnMut(u64, Option<u64>, &str),
+        done: &mut u64,
+    ) -> io::Result<()>;
     fn symlink(&mut self, name: &str, path: &Path, meta: &fs::Metadata) -> io::Result<()>;
 }
 
@@ -196,12 +203,29 @@ impl Sink for ZipSink {
             .map_err(io::Error::from)
     }
 
-    fn file(&mut self, name: &str, path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    fn file(
+        &mut self,
+        name: &str,
+        path: &Path,
+        meta: &fs::Metadata,
+        progress: &mut dyn FnMut(u64, Option<u64>, &str),
+        done: &mut u64,
+    ) -> io::Result<()> {
         let mut input = File::open(path)?;
         self.writer
             .start_file(name, Self::options(meta))
             .map_err(io::Error::from)?;
-        io::copy(&mut input, &mut self.writer)?;
+        // Counted copy so a single large file still reports progress.
+        let mut buffer = vec![0u8; 128 * 1024];
+        loop {
+            let read = input.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            self.writer.write_all(&buffer[..read])?;
+            *done = done.saturating_add(read as u64);
+            progress(*done, None, name);
+        }
         Ok(())
     }
 
@@ -222,8 +246,18 @@ impl<W: Write> Sink for TarSink<W> {
         self.builder.append_path_with_name(path, name)
     }
 
-    fn file(&mut self, name: &str, path: &Path, _meta: &fs::Metadata) -> io::Result<()> {
-        self.builder.append_path_with_name(path, name)
+    fn file(
+        &mut self,
+        name: &str,
+        path: &Path,
+        meta: &fs::Metadata,
+        progress: &mut dyn FnMut(u64, Option<u64>, &str),
+        done: &mut u64,
+    ) -> io::Result<()> {
+        self.builder.append_path_with_name(path, name)?;
+        *done = done.saturating_add(meta.len());
+        progress(*done, None, name);
+        Ok(())
     }
 
     fn symlink(&mut self, name: &str, path: &Path, _meta: &fs::Metadata) -> io::Result<()> {
@@ -272,6 +306,8 @@ fn add_tree_7z<W: Write + Seek>(
     path: &Path,
     name: &str,
     skip: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>, &str),
+    done: &mut u64,
 ) -> io::Result<()> {
     if path == skip {
         return Ok(());
@@ -293,7 +329,14 @@ fn add_tree_7z<W: Write + Seek>(
         children.sort();
         for child in children {
             let child_name = format!("{name}/{}", child.to_string_lossy());
-            add_tree_7z(writer, &path.join(&child), &child_name, skip)?;
+            add_tree_7z(
+                writer,
+                &path.join(&child),
+                &child_name,
+                skip,
+                progress,
+                done,
+            )?;
         }
         Ok(())
     } else if kind.is_file() {
@@ -301,13 +344,22 @@ fn add_tree_7z<W: Write + Seek>(
         writer
             .push_archive_entry(entry, Some(input))
             .map_err(sevenz_error)?;
+        *done = done.saturating_add(meta.len());
+        progress(*done, None, name);
         Ok(())
     } else {
         Ok(())
     }
 }
 
-fn add_tree(sink: &mut dyn Sink, path: &Path, name: &str, skip: &Path) -> io::Result<()> {
+fn add_tree(
+    sink: &mut dyn Sink,
+    path: &Path,
+    name: &str,
+    skip: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>, &str),
+    done: &mut u64,
+) -> io::Result<()> {
     if path == skip {
         return Ok(());
     }
@@ -323,38 +375,51 @@ fn add_tree(sink: &mut dyn Sink, path: &Path, name: &str, skip: &Path) -> io::Re
         children.sort();
         for child in children {
             let child_name = format!("{name}/{}", child.to_string_lossy());
-            add_tree(sink, &path.join(&child), &child_name, skip)?;
+            add_tree(sink, &path.join(&child), &child_name, skip, progress, done)?;
         }
         Ok(())
     } else if kind.is_file() {
-        sink.file(name, path, &meta)
+        sink.file(name, path, &meta, progress, done)
     } else {
         // Sockets, FIFOs and device nodes are not archived.
         Ok(())
     }
 }
 
-fn write_archive(sources: &[PathBuf], temp: &Path, format: ArchiveFormat) -> io::Result<()> {
+fn write_archive(
+    sources: &[PathBuf],
+    temp: &Path,
+    format: ArchiveFormat,
+    progress: &mut dyn FnMut(u64, Option<u64>, &str),
+) -> io::Result<()> {
     let output = BufWriter::new(OpenOptions::new().write(true).create_new(true).open(temp)?);
 
-    fn run(sink: &mut dyn Sink, sources: &[PathBuf], temp: &Path) -> io::Result<()> {
+    fn run(
+        sink: &mut dyn Sink,
+        sources: &[PathBuf],
+        temp: &Path,
+        progress: &mut dyn FnMut(u64, Option<u64>, &str),
+        done: &mut u64,
+    ) -> io::Result<()> {
         for source in sources {
             let name = source
                 .file_name()
                 .ok_or_else(|| invalid(format!("{} has no file name", source.display())))?
                 .to_string_lossy()
                 .into_owned();
-            add_tree(sink, source, &name, temp)?;
+            add_tree(sink, source, &name, temp, progress, done)?;
         }
         Ok(())
     }
+
+    let mut done = 0u64;
 
     match format {
         ArchiveFormat::Zip => {
             let mut sink = ZipSink {
                 writer: zip::ZipWriter::new(output),
             };
-            run(&mut sink, sources, temp)?;
+            run(&mut sink, sources, temp, progress, &mut done)?;
             let mut inner = sink.writer.finish().map_err(io::Error::from)?;
             inner.flush()
         }
@@ -363,7 +428,7 @@ fn write_archive(sources: &[PathBuf], temp: &Path, format: ArchiveFormat) -> io:
                 builder: tar::Builder::new(output),
             };
             sink.builder.follow_symlinks(false);
-            run(&mut sink, sources, temp)?;
+            run(&mut sink, sources, temp, progress, &mut done)?;
             let mut inner = sink.builder.into_inner()?;
             inner.flush()
         }
@@ -373,7 +438,7 @@ fn write_archive(sources: &[PathBuf], temp: &Path, format: ArchiveFormat) -> io:
                 builder: tar::Builder::new(encoder),
             };
             sink.builder.follow_symlinks(false);
-            run(&mut sink, sources, temp)?;
+            run(&mut sink, sources, temp, progress, &mut done)?;
             let encoder = sink.builder.into_inner()?;
             let mut inner = encoder.finish()?;
             inner.flush()
@@ -389,7 +454,7 @@ fn write_archive(sources: &[PathBuf], temp: &Path, format: ArchiveFormat) -> io:
                     .ok_or_else(|| invalid(format!("{} has no file name", source.display())))?
                     .to_string_lossy()
                     .into_owned();
-                add_tree_7z(&mut writer, source, &name, temp)?;
+                add_tree_7z(&mut writer, source, &name, temp, progress, &mut done)?;
             }
             let mut inner = writer.finish()?;
             inner.flush()
@@ -400,6 +465,17 @@ fn write_archive(sources: &[PathBuf], temp: &Path, format: ArchiveFormat) -> io:
 /// Create `destination` containing `sources` (each stored under its own file
 /// name).  Refuses to overwrite an existing destination.
 pub fn compress(sources: &[PathBuf], destination: &Path, format: ArchiveFormat) -> io::Result<()> {
+    compress_with_progress(sources, destination, format, &mut |_, _, _| {})
+}
+
+/// Like [`compress`], reporting `(done_bytes, total=None, current_name)`
+/// after each file is stored, for progress display.
+pub fn compress_with_progress(
+    sources: &[PathBuf],
+    destination: &Path,
+    format: ArchiveFormat,
+    progress: &mut dyn FnMut(u64, Option<u64>, &str),
+) -> io::Result<()> {
     if sources.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -435,7 +511,7 @@ pub fn compress(sources: &[PathBuf], destination: &Path, format: ArchiveFormat) 
     temp_name.push(".partial");
     let temp = destination.with_file_name(temp_name);
 
-    match write_archive(sources, &temp, format) {
+    match write_archive(sources, &temp, format, progress) {
         Ok(()) => {
             let result = fs::rename(&temp, destination);
             if result.is_err() {
@@ -494,9 +570,17 @@ fn ensure_no_symlink_ancestors(root: &Path, relative: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn extract_zip(archive: &Path, staging: &Path) -> io::Result<()> {
+fn extract_zip(
+    archive: &Path,
+    staging: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>, &str),
+) -> io::Result<()> {
     let mut zip =
         zip::ZipArchive::new(BufReader::new(File::open(archive)?)).map_err(io::Error::from)?;
+    let total: u64 = (0..zip.len())
+        .filter_map(|index| zip.by_index(index).ok().map(|entry| entry.size()))
+        .sum();
+    let mut done = 0u64;
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(io::Error::from)?;
         let raw_name = entry.name().to_owned();
@@ -509,6 +593,7 @@ fn extract_zip(archive: &Path, staging: &Path) -> io::Result<()> {
 
         if entry.is_dir() {
             fs::create_dir_all(&output)?;
+            progress(done, Some(total), &raw_name);
             continue;
         }
         if let Some(parent) = output.parent() {
@@ -525,7 +610,16 @@ fn extract_zip(archive: &Path, staging: &Path) -> io::Result<()> {
             .write(true)
             .create_new(true)
             .open(&output)?;
-        io::copy(&mut entry, &mut file)?;
+        let mut buffer = vec![0u8; 128 * 1024];
+        loop {
+            let read = entry.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            file.write_all(&buffer[..read])?;
+            done = done.saturating_add(read as u64);
+            progress(done, Some(total), &raw_name);
+        }
         drop(file);
         if let Some(mode) = mode {
             fs::set_permissions(&output, fs::Permissions::from_mode(mode & 0o777))?;
@@ -534,13 +628,19 @@ fn extract_zip(archive: &Path, staging: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn extract_tar<R: Read>(reader: R, staging: &Path) -> io::Result<()> {
+fn extract_tar<R: Read>(
+    reader: R,
+    staging: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>, &str),
+) -> io::Result<()> {
     let mut archive = tar::Archive::new(reader);
     archive.set_preserve_permissions(false);
     archive.set_unpack_xattrs(false);
+    let mut done = 0u64;
     for entry in archive.entries()? {
         let mut entry = entry?;
         let raw_name = entry.path()?.into_owned();
+        let entry_size = entry.header().size().unwrap_or(0);
         let relative = safe_relative(&raw_name)
             .ok_or_else(|| invalid(format!("unsafe path in archive: {}", raw_name.display())))?;
         ensure_no_symlink_ancestors(staging, &relative)?;
@@ -550,11 +650,18 @@ fn extract_tar<R: Read>(reader: R, staging: &Path) -> io::Result<()> {
                 raw_name.display()
             )));
         }
+        done = done.saturating_add(entry_size);
+        progress(done, None, &raw_name.to_string_lossy());
     }
     Ok(())
 }
 
-fn extract_7z(archive: &Path, staging: &Path) -> io::Result<()> {
+fn extract_7z(
+    archive: &Path,
+    staging: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>, &str),
+) -> io::Result<()> {
+    let mut done = 0u64;
     sevenz_rust::decompress_file_with_extract_fn(archive, staging, |entry, reader, _dest| {
         let raw_name = entry.name().to_owned();
         let relative = safe_relative(Path::new(&raw_name)).ok_or_else(|| {
@@ -574,7 +681,9 @@ fn extract_7z(archive: &Path, staging: &Path) -> io::Result<()> {
             .create_new(true)
             .open(&output)
             .map_err(sevenz_rust::Error::io)?;
-        io::copy(reader, &mut file).map_err(sevenz_rust::Error::io)?;
+        let copied = io::copy(reader, &mut file).map_err(sevenz_rust::Error::io)?;
+        done = done.saturating_add(copied);
+        progress(done, None, &raw_name);
         Ok(true)
     })
     .map_err(sevenz_error)?;
@@ -585,8 +694,20 @@ fn extract_7z(archive: &Path, staging: &Path) -> io::Result<()> {
 /// (`unrar`, then `7z`, then `bsdtar`). Entry names are listed and validated
 /// with the same traversal rules as the pure-Rust extractors before
 /// anything is written into the staging directory.
-fn extract_rar(archive: &Path, staging: &Path) -> io::Result<()> {
+fn extract_rar(
+    archive: &Path,
+    staging: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>, &str),
+) -> io::Result<()> {
     use std::process::{Command, Stdio};
+
+    // External tools report nothing while running; at least show the
+    // archive name with a pulsing bar for the duration.
+    let label = archive
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| archive.display().to_string());
+    progress(0, None, &label);
 
     #[derive(Clone, Copy)]
     enum ListParse {
@@ -725,6 +846,16 @@ fn strip_archive_suffix(name: &str) -> &str {
 /// Extract `archive` into `destination_dir`.  Returns the path of the new
 /// file or folder that now holds the contents.
 pub fn extract(archive: &Path, destination_dir: &Path) -> io::Result<PathBuf> {
+    extract_with_progress(archive, destination_dir, &mut |_, _, _| {})
+}
+
+/// Like [`extract`], reporting `(done_bytes, total_bytes_if_known, name)`
+/// per entry for progress display.
+pub fn extract_with_progress(
+    archive: &Path,
+    destination_dir: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>, &str),
+) -> io::Result<PathBuf> {
     let format = ArchiveFormat::detect(archive)?
         .ok_or_else(|| invalid(format!("{} is not a supported archive", archive.display())))?;
     if !destination_dir.is_dir() {
@@ -771,21 +902,22 @@ pub fn extract(archive: &Path, destination_dir: &Path) -> io::Result<PathBuf> {
 
     let result = (|| -> io::Result<PathBuf> {
         match format {
-            ArchiveFormat::Zip => extract_zip(archive, &staging)?,
+            ArchiveFormat::Zip => extract_zip(archive, &staging, progress)?,
             ArchiveFormat::Tar => {
-                extract_tar(BufReader::new(File::open(archive)?), &staging)?;
+                extract_tar(BufReader::new(File::open(archive)?), &staging, progress)?;
             }
             ArchiveFormat::TarGz => {
                 extract_tar(
                     GzDecoder::new(BufReader::new(File::open(archive)?)),
                     &staging,
+                    progress,
                 )?;
             }
             ArchiveFormat::SevenZ => {
-                extract_7z(archive, &staging)?;
+                extract_7z(archive, &staging, progress)?;
             }
             ArchiveFormat::Rar => {
-                extract_rar(archive, &staging)?;
+                extract_rar(archive, &staging, progress)?;
             }
         }
 
@@ -885,6 +1017,54 @@ mod tests {
         // Single top-level folder is extracted directly, not nested twice.
         assert_eq!(extracted, out.join("project"));
         assert_tree(&extracted, format != ArchiveFormat::SevenZ);
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(out);
+    }
+
+    #[test]
+    fn compress_and_extract_report_progress() {
+        let root = temp_dir("progress");
+        let project = sample_tree(&root);
+        let expected: u64 = [
+            PathBuf::from("hello.txt"),
+            PathBuf::from("sub/deeper/data.bin"),
+            PathBuf::from("run.sh"),
+        ]
+        .iter()
+        .map(|rel| fs::metadata(project.join(rel)).unwrap().len())
+        .sum();
+
+        let archive = root.join("project.zip");
+        let mut compress_done = 0u64;
+        let mut compress_reports = 0usize;
+        compress_with_progress(
+            std::slice::from_ref(&project),
+            &archive,
+            ArchiveFormat::Zip,
+            &mut |done, _total, _name| {
+                compress_done = done;
+                compress_reports += 1;
+            },
+        )
+        .unwrap();
+        assert!(compress_reports > 0);
+        assert_eq!(compress_done, expected);
+
+        let out = temp_dir("progress-out");
+        let mut extract_done = 0u64;
+        let mut extract_total: Option<u64> = None;
+        let mut extract_reports = 0usize;
+        extract_with_progress(&archive, &out, &mut |done, total, _name| {
+            extract_done = done;
+            extract_total = total;
+            extract_reports += 1;
+        })
+        .unwrap();
+        assert!(extract_reports > 0);
+        assert_eq!(extract_done, expected);
+        // Zip totals include the symlink entry (its 9-byte target path).
+        assert_eq!(extract_total, Some(expected + 9));
+
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(out);
     }
