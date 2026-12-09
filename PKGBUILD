@@ -1,7 +1,7 @@
 # Maintainer: kafudz
 pkgname=pcmanfm-rust
 pkgver=0.2.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Memory-safe Rust implementation of PCManFM (parity work in progress)'
 arch=('x86_64' 'aarch64')
 url='https://codeberg.org/kafudz/pcmanfm-rust'
@@ -46,6 +46,5 @@ package() {
   install -Dm644 data/pcmanfm-rust.desktop "$pkgdir/usr/share/applications/pcmanfm-rust.desktop"
   install -Dm644 data/pcmanfm-rust.1 "$pkgdir/usr/share/man/man1/pcmanfm-rust.1"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
-  install -Dm644 docs/PARITY_MATRIX.md "$pkgdir/usr/share/doc/$pkgname/PARITY_MATRIX.md"
   install -Dm644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"
 }

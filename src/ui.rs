@@ -101,7 +101,9 @@ headerbar button {
 }
 #pcmanfm-sidebar {
     background-color: @theme_bg_color;
-    border-right: 1px solid #30343b;
+}
+#pcmanfm-statusbar {
+    border-top: 1px solid alpha(@theme_fg_color, 0.18);
 }
 #pcmanfm-sidebar treeview {
     padding: 4px 4px;
@@ -119,7 +121,6 @@ headerbar button {
 #pcmanfm-status {
     min-height: 24px;
     padding: 1px 8px;
-    border-top: 1px solid #30343b;
     color: @theme_fg_color;
 }
 .icon-view {
@@ -504,7 +505,6 @@ impl MainWindow {
         let sidebar = TreeView::with_model(&sidebar_store);
         sidebar.set_headers_visible(false);
         sidebar.set_enable_search(false);
-        sidebar.set_widget_name("pcmanfm-sidebar");
         // TreeView only emits `row-activated` on a double-click by default,
         // which made the Places panel feel dead.  Navigate on a single click.
         sidebar.set_activate_on_single_click(true);
@@ -531,6 +531,9 @@ impl MainWindow {
         sidebar_scroll.set_shadow_type(ShadowType::None);
         sidebar_scroll.add(&sidebar);
         let sidebar_box = GtkBox::new(Orientation::Vertical, 0);
+        // Name the box (not the treeview) so the background spans the full
+        // height even when the treeview is shorter than the pane.
+        sidebar_box.set_widget_name("pcmanfm-sidebar");
         sidebar_box.pack_start(&sidebar_scroll, true, true, 0);
 
         let notebook = Notebook::new();
@@ -539,6 +542,8 @@ impl MainWindow {
         notebook.set_widget_name("pcmanfm-notebook");
 
         let pane = Paned::new(Orientation::Horizontal);
+        // The wide handle is the only visible divider: a themed separator
+        // spanning the full height, with a generous grab area.
         pane.set_wide_handle(true);
         pane.pack1(&sidebar_box, false, false);
         pane.pack2(&notebook, true, false);
@@ -554,6 +559,7 @@ impl MainWindow {
         disk_status.set_widget_name("pcmanfm-disk-status");
         disk_status.style_context().add_class("dim-label");
         let status_bar = GtkBox::new(Orientation::Horizontal, 0);
+        status_bar.set_widget_name("pcmanfm-statusbar");
         status_bar.pack_start(&status, true, true, 0);
         status_bar.pack_end(&disk_status, false, false, 0);
 

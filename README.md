@@ -125,6 +125,3 @@ startup, following the hardened reference behavior.
 - MIME handling is delegated to `Gtk::show_uri`; there is no `libfm` MIME
   action configuration or custom application chooser.
 - No translations or GSettings schemas yet.
-
-See [`docs/PARITY_MATRIX.md`](docs/PARITY_MATRIX.md) for the subsystem mapping
-and the remaining work.
