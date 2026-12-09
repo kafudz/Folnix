@@ -438,6 +438,7 @@ struct MainWindow {
     sidebar_store: ListStore,
     pane: Paned,
     status_bar: GtkBox,
+    volume_monitor: gio::VolumeMonitor,
 }
 
 impl MainWindow {
@@ -590,6 +591,7 @@ impl MainWindow {
             sidebar_store,
             pane,
             status_bar,
+            volume_monitor: gio::VolumeMonitor::get(),
         };
 
         main_window.connect_signals();
@@ -886,7 +888,11 @@ impl MainWindow {
     }
 
     fn connect_volume_monitor(&self) {
-        let monitor = gio::VolumeMonitor::get();
+        // Keep this exact monitor instance alive in the window struct:
+        // dropping the only reference finalizes it and silently
+        // disconnects these handlers, leaving the sidebar stale when
+        // devices are plugged/unplugged.
+        let monitor = &self.volume_monitor;
         let r = {
             let this = self.clone();
             move |_: &gio::VolumeMonitor, _: &gio::Mount| this.rebuild_sidebar()
