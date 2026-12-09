@@ -1675,9 +1675,14 @@ impl MainWindow {
                     .unwrap_or(false),
             );
             let this = self.clone();
-            item.connect_activate(move |_| {
-                if let Some(page) = this.active_page() {
-                    page.set_view_mode(mode);
+            // toggled (not activate): GtkMenu emits "activate" on the
+            // first radio item every time the menu pops up, which would
+            // otherwise reset the view to Icon on each hamburger open.
+            item.connect_toggled(move |item| {
+                if item.is_active() {
+                    if let Some(page) = this.active_page() {
+                        page.set_view_mode(mode);
+                    }
                 }
             });
             menu.append(&item);
@@ -2870,10 +2875,12 @@ impl BrowserPage {
             };
             item.set_active(current_sort.field == field);
             let this = self.clone();
-            item.connect_activate(move |_| {
-                let mut sort = this.sort.get();
-                sort.field = field;
-                this.set_sort(sort);
+            item.connect_toggled(move |item| {
+                if item.is_active() {
+                    let mut sort = this.sort.get();
+                    sort.field = field;
+                    this.set_sort(sort);
+                }
             });
             sort_menu.append(&item);
         }
