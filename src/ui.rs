@@ -1320,7 +1320,19 @@ impl MainWindow {
         // FUSE mount, e.g. /run/user/<uid>/gvfs/mtp:...).
         let monitor = gio::VolumeMonitor::get();
         let mut seen_paths: HashSet<PathBuf> = HashSet::new();
-        for mount in monitor.mounts() {
+        let mut mount_volume_names: HashSet<String> = HashSet::new();
+        // Some backends expose the same mount twice (a shadow mount with the
+        // device name and a daemon mount named after the scheme, e.g. "mtp").
+        // Sort scheme-named mounts last so dedupe-by-path keeps the
+        // descriptive name ("SAMSUNG Android").
+        let volumes: Vec<gio::Volume> = monitor.volumes().into_iter().collect();
+        let mut mounts: Vec<gio::Mount> = monitor.mounts().into_iter().collect();
+        mounts.sort_by_key(|mount| {
+            let uri = mount.root().uri().to_string();
+            let scheme = uri.split(':').next().unwrap_or("");
+            mount.name().as_str() == scheme
+        });
+        for mount in mounts {
             let Some(path) = mount.root().path() else {
                 continue;
             };
@@ -1331,7 +1343,29 @@ impl MainWindow {
             if sidebar_contains(&self.sidebar_store, &path) {
                 continue;
             }
-            let name = mount.name().to_string();
+            // Daemon mounts are named after their scheme ("mtp") and may
+            // have no backing volume object; the corresponding proxy
+            // volume (e.g. "SAMSUNG Android") is then matched by name
+            // against the mount URI, and recorded for dedupe below.
+            let mut name = mount.name().to_string();
+            let uri = mount.root().uri().to_string();
+            if name == uri.split(':').next().unwrap_or("") {
+                let matched = mount.volume().or_else(|| {
+                    volumes
+                        .iter()
+                        .find(|vol| {
+                            let needle = vol.name().replace(' ', "_").to_lowercase();
+                            !needle.is_empty() && uri.to_lowercase().contains(&needle)
+                        })
+                        .cloned()
+                });
+                if let Some(volume) = matched {
+                    mount_volume_names.insert(volume.name().to_string());
+                    name = volume.name().to_string();
+                }
+            } else if let Some(volume) = mount.volume() {
+                mount_volume_names.insert(volume.name().to_string());
+            }
             let icon = mount_icon_name(&mount);
             add_place(
                 &self.sidebar_store,
@@ -1346,12 +1380,21 @@ impl MainWindow {
         // listed so they can be mounted from the sidebar. Fixed internal
         // disks are left to their built-in places above.
         let mut seen_volumes: HashSet<String> = HashSet::new();
-        for volume in monitor.volumes() {
-            if volume.get_mount().is_some() || !volume.can_mount() {
+        for volume in volumes {
+            // Skip volumes already represented by a mounted entry above
+            // (some backends expose parallel volume objects whose
+            // get_mount() stays None even while mounted).
+            if volume.get_mount().is_some()
+                || mount_volume_names.contains(&volume.name().to_string())
+                || !volume.can_mount()
+            {
                 continue;
             }
+            // Some backends (e.g. GVFS MTP) report a drive that doesn't
+            // flag itself removable; an eject-capable volume is also a
+            // safe bet for "removable media worth listing".
             let removable = match volume.drive() {
-                Some(drive) => drive.is_removable(),
+                Some(drive) => drive.is_removable() || volume.can_eject(),
                 None => true,
             };
             if !removable {
