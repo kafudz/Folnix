@@ -1196,6 +1196,9 @@ impl MainWindow {
 
         self.notebook.append_page(&page.root, Some(&tab_label));
         page.root.show_all();
+        // GtkStack drops the pre-map visible-child selection when the page
+        // is first shown, so re-apply now that the stack is realized.
+        page.apply_view_mode();
         self.pages.borrow_mut().push(page.clone());
         self.notebook.set_current_page(Some(index as u32));
         self.notebook.set_tab_reorderable(&page.root, true);
@@ -2391,6 +2394,7 @@ struct BrowserPage {
     icon_view: IconView,
     icon_store: ListStore,
     list_view: TreeView,
+    list_columns: Vec<TreeViewColumn>,
     list_store: ListStore,
     location: Entry,
     path: Rc<RefCell<PathBuf>>,
@@ -2513,6 +2517,12 @@ impl BrowserPage {
         add_column(&list_view, "Size", -1, LIST_SIZE_COLUMN, false);
         add_column(&list_view, "Type", -1, LIST_TYPE_COLUMN, false);
         add_column(&list_view, "Modified", -1, LIST_MODIFIED_COLUMN, false);
+        let list_columns = list_view.columns();
+        // Keep Size/Type/Modified readable instead of ellipsizing at the
+        // right edge when the window is narrow.
+        for (column, width) in list_columns.iter().skip(1).zip([80, 90, 150]) {
+            column.set_min_width(width);
+        }
 
         let icon_scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         icon_scroll.set_policy(PolicyType::Automatic, PolicyType::Automatic);
@@ -2545,6 +2555,7 @@ impl BrowserPage {
             icon_view,
             icon_store,
             list_view,
+            list_columns,
             list_store,
             location,
             path,
@@ -3730,7 +3741,11 @@ impl BrowserPage {
         self.state.config.borrow_mut().view_mode = mode;
         self.state.save_config();
         self.apply_view_mode();
-        if previous == ViewMode::Thumbnail || mode == ViewMode::Thumbnail {
+        if previous == ViewMode::Thumbnail
+            || mode == ViewMode::Thumbnail
+            || (matches!(previous, ViewMode::Compact | ViewMode::Detailed)
+                && matches!(mode, ViewMode::Compact | ViewMode::Detailed))
+        {
             self.reload();
         }
     }
@@ -3771,7 +3786,11 @@ impl BrowserPage {
     }
 
     fn list_icon_px(&self) -> i32 {
-        (LIST_ICON_PX + self.zoom.get() * 4).clamp(12, 48)
+        if self.view_mode.get() == ViewMode::Compact {
+            (14 + self.zoom.get() * 2).clamp(12, 32)
+        } else {
+            (LIST_ICON_PX + self.zoom.get() * 4).clamp(12, 48)
+        }
     }
 
     fn item_width(&self) -> i32 {
@@ -3808,6 +3827,15 @@ impl BrowserPage {
             self.icon_view.set_item_width(self.item_width());
         } else {
             self.stack.set_visible_child_name("list");
+            // Compact vs Detailed share the list widget but differ in
+            // density: Compact hides headers and the Type/Modified
+            // columns (Name + Size only, smaller icons via list_icon_px);
+            // Detailed shows headers and every column.
+            let compact = mode == ViewMode::Compact;
+            self.list_view.set_headers_visible(!compact);
+            for (index, column) in self.list_columns.iter().enumerate() {
+                column.set_visible(!compact || index < 2);
+            }
         }
         self.apply_config_visibility();
         self.update_selection_status();
