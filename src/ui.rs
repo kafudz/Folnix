@@ -1645,17 +1645,6 @@ impl MainWindow {
             menu.append(&gtk::SeparatorMenuItem::new());
         }
 
-        let hidden = gtk::CheckMenuItem::with_label("Show Hidden Files");
-        hidden.set_active(page.as_ref().map(|page| page.hidden.get()).unwrap_or(false));
-        let this = self.clone();
-        hidden.connect_activate(move |item| {
-            let enabled = item.is_active();
-            if let Some(page) = this.active_page() {
-                page.set_hidden(enabled);
-            }
-        });
-        menu.append(&hidden);
-
         let side_pane = gtk::CheckMenuItem::with_label("Show Side Pane");
         side_pane.set_active(self.state.config.borrow().show_side_pane);
         let this = self.clone();
@@ -1665,107 +1654,6 @@ impl MainWindow {
             this.apply_config_visibility();
         });
         menu.append(&side_pane);
-
-        let mut radio_group: Option<gtk::RadioMenuItem> = None;
-        for (label, mode) in [
-            ("Icon View", ViewMode::Icon),
-            ("Compact View", ViewMode::Compact),
-            ("Detailed List", ViewMode::Detailed),
-            ("Thumbnails", ViewMode::Thumbnail),
-        ] {
-            let item = if let Some(first) = radio_group.as_ref() {
-                let item = gtk::RadioMenuItem::from_widget(first);
-                item.set_label(label);
-                item
-            } else {
-                let first = gtk::RadioMenuItem::new();
-                first.set_label(label);
-                radio_group = Some(first.clone());
-                first
-            };
-            item.set_active(
-                page.as_ref()
-                    .map(|page| page.view_mode.get() == mode)
-                    .unwrap_or(false),
-            );
-            let this = self.clone();
-            // toggled (not activate): GtkMenu emits "activate" on the
-            // first radio item every time the menu pops up, which would
-            // otherwise reset the view to Icon on each hamburger open.
-            item.connect_toggled(move |item| {
-                if item.is_active() {
-                    if let Some(page) = this.active_page() {
-                        page.set_view_mode(mode);
-                    }
-                }
-            });
-            menu.append(&item);
-        }
-
-        let zoom_in = menu_item("Zoom In", "Ctrl++");
-        let this = self.clone();
-        zoom_in.connect_activate(move |_| {
-            if let Some(page) = this.active_page() {
-                page.set_zoom(page.zoom.get() + 1);
-            }
-        });
-        menu.append(&zoom_in);
-
-        let zoom_out = menu_item("Zoom Out", "Ctrl+-");
-        let this = self.clone();
-        zoom_out.connect_activate(move |_| {
-            if let Some(page) = this.active_page() {
-                page.set_zoom(page.zoom.get() - 1);
-            }
-        });
-        menu.append(&zoom_out);
-
-        let zoom_normal = menu_item("Normal Size", "Ctrl+0");
-        let this = self.clone();
-        zoom_normal.connect_activate(move |_| {
-            if let Some(page) = this.active_page() {
-                page.set_zoom(0);
-            }
-        });
-        menu.append(&zoom_normal);
-
-        let sort_menu = gtk::Menu::new();
-        for (label, field) in [
-            ("Name", SortField::Name),
-            ("Size", SortField::Size),
-            ("Modified", SortField::Modified),
-            ("Type", SortField::Type),
-        ] {
-            let item = menu_item(label, "");
-            let this = self.clone();
-            item.connect_activate(move |_| {
-                if let Some(page) = this.active_page() {
-                    let mut sort = page.sort.get();
-                    sort.field = field;
-                    page.set_sort(sort);
-                }
-            });
-            sort_menu.append(&item);
-        }
-        sort_menu.append(&gtk::SeparatorMenuItem::new());
-        let ascending = gtk::CheckMenuItem::with_label("Ascending");
-        ascending.set_active(
-            page.as_ref()
-                .map(|page| page.sort.get().ascending)
-                .unwrap_or(true),
-        );
-        let this = self.clone();
-        ascending.connect_activate(move |item| {
-            if let Some(page) = this.active_page() {
-                let mut sort = page.sort.get();
-                sort.ascending = item.is_active();
-                page.set_sort(sort);
-            }
-        });
-        sort_menu.append(&ascending);
-        let sort_item = gtk::MenuItem::with_label("Sort By");
-        sort_item.set_submenu(Some(&sort_menu));
-        menu.append(&sort_item);
         menu.append(&gtk::SeparatorMenuItem::new());
 
         let bookmark = menu_item("Add Bookmark", "");
@@ -1835,7 +1723,14 @@ impl MainWindow {
         menu.append(&quit);
 
         menu.show_all();
-        menu.popup_easy(1, gtk::current_event_time());
+        // Anchor the menu's right edge to the button's right edge so the
+        // popup tucks neatly under the hamburger instead of hanging left.
+        menu.popup_at_widget(
+            button,
+            gdk::Gravity::SouthEast,
+            gdk::Gravity::NorthEast,
+            None,
+        );
         let _ = button;
     }
 
@@ -6389,7 +6284,7 @@ fn show_preferences_dialog(state: &AppState, parent: Option<&ApplicationWindow>)
         DialogFlags::MODAL,
         &[("Close", ResponseType::Close)],
     );
-    dialog.set_default_size(420, 260);
+    dialog.set_default_size(440, 460);
     let content = dialog.content_area();
     content.set_spacing(8);
     content.set_margin(12);
@@ -6432,6 +6327,77 @@ fn show_preferences_dialog(state: &AppState, parent: Option<&ApplicationWindow>)
     ] {
         content.add(button);
     }
+    // View mode: default for new tabs and applied to open pages on Close.
+    content.add(&gtk::Separator::new(Orientation::Horizontal));
+    let view_heading = Label::new(Some("View Mode"));
+    view_heading.set_halign(Align::Start);
+    view_heading.style_context().add_class("dim-label");
+    content.add(&view_heading);
+    let current_mode = state
+        .last_window()
+        .and_then(|window| window.active_page())
+        .map(|page| page.view_mode.get())
+        .unwrap_or(config.view_mode);
+    let mut view_radios: Vec<gtk::RadioButton> = Vec::new();
+    let mut view_group: Option<gtk::RadioButton> = None;
+    for (label, mode) in [
+        ("Icon View", ViewMode::Icon),
+        ("Compact View", ViewMode::Compact),
+        ("Detailed List", ViewMode::Detailed),
+        ("Thumbnails", ViewMode::Thumbnail),
+    ] {
+        let radio = match &view_group {
+            Some(group) => gtk::RadioButton::with_label_from_widget(group, label),
+            None => gtk::RadioButton::with_label(label),
+        };
+        if view_group.is_none() {
+            view_group = Some(radio.clone());
+        }
+        radio.set_active(current_mode == mode);
+        content.add(&radio);
+        view_radios.push(radio);
+    }
+    let selected_view_mode = move |radios: &[gtk::RadioButton]| {
+        for (radio, mode) in radios.iter().zip([
+            ViewMode::Icon,
+            ViewMode::Compact,
+            ViewMode::Detailed,
+            ViewMode::Thumbnail,
+        ]) {
+            if radio.is_active() {
+                return mode;
+            }
+        }
+        ViewMode::Icon
+    };
+
+    // Sort order for open pages.
+    let current_sort = state
+        .last_window()
+        .and_then(|window| window.active_page())
+        .map(|page| page.sort.get())
+        .unwrap_or(config.sort);
+    let sort_row = gtk::Box::new(Orientation::Horizontal, 8);
+    let sort_label = Label::new(Some("Sort by:"));
+    sort_label.set_halign(Align::Start);
+    let sort_combo = gtk::ComboBoxText::new();
+    for label in ["Name", "Type", "Size", "Modified"] {
+        sort_combo.append_text(label);
+    }
+    sort_combo.set_active(Some(match current_sort.field {
+        SortField::Name => 0,
+        SortField::Type => 1,
+        SortField::Size => 2,
+        SortField::Modified => 3,
+    }));
+    let ascending = gtk::CheckButton::with_label("Ascending");
+    ascending.set_active(current_sort.ascending);
+    sort_row.pack_start(&sort_label, false, false, 0);
+    sort_row.pack_start(&sort_combo, false, false, 0);
+    sort_row.pack_start(&ascending, false, false, 0);
+    content.add(&sort_row);
+    content.add(&gtk::Separator::new(Orientation::Horizontal));
+
     let terminal_row = gtk::Box::new(Orientation::Horizontal, 8);
     let terminal_label = Label::new(Some("Terminal:"));
     let terminal_entry = Entry::new();
@@ -6463,6 +6429,20 @@ fn show_preferences_dialog(state: &AppState, parent: Option<&ApplicationWindow>)
     config.show_statusbar = show_status.is_active();
     config.show_tabs = show_tabs.is_active();
     config.terminal_command = terminal_entry.text().trim().to_owned();
+    let view_mode = selected_view_mode(&view_radios);
+    config.view_mode = view_mode;
+    let sort_field = match sort_combo.active().unwrap_or(0) {
+        1 => SortField::Type,
+        2 => SortField::Size,
+        3 => SortField::Modified,
+        _ => SortField::Name,
+    };
+    let new_sort = SortOptions {
+        field: sort_field,
+        ascending: ascending.is_active(),
+        directories_first: config.sort.directories_first,
+    };
+    config.sort = new_sort;
     drop(config);
     dialog.close();
     state.save_config();
@@ -6471,6 +6451,8 @@ fn show_preferences_dialog(state: &AppState, parent: Option<&ApplicationWindow>)
         window.apply_config_visibility();
         for page in window.pages.borrow().iter().cloned().collect::<Vec<_>>() {
             page.set_hidden(hidden.is_active());
+            page.set_sort(new_sort);
+            page.set_view_mode(view_mode);
         }
     }
 }
