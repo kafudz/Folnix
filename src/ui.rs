@@ -202,7 +202,7 @@ pub fn run(options: CliOptions) -> Result<(), String> {
         }
     });
 
-    let program = env::args().next().unwrap_or_else(|| "pcmanfm-rust".into());
+    let program = env::args().next().unwrap_or_else(|| "pcmanfm-rs".into());
     let _ = app.run_with_args(&[program.as_str()]);
     Ok(())
 }
@@ -292,7 +292,7 @@ impl AppState {
                 true
             }
             Err(error) => {
-                eprintln!("pcmanfm-rust: cannot start single-instance socket: {error}");
+                eprintln!("pcmanfm-rs: cannot start single-instance socket: {error}");
                 // A secondary process has its own PID socket, so an IPC
                 // failure there should not prevent its window from opening.
                 !self.ipc_primary
@@ -402,7 +402,7 @@ impl AppState {
     fn save_config(&self) {
         let config = self.config.borrow();
         if let Err(error) = config.save_profile(self.profile.as_deref()) {
-            eprintln!("pcmanfm-rust: cannot save configuration: {error}");
+            eprintln!("pcmanfm-rs: cannot save configuration: {error}");
         }
     }
 

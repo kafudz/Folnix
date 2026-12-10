@@ -11,7 +11,7 @@ name = "pcmanfm_rust"
 path = "src/lib.rs"
 
 [[bin]]
-name = "pcmanfm-rust"
+name = "pcmanfm-rs"
 path = "src/main.rs"
 
 [dependencies]

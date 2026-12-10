@@ -114,9 +114,9 @@ where
         .ok_or_else(|| CliError(format!("{option} requires a value")))
 }
 
-pub const HELP: &str = r#"pcmanfm-rust - Rust PCManFM implementation
+pub const HELP: &str = r#"pcmanfm-rs - Rust PCManFM implementation
 
-Usage: pcmanfm-rust [OPTIONS] [DIRECTORY...]
+Usage: pcmanfm-rs [OPTIONS] [DIRECTORY...]
 
 Global options:
   -d, --daemon-mode          Run as a daemon

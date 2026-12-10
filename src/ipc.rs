@@ -169,7 +169,7 @@ pub fn socket_path_for(pid: u32, primary: bool) -> PathBuf {
     } else {
         format!("-instance-{pid}")
     };
-    let name = format!("pcmanfm-rust-socket-{host}-{number}{suffix}");
+    let name = format!("pcmanfm-rs-socket-{host}-{number}{suffix}");
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
         let runtime = PathBuf::from(runtime);
         if runtime.is_dir() {
@@ -211,8 +211,8 @@ pub fn instance_running(path: &Path) -> bool {
     }
 }
 
-const PROBE_REQUEST: &[u8] = b"\0pcmanfm-rust-probe\n";
-const PROBE_RESPONSE: &[u8] = b"pcmanfm-rust\n";
+const PROBE_REQUEST: &[u8] = b"\0pcmanfm-rs-probe\n";
+const PROBE_RESPONSE: &[u8] = b"pcmanfm-rs\n";
 
 /// Strict liveness probe for the forwarding path. A live server answers
 /// the probe immediately; a stale socket refuses the connection and is
@@ -282,7 +282,7 @@ impl IpcServer {
         if instance_responsive(&path) {
             return Err(io::Error::new(
                 io::ErrorKind::AddrInUse,
-                "another pcmanfm-rust instance owns the IPC socket",
+                "another pcmanfm-rs instance owns the IPC socket",
             ));
         }
         let _ = std::fs::remove_file(&path);
@@ -293,7 +293,7 @@ impl IpcServer {
         let thread_shutdown = Arc::clone(&shutdown);
         let socket_path = path.clone();
         let thread = thread::Builder::new()
-            .name("pcmanfm-rust-ipc".into())
+            .name("pcmanfm-rs-ipc".into())
             .spawn(move || {
                 for incoming in listener.incoming() {
                     if thread_shutdown.load(Ordering::Acquire) {
@@ -303,7 +303,7 @@ impl IpcServer {
                         Ok(stream) => {
                             let callback = Arc::clone(&callback);
                             let _ = thread::Builder::new()
-                                .name("pcmanfm-rust-ipc-client".into())
+                                .name("pcmanfm-rs-ipc-client".into())
                                 .spawn(move || handle_client(stream, callback));
                         }
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,

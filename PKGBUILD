@@ -4,7 +4,7 @@ pkgver=0.2.0
 pkgrel=3
 pkgdesc='Memory-safe Rust implementation of PCManFM (parity work in progress)'
 arch=('x86_64' 'aarch64')
-url='https://codeberg.org/kafudz/pcmanfm-rust'
+url='https://codeberg.org/kafudz/pcmanfm-rs'
 license=('GPL-2.0-or-later')
 depends=('glibc' 'gtk3')
 makedepends=('git' 'rust' 'cargo' 'pkgconf')
@@ -13,7 +13,7 @@ conflicts=('pcmanfm-rust-git')
 source=("git+${url}.git")
 sha256sums=('SKIP')
 
-_gitname='pcmanfm-rust'
+_gitname='pcmanfm-rs'
 
 pkgver() {
   cd "$_gitname"
@@ -42,9 +42,9 @@ check() {
 
 package() {
   cd "$_gitname"
-  install -Dm755 target/release/pcmanfm-rust "$pkgdir/usr/bin/pcmanfm-rust"
-  install -Dm644 data/pcmanfm-rust.desktop "$pkgdir/usr/share/applications/pcmanfm-rust.desktop"
-  install -Dm644 data/pcmanfm-rust.1 "$pkgdir/usr/share/man/man1/pcmanfm-rust.1"
+  install -Dm755 target/release/pcmanfm-rs "$pkgdir/usr/bin/pcmanfm-rs"
+  install -Dm644 data/pcmanfm-rs.desktop "$pkgdir/usr/share/applications/pcmanfm-rs.desktop"
+  install -Dm644 data/pcmanfm-rs.1 "$pkgdir/usr/share/man/man1/pcmanfm-rs.1"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"
 }

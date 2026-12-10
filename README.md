@@ -32,7 +32,7 @@ Build:
 
 ```sh
 cargo build --release
-./target/release/pcmanfm-rust .
+./target/release/pcmanfm-rs .
 cargo test --all-targets
 ```
 
