@@ -99,37 +99,37 @@ headerbar button {
     min-width: 26px;
     padding: 1px 4px;
 }
-#pcmanfm-location {
+#pcmanfm-rs-location {
     min-height: 28px;
     margin: 2px 6px;
 }
-#pcmanfm-sidebar {
+#pcmanfm-rs-sidebar {
     background-color: @theme_bg_color;
 }
-#pcmanfm-statusbar {
+#pcmanfm-rs-statusbar {
     border-top: 1px solid alpha(@theme_fg_color, 0.18);
 }
-#pcmanfm-transfer {
+#pcmanfm-rs-transfer {
     background-color: @theme_bg_color;
     border: 1px solid alpha(@theme_fg_color, 0.22);
     border-radius: 10px;
     box-shadow: 0 6px 20px alpha(black, 0.35);
     padding: 10px 14px;
 }
-#pcmanfm-sidebar treeview {
+#pcmanfm-rs-sidebar treeview {
     padding: 4px 4px;
 }
-#pcmanfm-sidebar treeview:hover {
+#pcmanfm-rs-sidebar treeview:hover {
     background-color: alpha(@theme_fg_color, 0.06);
 }
-#pcmanfm-sidebar treeview.view:selected,
-#pcmanfm-sidebar treeview.view:selected:focus,
-#pcmanfm-sidebar treeview:selected,
-#pcmanfm-sidebar treeview:selected:focus {
+#pcmanfm-rs-sidebar treeview.view:selected,
+#pcmanfm-rs-sidebar treeview.view:selected:focus,
+#pcmanfm-rs-sidebar treeview:selected,
+#pcmanfm-rs-sidebar treeview:selected:focus {
     background-color: shade(@theme_bg_color, 0.5);
     color: @theme_fg_color;
 }
-#pcmanfm-status {
+#pcmanfm-rs-status {
     min-height: 24px;
     padding: 1px 8px;
     color: @theme_fg_color;
@@ -170,7 +170,7 @@ pub fn run(options: CliOptions) -> Result<(), String> {
     }
 
     let app = gtk::Application::builder()
-        .application_id("org.pcmanfm.Rust")
+        .application_id("org.pcmanfm.Rs")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.connect_startup(|_| install_css());
@@ -477,7 +477,7 @@ impl MainWindow {
         let config = state.config.borrow();
         let window = ApplicationWindow::builder()
             .application(&state.app)
-            .title("PCManFM Rust")
+            .title("PCManFM Rs")
             .default_width(config.window_width)
             .default_height(config.window_height)
             .build();
@@ -498,7 +498,7 @@ impl MainWindow {
         // The location entry takes the place of the window title so the
         // address bar sits in the title area, browser-style.
         let location = Entry::new();
-        location.set_widget_name("pcmanfm-location");
+        location.set_widget_name("pcmanfm-rs-location");
         location.set_icon_from_icon_name(EntryIconPosition::Primary, Some("folder"));
         location.set_icon_tooltip_text(EntryIconPosition::Primary, Some("Current location"));
         location.set_placeholder_text(Some("Location"));
@@ -518,7 +518,7 @@ impl MainWindow {
 
         let search_button = toolbar_button("edit-find-symbolic", "Find files (Ctrl+F)");
         let search_entry = SearchEntry::new();
-        search_entry.set_widget_name("pcmanfm-search");
+        search_entry.set_widget_name("pcmanfm-rs-search");
         search_entry.set_placeholder_text(Some("Search…"));
         search_entry.set_width_chars(32);
         let search_popover = gtk::Popover::new(Some(&search_button));
@@ -565,13 +565,13 @@ impl MainWindow {
         let sidebar_box = GtkBox::new(Orientation::Vertical, 0);
         // Name the box (not the treeview) so the background spans the full
         // height even when the treeview is shorter than the pane.
-        sidebar_box.set_widget_name("pcmanfm-sidebar");
+        sidebar_box.set_widget_name("pcmanfm-rs-sidebar");
         sidebar_box.pack_start(&sidebar_scroll, true, true, 0);
 
         let notebook = Notebook::new();
         notebook.set_scrollable(true);
         notebook.set_show_border(false);
-        notebook.set_widget_name("pcmanfm-notebook");
+        notebook.set_widget_name("pcmanfm-rs-notebook");
 
         let pane = Paned::new(Orientation::Horizontal);
         // The wide handle is the only visible divider: a themed separator
@@ -584,11 +584,11 @@ impl MainWindow {
         let status = Label::new(Some("Ready"));
         status.set_halign(Align::Start);
         status.set_ellipsize(pango::EllipsizeMode::End);
-        status.set_widget_name("pcmanfm-status");
+        status.set_widget_name("pcmanfm-rs-status");
         let disk_status = Label::new(None);
         disk_status.set_halign(Align::End);
         disk_status.set_ellipsize(pango::EllipsizeMode::End);
-        disk_status.set_widget_name("pcmanfm-disk-status");
+        disk_status.set_widget_name("pcmanfm-rs-disk-status");
         disk_status.style_context().add_class("dim-label");
         // Floating transfer indicator: a compact card overlaid at the
         // bottom-right of the main pane while copy/paste/compress/extract
@@ -605,7 +605,7 @@ impl MainWindow {
         transfer_bar.set_size_request(260, -1);
 
         let transfer_card = GtkBox::new(Orientation::Vertical, 6);
-        transfer_card.set_widget_name("pcmanfm-transfer");
+        transfer_card.set_widget_name("pcmanfm-rs-transfer");
         transfer_card.set_halign(Align::End);
         transfer_card.set_valign(Align::End);
         transfer_card.set_margin_end(12);
@@ -620,7 +620,7 @@ impl MainWindow {
         overlay.add_overlay(&transfer_card);
 
         let status_bar = GtkBox::new(Orientation::Horizontal, 0);
-        status_bar.set_widget_name("pcmanfm-statusbar");
+        status_bar.set_widget_name("pcmanfm-rs-statusbar");
         status_bar.pack_start(&status, true, true, 0);
         status_bar.pack_end(&disk_status, false, false, 0);
 
@@ -3859,7 +3859,7 @@ impl BrowserPage {
         self.tab_label
             .set_tooltip_text(Some(&self.path.borrow().to_string_lossy()));
         if self.is_active.get() {
-            self.window.set_title(&format!("{label} — PCManFM Rust"));
+            self.window.set_title(&format!("{label} — PCManFM Rs"));
         }
     }
 
@@ -5472,8 +5472,10 @@ fn convert_thumbnail(path: &Path, px: i32) -> Option<gdk_pixbuf::Pixbuf> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp =
-        std::env::temp_dir().join(format!("pcmanfm-thumb-{}-{stamp}.png", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!(
+        "pcmanfm-rs-thumb-{}-{stamp}.png",
+        std::process::id()
+    ));
 
     let mut attempts: Vec<Command> = Vec::new();
     if matches!(
@@ -5925,7 +5927,7 @@ fn show_error(parent: Option<&ApplicationWindow>, message: &str) {
         gtk::ButtonsType::Close,
         message,
     );
-    dialog.set_title("PCManFM Rust");
+    dialog.set_title("PCManFM Rs");
     dialog.run();
     dialog.close();
 }
@@ -5938,7 +5940,7 @@ fn confirm_dialog(parent: &ApplicationWindow, message: &str) -> bool {
         gtk::ButtonsType::Cancel,
         message,
     );
-    dialog.set_title("PCManFM Rust");
+    dialog.set_title("PCManFM Rs");
     dialog.add_button("Continue", ResponseType::Ok);
     dialog.set_default_response(ResponseType::Ok);
     let response = dialog.run();
@@ -6050,7 +6052,7 @@ fn show_about(parent: &ApplicationWindow) {
     content.set_margin(16);
 
     let title = Label::new(None);
-    title.set_markup("<span size=\"x-large\" weight=\"bold\">PCManFM Rust</span>");
+    title.set_markup("<span size=\"x-large\" weight=\"bold\">PCManFM Rs</span>");
     title.set_halign(Align::Start);
     content.pack_start(&title, false, false, 0);
 
@@ -6882,7 +6884,7 @@ mod tests {
 
     #[test]
     fn detects_picture_heavy_folders() {
-        let dir = std::env::temp_dir().join(format!("pcmanfm-thumbs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pcmanfm-rs-thumbs-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         assert!(!folder_prefers_thumbnails(&dir));
 

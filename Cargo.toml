@@ -1,13 +1,13 @@
 [package]
-name = "pcmanfm-rust"
+name = "pcmanfm-rs"
 version = "0.2.0"
 edition = "2021"
 rust-version = "1.75"
-description = "Memory-safe Rust PCManFM implementation"
+description = "Memory-safe pcmanfm-rs file manager"
 license = "GPL-2.0-or-later"
 
 [lib]
-name = "pcmanfm_rust"
+name = "pcmanfm_rs"
 path = "src/lib.rs"
 
 [[bin]]

@@ -1,7 +1,7 @@
 # Maintainer: kafudz
-pkgname=pcmanfm-rust
+pkgname=pcmanfm-rs
 pkgver=0.2.0
-pkgrel=3
+pkgrel=4
 pkgdesc='Memory-safe Rust implementation of PCManFM (parity work in progress)'
 arch=('x86_64' 'aarch64')
 url='https://codeberg.org/kafudz/pcmanfm-rs'
@@ -9,7 +9,7 @@ license=('GPL-2.0-or-later')
 depends=('glibc' 'gtk3')
 makedepends=('git' 'rust' 'cargo' 'pkgconf')
 provides=('pcmanfm-rust')
-conflicts=('pcmanfm-rust-git')
+conflicts=('pcmanfm-rust' 'pcmanfm-rust-git')
 source=("git+${url}.git")
 sha256sums=('SKIP')
 

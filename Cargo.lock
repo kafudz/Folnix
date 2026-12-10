@@ -692,7 +692,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pcmanfm-rust"
+name = "pcmanfm-rs"
 version = "0.2.0"
 dependencies = [
  "flate2",

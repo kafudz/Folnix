@@ -1,4 +1,4 @@
-# PCManFM Rust
+# PCManFM Rs
 
 A memory-safe Rust file manager (GTK 3) aiming for behavioral compatibility
 with [`kafudz/pcmanfm`](https://github.com/kafudz/pcmanfm), a hardened fork of

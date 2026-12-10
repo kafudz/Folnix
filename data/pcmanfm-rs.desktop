@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=PCManFM Rust
+Name=PCManFM Rs
 GenericName=File Manager
 Comment=Browse and manage local files
 Exec=pcmanfm-rs %U

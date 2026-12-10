@@ -2,14 +2,14 @@
 
 use std::{env, process};
 
-use pcmanfm_rust::cli::{parse_args, CliAction, HELP};
+use pcmanfm_rs::cli::{parse_args, CliAction, HELP};
 
 fn main() {
     match parse_args(env::args_os().skip(1)) {
         Ok(CliAction::Help) => print!("{HELP}"),
         Ok(CliAction::Version) => println!("pcmanfm-rs {}", env!("CARGO_PKG_VERSION")),
         Ok(CliAction::Run(options)) => {
-            if let Err(error) = pcmanfm_rust::ui::run(options) {
+            if let Err(error) = pcmanfm_rs::ui::run(options) {
                 eprintln!("pcmanfm-rs: {error}");
                 process::exit(1);
             }

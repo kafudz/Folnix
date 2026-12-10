@@ -379,7 +379,7 @@ impl AppConfig {
         );
         values.insert("ui.terminal".into(), self.terminal_command.clone());
 
-        let mut out = String::from("# PCManFM Rust configuration\n");
+        let mut out = String::from("# PCManFM Rs configuration\n");
         let mut current_section: Option<String> = None;
 
         for (full_key, value) in &values {
