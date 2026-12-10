@@ -17,6 +17,8 @@ pub struct CliOptions {
     pub set_wallpaper: Option<PathBuf>,
     pub show_pref: Option<OsString>,
     pub find_files: bool,
+    pub stick: bool,
+    pub unstick: bool,
     pub directories: Vec<PathBuf>,
 }
 
@@ -81,6 +83,8 @@ where
             }
             "--show-pref" => options.show_pref = Some(next_value(&mut iter, name, inline_value)?),
             "-f" | "--find-files" => options.find_files = true,
+            "--stick" => options.stick = true,
+            "--unstick" => options.unstick = true,
             _ if name.starts_with('-') => return Err(CliError(format!("unknown option: {name}"))),
             _ => options.directories.push(PathBuf::from(arg)),
         }
@@ -128,6 +132,8 @@ Instance options:
       --wallpaper-mode MODE  color|stretch|fit|center|tile|crop|screen
       --show-pref PAGE       Open preferences at PAGE
   -f, --find-files           Open file search
+      --stick                Keep the window on all workspaces
+      --unstick              Release the window from all workspaces
 
   -h, --help                 Show this help
       --version              Show version

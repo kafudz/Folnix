@@ -199,6 +199,34 @@ pub fn instance_running(path: &Path) -> bool {
     }
 }
 
+/// Strict liveness probe for the forwarding path: connect and expect the
+/// server to hang up without sending anything. A stale socket (file left
+/// by a crashed instance) refuses the connection and is treated as dead,
+/// so a fresh instance can start instead of hanging on a dead peer.
+pub fn instance_responsive(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        let mut stream = match UnixStream::connect(path) {
+            Ok(stream) => stream,
+            Err(_) => return false,
+        };
+        use std::io::Write;
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
+        // Half-close our write side: a live server sees EOF, finishes the
+        // (empty) request, and closes -- read returns 0. A stale socket
+        // never accepts at all (handled above); anything else is not ours.
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let mut buf = [0u8; 1];
+        matches!(stream.read(&mut buf), Ok(0))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// Background Unix-socket server. The callback runs on the server's client
 /// thread; a GUI caller should marshal it onto the toolkit main loop.
 #[derive(Debug)]

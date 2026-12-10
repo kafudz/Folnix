@@ -150,7 +150,7 @@ menuitem {
 /// that happen before the GTK event loop can present its own dialog.
 pub fn run(options: CliOptions) -> Result<(), String> {
     let socket = ipc::socket_path();
-    if ipc::instance_running(&socket) {
+    if ipc::instance_responsive(&socket) {
         let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         let arguments = env::args_os()
             .skip(1)
@@ -6572,6 +6572,18 @@ fn dispatch_ipc_request(state: &AppState, request: IpcRequest) {
         }
         drop(config);
         state.save_config();
+    }
+
+    if options.stick || options.unstick {
+        let last = state.last_window();
+        let target = last.as_ref().map(|window| window.window.clone());
+        if let Some(window) = target {
+            if options.stick {
+                window.stick();
+            } else {
+                window.unstick();
+            }
+        }
     }
 
     let mut paths = options.directories;
