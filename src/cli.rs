@@ -19,6 +19,7 @@ pub struct CliOptions {
     pub find_files: bool,
     pub stick: bool,
     pub unstick: bool,
+    pub new_instance: bool,
     pub directories: Vec<PathBuf>,
 }
 
@@ -85,6 +86,7 @@ where
             "-f" | "--find-files" => options.find_files = true,
             "--stick" => options.stick = true,
             "--unstick" => options.unstick = true,
+            "--new-instance" => options.new_instance = true,
             _ if name.starts_with('-') => return Err(CliError(format!("unknown option: {name}"))),
             _ => options.directories.push(PathBuf::from(arg)),
         }
@@ -134,6 +136,7 @@ Instance options:
   -f, --find-files           Open file search
       --stick                Keep the window on all workspaces
       --unstick              Release the window from all workspaces
+      --new-instance         Start a separate process instead of forwarding
 
   -h, --help                 Show this help
       --version              Show version

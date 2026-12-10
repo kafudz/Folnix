@@ -151,13 +151,25 @@ impl IpcRequest {
 
 /// Stable per-display socket path, matching the reference naming convention.
 pub fn socket_path() -> PathBuf {
+    socket_path_for(std::process::id(), true)
+}
+
+/// Socket for a process-local IPC server. Independent instances use their
+/// PID, while the primary instance keeps the stable display-wide path used
+/// for request forwarding.
+pub fn socket_path_for(pid: u32, primary: bool) -> PathBuf {
     let display = std::env::var("DISPLAY").unwrap_or_default();
     let (host, number) = match display.rsplit_once(':') {
         Some((host, number)) => (host.to_owned(), number.parse::<u32>().unwrap_or(0)),
         None => (String::new(), 0),
     };
     let host = host.replace(['/', '\\', ':'], "_");
-    let name = format!("pcmanfm-rust-socket-{host}-{number}");
+    let suffix = if primary {
+        String::new()
+    } else {
+        format!("-instance-{pid}")
+    };
+    let name = format!("pcmanfm-rust-socket-{host}-{number}{suffix}");
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
         let runtime = PathBuf::from(runtime);
         if runtime.is_dir() {
@@ -199,32 +211,53 @@ pub fn instance_running(path: &Path) -> bool {
     }
 }
 
-/// Strict liveness probe for the forwarding path: connect and expect the
-/// server to hang up without sending anything. A stale socket (file left
-/// by a crashed instance) refuses the connection and is treated as dead,
-/// so a fresh instance can start instead of hanging on a dead peer.
+const PROBE_REQUEST: &[u8] = b"\0pcmanfm-rust-probe\n";
+const PROBE_RESPONSE: &[u8] = b"pcmanfm-rust\n";
+
+/// Strict liveness probe for the forwarding path. A live server answers
+/// the probe immediately; a stale socket refuses the connection and is
+/// treated as dead, so a fresh instance can start instead of hanging on a
+/// dead peer.
 pub fn instance_responsive(path: &Path) -> bool {
     #[cfg(unix)]
     {
-        use std::io::Read;
+        use std::io::{Read, Write};
         let mut stream = match UnixStream::connect(path) {
             Ok(stream) => stream,
             Err(_) => return false,
         };
-        use std::io::Write;
         let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
-        // Half-close our write side: a live server sees EOF, finishes the
-        // (empty) request, and closes -- read returns 0. A stale socket
-        // never accepts at all (handled above); anything else is not ours.
-        let _ = stream.shutdown(std::net::Shutdown::Write);
-        let mut buf = [0u8; 1];
-        matches!(stream.read(&mut buf), Ok(0))
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
+        if stream.write_all(PROBE_REQUEST).is_err() {
+            return false;
+        }
+        let mut buf = [0u8; PROBE_RESPONSE.len()];
+        matches!(stream.read_exact(&mut buf), Ok(())) && buf == *PROBE_RESPONSE
     }
     #[cfg(not(unix))]
     {
         let _ = path;
         false
     }
+}
+
+#[cfg(unix)]
+fn is_same_socket_file(path: &Path, listener: &UnixListener) -> bool {
+    use std::{
+        fs,
+        os::{
+            fd::{AsFd, AsRawFd},
+            unix::fs::MetadataExt,
+        },
+    };
+
+    let (Ok(path_meta), Ok(proc_meta)) = (
+        fs::metadata(path),
+        fs::metadata(format!("/proc/self/fd/{}", listener.as_fd().as_raw_fd())),
+    ) else {
+        return false;
+    };
+    path_meta.dev() == proc_meta.dev() && path_meta.ino() == proc_meta.ino()
 }
 
 /// Background Unix-socket server. The callback runs on the server's client
@@ -243,6 +276,14 @@ impl IpcServer {
     {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
+        }
+        // Never steal a live primary socket. A stale socket file is safe to
+        // replace; a responsive peer means this process must not bind here.
+        if instance_responsive(&path) {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "another pcmanfm-rust instance owns the IPC socket",
+            ));
         }
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path)?;
@@ -269,7 +310,11 @@ impl IpcServer {
                         Err(_) => break,
                     }
                 }
-                let _ = std::fs::remove_file(&socket_path);
+                // Only remove the path if it still refers to this
+                // listener's socket; a peer may have replaced it.
+                if is_same_socket_file(&socket_path, &listener) {
+                    let _ = std::fs::remove_file(&socket_path);
+                }
             })?;
 
         Ok(Self {
@@ -301,6 +346,8 @@ impl Drop for IpcServer {
 
 #[cfg(unix)]
 fn handle_client(mut stream: UnixStream, callback: Arc<dyn Fn(IpcRequest) + Send + Sync>) {
+    use std::io::Write;
+
     let _ = stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT));
     let mut request = Vec::with_capacity(1024);
     let mut buffer = [0u8; 4096];
@@ -313,6 +360,12 @@ fn handle_client(mut stream: UnixStream, callback: Arc<dyn Fn(IpcRequest) + Send
                     return;
                 }
                 request.extend_from_slice(&buffer[..count]);
+                // Answer a liveness probe without treating it as a request.
+                // It starts with NUL and is not a valid IPC record.
+                if request.starts_with(PROBE_REQUEST) {
+                    let _ = stream.write_all(PROBE_RESPONSE);
+                    return;
+                }
             }
             Err(error)
                 if error.kind() == io::ErrorKind::WouldBlock

@@ -150,7 +150,7 @@ menuitem {
 /// that happen before the GTK event loop can present its own dialog.
 pub fn run(options: CliOptions) -> Result<(), String> {
     let socket = ipc::socket_path();
-    if ipc::instance_responsive(&socket) {
+    if !options.new_instance && ipc::instance_responsive(&socket) {
         let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         let arguments = env::args_os()
             .skip(1)
@@ -188,10 +188,16 @@ pub fn run(options: CliOptions) -> Result<(), String> {
                 let options = options.borrow_mut().take().unwrap_or_default();
                 let state = AppState::new(app.clone(), &options);
                 *state_holder.borrow_mut() = Some(state.clone());
-                state.install_ipc_server();
+                if !state.install_ipc_server() {
+                    // Another primary won the startup race. Do not create a
+                    // competing GUI process whose IPC socket cannot be used
+                    // for forwarding from other workspaces.
+                    app.quit();
+                    return;
+                }
                 state.open_startup(&options);
             } else if let Some(state) = state_holder.borrow().as_ref() {
-                state.focus_or_open(window_default_path(&state.config.borrow()));
+                state.open_paths(vec![window_default_path(&state.config.borrow())], true);
             }
         }
     });
@@ -234,6 +240,7 @@ struct AppState {
     ipc_server: Rc<RefCell<Option<IpcServer>>>,
     desktop_window: Rc<RefCell<Option<ApplicationWindow>>>,
     thumbnail_cache: ThumbnailCache,
+    ipc_primary: bool,
 }
 
 impl AppState {
@@ -260,12 +267,13 @@ impl AppState {
             ipc_server: Rc::new(RefCell::new(None)),
             desktop_window: Rc::new(RefCell::new(None)),
             thumbnail_cache: Rc::new(RefCell::new(HashMap::new())),
+            ipc_primary: !options.new_instance,
         }
     }
 
-    fn install_ipc_server(&self) {
+    fn install_ipc_server(&self) -> bool {
         if self.ipc_server.borrow().is_some() {
-            return;
+            return true;
         }
         let (sender, receiver) = glib::MainContext::channel(glib::Priority::DEFAULT);
         let state = self.clone();
@@ -273,11 +281,22 @@ impl AppState {
             dispatch_ipc_request(&state, request);
             glib::ControlFlow::Continue
         });
-        match IpcServer::bind(ipc::socket_path(), move |request| {
-            let _ = sender.send(request);
-        }) {
-            Ok(server) => *self.ipc_server.borrow_mut() = Some(server),
-            Err(error) => eprintln!("pcmanfm-rust: cannot start single-instance socket: {error}"),
+        match IpcServer::bind(
+            ipc::socket_path_for(std::process::id(), self.ipc_primary),
+            move |request| {
+                let _ = sender.send(request);
+            },
+        ) {
+            Ok(server) => {
+                *self.ipc_server.borrow_mut() = Some(server);
+                true
+            }
+            Err(error) => {
+                eprintln!("pcmanfm-rust: cannot start single-instance socket: {error}");
+                // A secondary process has its own PID socket, so an IPC
+                // failure there should not prevent its window from opening.
+                !self.ipc_primary
+            }
         }
     }
 
@@ -338,15 +357,6 @@ impl AppState {
 
     fn last_window(&self) -> Option<MainWindow> {
         self.windows.borrow().last().cloned()
-    }
-
-    fn focus_or_open(&self, path: PathBuf) {
-        if let Some(window) = self.last_window() {
-            window.window.present();
-            window.open_path(&path, false);
-        } else {
-            self.open_paths(vec![path], false);
-        }
     }
 
     fn open_paths(&self, paths: Vec<PathBuf>, new_window: bool) {
@@ -6562,7 +6572,8 @@ fn dispatch_ipc_request(state: &AppState, request: IpcRequest) {
     if options.desktop_pref || options.show_pref.is_some() {
         state.show_preferences(None);
     }
-    if options.set_wallpaper.is_some() || options.wallpaper_mode.is_some() {
+    let wallpaper_action = options.set_wallpaper.is_some() || options.wallpaper_mode.is_some();
+    if wallpaper_action {
         let mut config = state.config.borrow_mut();
         if let Some(wallpaper) = options.set_wallpaper {
             config.wallpaper = Some(wallpaper);
@@ -6593,17 +6604,20 @@ fn dispatch_ipc_request(state: &AppState, request: IpcRequest) {
         }
     }
     let wants_desktop = options.desktop || options.one_screen;
+    let ordinary_launch = !wants_desktop
+        && !options.desktop_pref
+        && options.show_pref.is_none()
+        && !options.stick
+        && !options.unstick
+        && !wallpaper_action;
     if !paths.is_empty() {
-        let new_window = options.new_window || options.desktop;
-        state.open_paths(paths, new_window);
-    } else if options.new_window {
+        state.open_paths(paths, true);
+    } else if ordinary_launch {
+        // A normal launch creates a fresh window in the caller's current
+        // workspace instead of switching away to an older window. This is
+        // particularly important on DWM, where there is no EWMH workspace
+        // switching for the existing process to request.
         state.open_paths(vec![window_default_path(&state.config.borrow())], true);
-    } else if !wants_desktop && !options.desktop_pref && options.show_pref.is_none() {
-        if let Some(window) = state.last_window() {
-            window.window.present();
-        } else {
-            state.open_paths(vec![home_dir()], false);
-        }
     } else if let Some(window) = state.last_window() {
         window.window.present();
     }
