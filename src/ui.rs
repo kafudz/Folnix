@@ -686,6 +686,23 @@ impl MainWindow {
             if text.is_empty() {
                 return;
             }
+            if let Some(rest) = text
+                .strip_prefix("remote:")
+                .or_else(|| text.strip_prefix("sftp://"))
+                .or_else(|| text.strip_prefix("ftp://"))
+                .or_else(|| text.strip_prefix("smb://"))
+                .or_else(|| text.strip_prefix("dav://"))
+                .or_else(|| text.strip_prefix("davs://"))
+                .or_else(|| text.strip_prefix("nfs://"))
+            {
+                let uri = if text.starts_with("remote:") {
+                    format!("sftp://{rest}")
+                } else {
+                    text.to_owned()
+                };
+                mount_remote_uri(&uri, &this.window);
+                return;
+            }
             let path = bookmarks::uri_to_path(text).unwrap_or_else(|| PathBuf::from(text));
             if let Some(page) = this.active_page() {
                 page.navigate_to(path, true);
@@ -1789,6 +1806,14 @@ impl MainWindow {
         });
         menu.append(&about);
         menu.append(&gtk::SeparatorMenuItem::new());
+
+        let remote = menu_item("Connect to Remote Folder…", "");
+        let this = self.clone();
+        remote.connect_activate(move |_| {
+            let window = this.window.clone();
+            glib::idle_add_local_once(move || show_connect_remote(&window));
+        });
+        menu.append(&remote);
 
         let find = menu_item("Find Files…", "Ctrl+F");
         let this = self.clone();
@@ -4671,6 +4696,225 @@ fn menu_item(label: &str, accelerator: &str) -> gtk::MenuItem {
 /// "Open With" submenu for a file: the default application first, then
 /// every shown app that supports the file's MIME type, then the system
 /// application chooser.
+/// Mount operation that answers GVFS credential prompts with a dialog
+/// (passwords, and host-key/confirmation questions via ask-question).
+fn remote_mount_operation(parent: &ApplicationWindow) -> gio::MountOperation {
+    let op = gio::MountOperation::new();
+    let window = parent.clone();
+    op.connect_ask_password(move |op, message, default_user, default_domain, _flags| {
+        // Host-key verification (SSH) also arrives here with no usable
+        // credentials: show the message and let the user confirm/abort
+        // rather than a username/password form.
+        let lower = message.to_lowercase();
+        let confirm_only = lower.contains("fingerprint")
+            || lower.contains("known host")
+            || lower.contains("authenticity");
+        let dialog = gtk::Dialog::with_buttons(
+            Some(if confirm_only {
+                "Confirm connection"
+            } else {
+                "Authentication required"
+            }),
+            Some(&window),
+            DialogFlags::MODAL,
+            &[
+                ("Cancel", ResponseType::Cancel),
+                (
+                    if confirm_only { "Continue" } else { "Connect" },
+                    ResponseType::Ok,
+                ),
+            ],
+        );
+        dialog.set_default_size(420, 160);
+        let content = dialog.content_area();
+        content.set_spacing(6);
+        content.set_margin(12);
+
+        if !message.is_empty() {
+            let label = Label::new(Some(message));
+            label.set_halign(Align::Start);
+            label.set_line_wrap(true);
+            label.set_selectable(true);
+            content.add(&label);
+        }
+        let user_entry = Entry::new();
+        user_entry.set_text(default_user);
+        user_entry.set_placeholder_text(Some("Username"));
+        let pass_entry = Entry::new();
+        pass_entry.set_placeholder_text(Some("Password"));
+        pass_entry.set_visibility(false);
+        pass_entry.set_activates_default(true);
+        let domain_entry = Entry::new();
+        domain_entry.set_text(default_domain);
+        domain_entry.set_placeholder_text(Some("Domain"));
+        if !confirm_only {
+            content.add(&user_entry);
+            content.add(&pass_entry);
+            if !default_domain.is_empty() {
+                content.add(&domain_entry);
+            }
+        }
+        dialog.show_all();
+        dialog.set_default_response(ResponseType::Ok);
+        let response = dialog.run();
+        dialog.close();
+        if response == ResponseType::Ok {
+            if !confirm_only {
+                op.set_username(Some(&user_entry.text()));
+                op.set_password(Some(&pass_entry.text()));
+                op.set_password_save(gio::PasswordSave::ForSession);
+            }
+            op.reply(gio::MountOperationResult::Handled);
+        } else {
+            op.reply(gio::MountOperationResult::Unhandled);
+        }
+    });
+    op
+}
+
+/// Mount a remote location URI through GVFS (SFTP/FTP/SMB/WebDAV/NFS).
+/// On success the mount appears in the sidebar via VolumeMonitor signals.
+fn mount_remote_uri(uri: &str, window: &ApplicationWindow) {
+    let file = gio::File::for_uri(uri);
+    let op = remote_mount_operation(window);
+    let error_window = window.clone();
+    file.mount_enclosing_volume(
+        gio::MountMountFlags::NONE,
+        Some(&op),
+        gio::Cancellable::NONE,
+        move |result| {
+            if let Err(error) = result {
+                show_error(
+                    Some(&error_window),
+                    &format!("Cannot connect to remote folder: {error}"),
+                );
+            }
+        },
+    );
+}
+
+/// "Connect to Remote Folder" dialog: protocol, server, port, folder,
+/// username, password, and anonymous toggle.
+fn show_connect_remote(parent: &ApplicationWindow) {
+    let dialog = gtk::Dialog::with_buttons(
+        Some("Connect to Remote Folder"),
+        Some(parent),
+        DialogFlags::MODAL,
+        &[
+            ("Cancel", ResponseType::Cancel),
+            ("Connect", ResponseType::Ok),
+        ],
+    );
+    dialog.set_default_size(420, 200);
+    let content = dialog.content_area();
+    content.set_spacing(8);
+    content.set_margin(12);
+
+    let protocols = [
+        ("SSH / SFTP", "sftp", 22),
+        ("FTP", "ftp", 21),
+        ("Windows share (SMB)", "smb", 445),
+        ("WebDAV", "dav", 80),
+        ("WebDAV (secure)", "davs", 443),
+        ("NFS", "nfs", 2049),
+    ];
+    let combo = gtk::ComboBoxText::new();
+    for (label, _, _) in &protocols {
+        combo.append_text(label);
+    }
+    combo.set_active(Some(0));
+
+    let server = Entry::new();
+    server.set_placeholder_text(Some("Server (host or IP)"));
+    server.set_hexpand(true);
+    let port = Entry::new();
+    port.set_placeholder_text(Some("Port"));
+    port.set_width_chars(6);
+    let folder = Entry::new();
+    folder.set_placeholder_text(Some("Folder (optional)"));
+    folder.set_hexpand(true);
+    let username = Entry::new();
+    username.set_placeholder_text(Some("Username (optional)"));
+    let password = Entry::new();
+    password.set_placeholder_text(Some("Password (optional)"));
+    password.set_visibility(false);
+    password.set_activates_default(true);
+    let anonymous = gtk::CheckButton::with_label("Connect anonymously");
+    let this_combo_port = port.clone();
+    let this_combo_index = combo.clone();
+    combo.connect_changed(move |combo| {
+        let index = combo.active().unwrap_or(0) as usize;
+        if let Some((_, _, default_port)) = protocols.get(index) {
+            this_combo_port.set_text(&default_port.to_string());
+        }
+        let _ = index;
+        let _ = &this_combo_index;
+    });
+    port.set_text("22");
+
+    content.add(&combo);
+    for entry in [&server, &port, &folder, &username, &password] {
+        content.add(entry);
+    }
+    content.add(&anonymous);
+
+    dialog.show_all();
+    dialog.set_default_response(ResponseType::Ok);
+    let accepted = dialog.run() == ResponseType::Ok;
+    let uri = if accepted {
+        let index = combo.active().unwrap_or(0) as usize;
+        let (_, scheme, _) = protocols[index];
+        let host = server.text().trim().to_owned();
+        let port_text = port.text().trim().to_owned();
+        let folder_text = folder.text().trim().to_owned();
+        let user = username.text().trim().to_owned();
+        let pass = password.text().to_owned();
+        let anonymous = anonymous.is_active();
+        if host.is_empty() {
+            None
+        } else {
+            let mut authority = String::new();
+            if !anonymous && !user.is_empty() {
+                authority.push_str(&format!("{}@", percent_encode_userinfo(&user)));
+            }
+            authority.push_str(&host);
+            if !port_text.is_empty() {
+                authority.push_str(&format!(":{port_text}"));
+            }
+            let mut uri = format!("{scheme}://{authority}");
+            if !folder_text.is_empty() {
+                let folder_text = folder_text.trim_start_matches('/');
+                uri.push('/');
+                uri.push_str(folder_text);
+            }
+            let _ = pass; // password is collected by the mount operation
+            Some(uri)
+        }
+    } else {
+        None
+    };
+    dialog.close();
+    if let Some(uri) = uri {
+        mount_remote_uri(&uri, parent);
+    } else if accepted {
+        show_error(Some(parent), "Please enter a server name.");
+    }
+}
+
+/// Percent-encode userinfo (keep unreserved + sub-delims, encode the rest).
+fn percent_encode_userinfo(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
+        if unreserved {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 fn open_with_menu_item(
     window: &ApplicationWindow,
     path: &Path,
