@@ -137,6 +137,22 @@ headerbar button {
 .icon-view {
     padding: 8px;
 }
+.icon-view.view:selected,
+.icon-view.view:selected:focus,
+#pcmanfm-rs-sidebar treeview.view:selected,
+#pcmanfm-rs-sidebar treeview.view:selected:focus {
+    background-color: alpha(@theme_selected_bg_color, 0.35);
+    box-shadow: inset 0 0 0 2px @theme_selected_bg_color;
+    color: @theme_fg_color;
+}
+#pcmanfm-rs-list treeview.view:selected,
+#pcmanfm-rs-list treeview.view:selected:focus,
+#pcmanfm-rs-list treeview:selected,
+#pcmanfm-rs-list treeview:selected:focus {
+    background-color: alpha(@theme_selected_bg_color, 0.35);
+    box-shadow: inset 0 0 0 2px @theme_selected_bg_color;
+    color: @theme_fg_color;
+}
 menu {
     padding: 4px;
 }
@@ -1049,6 +1065,7 @@ impl MainWindow {
             });
 
         let state = self.state.clone();
+        let this_drag = self.clone();
         self.sidebar
             .connect_drag_motion(move |view, context, x, y, time| {
                 let action = if state.internal_drag.get() {
@@ -1057,9 +1074,26 @@ impl MainWindow {
                     gdk::DragAction::COPY
                 };
                 context.drag_status(action, time);
-                // Mark the place under the pointer as the drop target.
+                // Mark the place under the pointer as the drop target and
+                // name it in the status bar.
                 if let Some((Some(tree_path), _, _, _)) = view.path_at_pos(x, y) {
                     view.selection().select_path(&tree_path);
+                    if let Some(model) = view.model() {
+                        if let Some(iter) = model.iter(&tree_path) {
+                            let label = model.value(&iter, 1).get::<String>().unwrap_or_default();
+                            let uri = model.value(&iter, 2).get::<String>().unwrap_or_default();
+                            let target = if uri.starts_with(VOLUME_URI_PREFIX) {
+                                label.clone()
+                            } else {
+                                label
+                            };
+                            if let Some(page) = this_drag.active_page() {
+                                if page.is_active.get() {
+                                    page.set_status(&format!("Drop into {target}…"));
+                                }
+                            }
+                        }
+                    }
                 }
                 true
             });
@@ -1067,6 +1101,11 @@ impl MainWindow {
         let this = self.clone();
         self.sidebar.connect_drag_leave(move |_, _, _| {
             this.sync_sidebar_selection();
+            if let Some(page) = this.active_page() {
+                if page.is_active.get() {
+                    page.update_status();
+                }
+            }
         });
 
         let this = self.clone();
@@ -2322,14 +2361,14 @@ impl MainWindow {
     }
 }
 
-/// Folder currently marked as the drag-and-drop target. `selected_by_us`
-/// records whether the selection was added temporarily and must be removed
-/// again when the pointer leaves the folder.
+/// Folder currently marked as the drag-and-drop target. The user's exact
+/// selection is saved before the first hovered folder owns the selection,
+/// then restored when the drag leaves or ends.
 #[derive(Clone)]
 struct DropHover {
     is_icon_view: bool,
     tree_path: TreePath,
-    selected_by_us: bool,
+    saved_selection: Vec<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -2455,6 +2494,7 @@ impl BrowserPage {
             glib::Type::STRING,
         ]);
         let list_view = TreeView::with_model(&list_store);
+        list_view.set_widget_name("pcmanfm-rs-list");
         list_view.set_headers_visible(true);
         list_view.set_enable_search(false);
         list_view.set_rubber_banding(true);
@@ -3259,7 +3299,7 @@ impl BrowserPage {
     /// marker because it is visible in both icon and list views; the original
     /// drag payload is snapshotted separately so this cannot alter the drag.
     fn mark_drop_target(&self, is_icon_view: bool, tree_path: Option<TreePath>) {
-        {
+        let saved_selection = {
             let current = self.drag_hover.borrow();
             let same = match (tree_path.as_ref(), current.as_ref()) {
                 (None, None) => true,
@@ -3271,7 +3311,8 @@ impl BrowserPage {
             if same {
                 return;
             }
-        }
+            current.as_ref().map(|hover| hover.saved_selection.clone())
+        };
 
         if let Some(previous) = self.drag_hover.borrow_mut().take() {
             self.remove_drop_mark(&previous);
@@ -3279,39 +3320,61 @@ impl BrowserPage {
         let Some(tree_path) = tree_path else {
             return;
         };
-        let selected = if is_icon_view {
-            self.icon_view.path_is_selected(&tree_path)
+        let saved_selection = saved_selection.unwrap_or_else(|| self.selected_paths());
+        if is_icon_view {
+            self.icon_view.unselect_all();
+            self.icon_view.select_path(&tree_path);
         } else {
-            self.list_view.selection().path_is_selected(&tree_path)
-        };
-        if !selected {
-            if is_icon_view {
-                self.icon_view.select_path(&tree_path);
-            } else {
-                self.list_view.selection().select_path(&tree_path);
+            self.list_view.selection().unselect_all();
+            self.list_view.selection().select_path(&tree_path);
+        }
+        if self.is_active.get() {
+            if let Some(entry) = self.entry_at(&tree_path) {
+                self.set_status(&format!("Drop into {}…", entry.name.to_string_lossy()));
             }
         }
         *self.drag_hover.borrow_mut() = Some(DropHover {
             is_icon_view,
             tree_path,
-            selected_by_us: !selected,
+            saved_selection,
         });
     }
 
     fn remove_drop_mark(&self, hover: &DropHover) {
-        if !hover.selected_by_us {
-            return;
-        }
         if hover.is_icon_view {
-            self.icon_view.unselect_path(&hover.tree_path);
+            self.icon_view.unselect_all();
         } else {
-            self.list_view.selection().unselect_path(&hover.tree_path);
+            self.list_view.selection().unselect_all();
+        }
+        for path in &hover.saved_selection {
+            if let Some(index) = self.entry_index.borrow().get(path).copied() {
+                let Some(iter) = row_iter(
+                    if hover.is_icon_view {
+                        &self.icon_store
+                    } else {
+                        &self.list_store
+                    },
+                    index,
+                ) else {
+                    continue;
+                };
+                if hover.is_icon_view {
+                    if let Some(tree_path) = self.icon_store.path(&iter) {
+                        self.icon_view.select_path(&tree_path);
+                    }
+                } else if let Some(tree_path) = self.list_store.path(&iter) {
+                    self.list_view.selection().select_path(&tree_path);
+                }
+            }
         }
     }
 
     fn clear_drop_target(&self) {
         if let Some(previous) = self.drag_hover.borrow_mut().take() {
             self.remove_drop_mark(&previous);
+        }
+        if self.is_active.get() {
+            self.update_status();
         }
     }
 
