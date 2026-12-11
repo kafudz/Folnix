@@ -1,9 +1,9 @@
 [package]
 name = "pcmanfm-rs"
-version = "0.2.0"
+version = "2.5.0"
 edition = "2021"
 rust-version = "1.75"
-description = "Memory-safe pcmanfm-rs file manager"
+description = "Fast, memory-safe file manager written in Rust"
 license = "GPL-2.0-or-later"
 
 [lib]
@@ -20,3 +20,9 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = "1"
 sevenz-rust = "0.6.1"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"

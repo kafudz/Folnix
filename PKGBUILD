@@ -1,47 +1,40 @@
 # Maintainer: kafudz
 pkgname=pcmanfm-rs
 pkgver=2.5.0
-pkgrel=1
-pkgdesc='Memory-safe pcmanfm-rs file manager'
+pkgrel=2
+pkgdesc='Fast, memory-safe file manager written in Rust'
 arch=('x86_64' 'aarch64')
 url='https://codeberg.org/kafudz/pcmanfm-rs'
 license=('GPL-2.0-or-later')
 depends=('glibc' 'gtk3')
-makedepends=('git' 'rust' 'cargo' 'pkgconf')
-provides=('pcmanfm-rust')
+makedepends=('rust' 'cargo' 'pkgconf')
 conflicts=('pcmanfm-rust' 'pcmanfm-rust-git')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/${pkgver}.tar.gz")
 sha256sums=('982f51d3f6562dfb6f5d37ad9ceba5e6ec6d35f56cc06a66cec692d30f67aeab')
 
-_gitname='pcmanfm-rs'
-
-pkgver() {
-  cd "$_gitname"
-  local describe
-  if describe=$(git describe --tags --long 2>/dev/null); then
-    printf '%s\n' "$describe" | sed -E 's/^v//; s/([^-]+)-([0-9]+)-g([0-9a-f]+)/\1.r\2.\3/'
-  else
-    printf '%s.r%s.%s' "$pkgver" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
-  fi
-}
+# Codeberg's archive endpoint names the downloaded file as requested, but
+# the tarball's top-level directory is the repository name with no version
+# suffix (verified with `tar tzf`). There is no .git directory in it, so
+# there is intentionally no pkgver(): the version is pinned by the tag.
+_srcdir='pcmanfm-rs'
 
 prepare() {
-  cd "$_gitname"
+  cd "$_srcdir"
   cargo fetch --locked
 }
 
 build() {
-  cd "$_gitname"
+  cd "$_srcdir"
   cargo build --release --locked --offline
 }
 
 check() {
-  cd "$_gitname"
+  cd "$_srcdir"
   cargo test --release --locked --offline
 }
 
 package() {
-  cd "$_gitname"
+  cd "$_srcdir"
   install -Dm755 target/release/pcmanfm-rs "$pkgdir/usr/bin/pcmanfm-rs"
   install -Dm644 data/pcmanfm-rs.desktop "$pkgdir/usr/share/applications/pcmanfm-rs.desktop"
   install -Dm644 data/pcmanfm-rs.1 "$pkgdir/usr/share/man/man1/pcmanfm-rs.1"

@@ -22,6 +22,32 @@ impl WorkBudget {
     pub fn validate(self) -> bool {
         self.max_items_per_batch > 0 && !self.max_elapsed.is_zero()
     }
+
+    /// Clamp a requested batch size to this budget (falling back to the
+    /// default 128 for an invalid budget).
+    pub fn clamped_batch(self, requested: usize) -> usize {
+        if self.validate() {
+            requested.clamp(1, self.max_items_per_batch)
+        } else {
+            128
+        }
+    }
+
+    /// Batch size for populating a folder view: thumbnails are heavier
+    /// per row, so they use a smaller slice of the budget.
+    pub fn batch_for_display(self, thumbnail: bool) -> usize {
+        self.clamped_batch(if thumbnail {
+            24
+        } else {
+            self.max_items_per_batch
+        })
+    }
+
+    /// True once a batch has consumed its time slice and should yield
+    /// back to the main loop.
+    pub fn deadline_exceeded(self, elapsed: Duration) -> bool {
+        elapsed >= self.max_elapsed
+    }
 }
 
 #[cfg(test)]
@@ -34,5 +60,11 @@ mod tests {
         assert!(b.validate());
         assert!(b.max_items_per_batch <= 128);
         assert!(b.max_elapsed <= Duration::from_millis(8));
+        assert_eq!(b.clamped_batch(1000), 128);
+        assert_eq!(b.clamped_batch(0), 1);
+        assert_eq!(b.batch_for_display(true), 24);
+        assert_eq!(b.batch_for_display(false), 128);
+        assert!(!b.deadline_exceeded(Duration::from_millis(1)));
+        assert!(b.deadline_exceeded(Duration::from_millis(100)));
     }
 }

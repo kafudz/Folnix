@@ -15,6 +15,25 @@ pub enum ExistingTarget {
     Replace,
 }
 
+/// True when `error` is EXDEV ("cross-device link"): rename(2) refused
+/// because source and destination live on different filesystems, so the
+/// caller should fall back to copy-then-remove. EXDEV is 18 on every
+/// supported Unix (Linux, the BSDs, macOS); named here instead of a magic
+/// number at each call site.
+pub fn is_exdev(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    const EXDEV: i32 = 18;
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(EXDEV)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
+}
+
 pub fn copy_path(source: &Path, destination: &Path, policy: ExistingTarget) -> io::Result<()> {
     copy_path_with_progress(source, destination, policy, &mut |_| {})
 }
@@ -289,7 +308,7 @@ pub fn move_path_with_progress(
             }
             Ok(())
         }
-        Err(error) if error.raw_os_error() == Some(18) => {
+        Err(error) if is_exdev(&error) => {
             copy_path_with_progress(source, destination, ExistingTarget::Replace, progress)?;
             remove_path(source)
         }

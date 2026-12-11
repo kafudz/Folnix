@@ -12,7 +12,7 @@ use std::{
     io::{self, Write},
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
-        fs::MetadataExt,
+        fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     },
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -35,6 +35,10 @@ pub struct TrashEntry {
 pub struct TrashContext {
     data_home: PathBuf,
     uid: u32,
+    /// Extra volume top directories to scan (in addition to mounted
+    /// filesystems discovered at runtime). Tests inject fake volumes here
+    /// because a real mount is not available in a unit test.
+    volumes: Vec<PathBuf>,
 }
 
 impl Default for TrashContext {
@@ -42,6 +46,7 @@ impl Default for TrashContext {
         Self {
             data_home: default_data_home(),
             uid: current_uid(),
+            volumes: Vec::new(),
         }
     }
 }
@@ -51,11 +56,76 @@ impl TrashContext {
         Self {
             data_home: data_home.into(),
             uid: current_uid(),
+            volumes: Vec::new(),
         }
     }
 
     pub fn data_home(&self) -> &Path {
         &self.data_home
+    }
+
+    /// Add a volume top directory whose trash should be listed/handled
+    /// alongside the home trash. Mounted volumes are also discovered
+    /// automatically; this exists for callers (and tests) that know about a
+    /// volume the mount table scan missed.
+    pub fn with_volume(mut self, topdir: impl Into<PathBuf>) -> Self {
+        self.volumes.push(topdir.into());
+        self
+    }
+
+    /// Every trash root this context covers: the home trash plus, for each
+    /// mounted (or injected) volume, its shared `.Trash/$uid` when usable
+    /// and its private `.Trash-$uid`. Each root is paired with the volume
+    /// top directory it belongs to (`None` for the home trash) so relative
+    /// `.trashinfo` paths can be resolved against it.
+    pub fn trash_roots(&self) -> Vec<(PathBuf, Option<PathBuf>)> {
+        let mut roots: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+        let push = |roots: &mut Vec<(PathBuf, Option<PathBuf>)>,
+                    root: PathBuf,
+                    topdir: Option<PathBuf>| {
+            if !roots.iter().any(|(existing, _)| existing == &root) {
+                roots.push((root, topdir));
+            }
+        };
+        push(&mut roots, self.home_trash(), None);
+        let mut topdirs = self.volumes.clone();
+        for topdir in discovered_topdirs() {
+            if !topdirs.contains(&topdir) {
+                topdirs.push(topdir);
+            }
+        }
+        for topdir in topdirs {
+            if let Some(shared) = usable_shared_trash(&topdir, self.uid) {
+                push(&mut roots, shared, Some(topdir.clone()));
+            }
+            push(
+                &mut roots,
+                topdir.join(format!(".Trash-{}", self.uid)),
+                Some(topdir),
+            );
+        }
+        roots
+    }
+
+    /// `files/` directory of every trash root covered by this context.
+    pub fn files_dirs(&self) -> Vec<PathBuf> {
+        self.trash_roots()
+            .into_iter()
+            .map(|(root, _)| root.join("files"))
+            .collect()
+    }
+
+    /// True when `path` is the `files/` directory of any covered trash
+    /// (home or per-volume). Comparison falls back to canonical paths so
+    /// symlinked spellings of the same directory still match.
+    pub fn is_files_dir(&self, path: &Path) -> bool {
+        self.files_dirs().iter().any(|candidate| {
+            candidate == path
+                || matches!(
+                    (fs::canonicalize(candidate), fs::canonicalize(path)),
+                    (Ok(a), Ok(b)) if a == b
+                )
+        })
     }
 
     pub fn home_trash(&self) -> PathBuf {
@@ -71,18 +141,32 @@ impl TrashContext {
     }
 
     pub fn list(&self) -> io::Result<Vec<TrashEntry>> {
-        let info_dir = self.info_dir();
-        let files_dir = self.files_dir();
+        let mut entries = Vec::new();
+        for (root, topdir) in self.trash_roots() {
+            // A broken/unreadable volume trash skips that volume only; it
+            // must never hide the home trash (or vice versa).
+            entries.extend(self.list_root(&root, topdir.as_deref()));
+        }
+        entries.sort_by(|a, b| {
+            b.deletion_date
+                .cmp(&a.deletion_date)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        Ok(entries)
+    }
+
+    fn list_root(&self, root: &Path, topdir: Option<&Path>) -> Vec<TrashEntry> {
+        let info_dir = root.join("info");
+        let files_dir = root.join("files");
         let mut entries = Vec::new();
 
-        let read_dir = match fs::read_dir(&info_dir) {
-            Ok(iter) => iter,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(entries),
-            Err(error) => return Err(error),
+        let Ok(read_dir) = fs::read_dir(&info_dir) else {
+            return entries;
         };
 
         for item in read_dir {
-            let item = item?;
+            // One bad entry must not abort the whole listing: skip it.
+            let Ok(item) = item else { continue };
             let name = item.file_name();
             let Some(name_str) = name.to_str() else {
                 continue;
@@ -91,8 +175,17 @@ impl TrashContext {
                 continue;
             };
             let info_path = item.path();
-            let Some((original, deletion_date)) = parse_trashinfo(&info_path)? else {
+            let Ok(Some((original, deletion_date))) = parse_trashinfo(&info_path) else {
                 continue;
+            };
+            // Per-volume trash may store paths relative to the volume's
+            // top directory; resolve those. Home trash paths are absolute.
+            let original = if original.is_absolute() {
+                original
+            } else if let Some(topdir) = topdir {
+                topdir.join(&original)
+            } else {
+                absolute_path(&original)
             };
             let trash_path = files_dir.join(base_name);
             let Ok(metadata) = fs::symlink_metadata(&trash_path) else {
@@ -111,21 +204,17 @@ impl TrashContext {
                 is_directory: metadata.file_type().is_dir() && !metadata.file_type().is_symlink(),
             });
         }
-
-        entries.sort_by(|a, b| {
-            b.deletion_date
-                .cmp(&a.deletion_date)
-                .then_with(|| a.name.cmp(&b.name))
-        });
-        Ok(entries)
+        entries
     }
 
     /// Move `path` into the trash and return the created entry.
     pub fn trash(&self, path: &Path) -> io::Result<TrashEntry> {
         let metadata = fs::symlink_metadata(path)?;
-        let (files_dir, info_dir) = self.destination_dirs(path, &metadata)?;
-        fs::create_dir_all(&files_dir)?;
-        fs::create_dir_all(&info_dir)?;
+        let absolute = absolute_path(path);
+        let (trash_root, files_dir, info_dir) = self.destination_dirs(path, &metadata)?;
+        ensure_private_dir(&trash_root)?;
+        ensure_private_dir(&files_dir)?;
+        ensure_private_dir(&info_dir)?;
 
         let name = allocate_name(
             &files_dir,
@@ -138,7 +227,7 @@ impl TrashContext {
 
         let info = format!(
             "[Trash Info]\nPath={}\nDeletionDate={}\n",
-            percent_encode_path(path),
+            percent_encode_path(&absolute),
             deletion_date
         );
         write_new(&info_path, info.as_bytes())?;
@@ -147,7 +236,7 @@ impl TrashContext {
             let _ = fs::remove_file(&info_path);
             // A cross-device rename can still happen if the filesystem id was
             // misleading. Fall back to a conservative copy-then-delete.
-            if error.raw_os_error() == Some(18) {
+            if crate::ops::is_exdev(&error) {
                 if let Err(copy_error) = copy_then_remove(path, &trash_path, &metadata) {
                     let _ = fs::remove_file(&info_path);
                     return Err(copy_error);
@@ -159,7 +248,7 @@ impl TrashContext {
 
         Ok(TrashEntry {
             name,
-            original: absolute_path(path),
+            original: absolute,
             info_path,
             trash_path,
             deletion_date: Some(deletion_date),
@@ -179,7 +268,7 @@ impl TrashContext {
         }
         match fs::rename(&entry.trash_path, &destination) {
             Ok(()) => {}
-            Err(error) if error.raw_os_error() == Some(18) => {
+            Err(error) if crate::ops::is_exdev(&error) => {
                 let metadata = fs::symlink_metadata(&entry.trash_path)?;
                 copy_then_remove(&entry.trash_path, &destination, &metadata)?;
             }
@@ -199,30 +288,47 @@ impl TrashContext {
     }
 
     pub fn empty(&self) -> io::Result<()> {
+        // Attempt every entry; report the first failure afterwards instead
+        // of leaving the remaining entries behind.
+        let mut first_error: Option<io::Error> = None;
         for entry in self.list()? {
-            self.remove_permanently(&entry)?;
+            if let Err(error) = self.remove_permanently(&entry) {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
         }
-        Ok(())
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     fn destination_dirs(
         &self,
         path: &Path,
         metadata: &fs::Metadata,
-    ) -> io::Result<(PathBuf, PathBuf)> {
+    ) -> io::Result<(PathBuf, PathBuf, PathBuf)> {
         let home_trash = self.home_trash();
         let use_home = metadata.dev() == self.home_device()?;
         if use_home {
-            return Ok((home_trash.join("files"), home_trash.join("info")));
+            return Ok((
+                home_trash.clone(),
+                home_trash.join("files"),
+                home_trash.join("info"),
+            ));
         }
 
         let topdir = find_topdir(path)?;
-        let shared = topdir.join(".Trash").join(self.uid.to_string());
-        if shared.is_dir() {
-            return Ok((shared.join("files"), shared.join("info")));
+        // Shared `$topdir/.Trash/$uid` is only usable when `.Trash` is a
+        // real (non-symlink) directory with the sticky bit set, so one user
+        // cannot redirect another user's trash. Otherwise fall back to the
+        // private `$topdir/.Trash-$uid`.
+        if let Some(shared) = usable_shared_trash(&topdir, self.uid) {
+            return Ok((shared.clone(), shared.join("files"), shared.join("info")));
         }
         let private = topdir.join(format!(".Trash-{}", self.uid));
-        Ok((private.join("files"), private.join("info")))
+        Ok((private.clone(), private.join("files"), private.join("info")))
     }
 
     fn home_device(&self) -> io::Result<u64> {
@@ -290,6 +396,96 @@ fn find_topdir(path: &Path) -> io::Result<PathBuf> {
         }
         current = parent;
     }
+}
+
+/// Create `path` (and missing parents) with mode 0700, or verify an
+/// existing directory is usable. Per the trash specification the trash
+/// directories are private to the user; a symlinked directory is refused
+/// so a planted link cannot redirect trashed files elsewhere.
+fn ensure_private_dir(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("trash directory {} is not a real directory", path.display()),
+                ));
+            }
+            // Tighten a directory we manage; best-effort when an admin
+            // pre-created it with different ownership.
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let mut builder = fs::DirBuilder::new();
+            builder.mode(0o700).recursive(true);
+            builder.create(path)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The shared trash `$topdir/.Trash/$uid` is usable only when `.Trash` is
+/// a real directory (not a symlink) with the sticky bit set, and the
+/// per-user subdirectory is not a symlink. Returns the per-user directory.
+fn usable_shared_trash(topdir: &Path, uid: u32) -> Option<PathBuf> {
+    let shared_root = topdir.join(".Trash");
+    let metadata = fs::symlink_metadata(&shared_root).ok()?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return None;
+    }
+    if metadata.mode() & 0o1000 == 0 {
+        return None;
+    }
+    let uid_dir = shared_root.join(uid.to_string());
+    if let Ok(metadata) = fs::symlink_metadata(&uid_dir) {
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return None;
+        }
+    }
+    Some(uid_dir)
+}
+
+/// Mount points from `/proc/mounts`, de-duplicated. These are the volume
+/// top directories that may carry a `.Trash-$uid` / `.Trash/$uid`.
+fn discovered_topdirs() -> Vec<PathBuf> {
+    let Ok(text) = fs::read_to_string("/proc/mounts") else {
+        return Vec::new();
+    };
+    let mut topdirs: Vec<PathBuf> = Vec::new();
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(_device) = fields.next() else {
+            continue;
+        };
+        let Some(mountpoint) = fields.next() else {
+            continue;
+        };
+        let topdir = PathBuf::from(unescape_mount_field(mountpoint));
+        if !topdirs.contains(&topdir) {
+            topdirs.push(topdir);
+        }
+    }
+    topdirs
+}
+
+fn unescape_mount_field(field: &str) -> String {
+    let bytes = field.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\\' && index + 3 < bytes.len() {
+            let digits = &field[index + 1..index + 4];
+            if let Ok(value) = u8::from_str_radix(digits, 8) {
+                out.push(value);
+                index += 4;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn absolute_path(path: &Path) -> PathBuf {
@@ -538,6 +734,147 @@ mod tests {
         let second = context.trash(&source).unwrap();
         assert_ne!(first.name, second.name);
         assert_eq!(context.list().unwrap().len(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn fake_volume_entry(
+        context: &TrashContext,
+        volume: &Path,
+        shared: bool,
+        name: &str,
+        original: &Path,
+        payload: &[u8],
+    ) -> PathBuf {
+        let root = if shared {
+            volume.join(".Trash").join(context.uid.to_string())
+        } else {
+            volume.join(format!(".Trash-{}", context.uid))
+        };
+        fs::create_dir_all(root.join("info")).unwrap();
+        fs::create_dir_all(root.join("files")).unwrap();
+        fs::write(root.join("files").join(name), payload).unwrap();
+        let info = format!(
+            "[Trash Info]\nPath={}\nDeletionDate=2026-01-01T00:00:00\n",
+            percent_encode_path(original)
+        );
+        let info_path = root.join("info").join(format!("{name}.trashinfo"));
+        fs::write(&info_path, info).unwrap();
+        info_path
+    }
+
+    #[test]
+    fn per_volume_trash_is_listed_restored_and_emptied() {
+        let root = temp_dir();
+        let volume = root.join("volume");
+        fs::create_dir_all(&volume).unwrap();
+        let context = TrashContext {
+            data_home: root.join("data"),
+            uid: current_uid(),
+            volumes: vec![volume.clone()],
+        };
+        // One entry in the home trash, one in the private volume trash.
+        let home_file = root.join("home-file.txt");
+        fs::write(&home_file, b"home").unwrap();
+        context.trash(&home_file).unwrap();
+        let original = volume.join("usb-file.txt");
+        fake_volume_entry(&context, &volume, false, "usb-file.txt", &original, b"usb");
+
+        let listed = context.list().unwrap();
+        assert_eq!(listed.len(), 2, "home and volume entries both listed");
+        let volume_entry = listed
+            .iter()
+            .find(|entry| entry.original == original)
+            .expect("volume entry listed");
+        let restored = context.restore(volume_entry).unwrap();
+        assert_eq!(restored, original);
+        assert_eq!(fs::read(&original).unwrap(), b"usb");
+
+        // Re-trash into the volume and empty everything via the context.
+        fake_volume_entry(&context, &volume, false, "usb-file.txt", &original, b"usb");
+        assert_eq!(context.list().unwrap().len(), 2);
+        context.empty().unwrap();
+        assert!(context.list().unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shared_trash_requires_sticky_bit() {
+        let root = temp_dir();
+        let volume = root.join("volume");
+        fs::create_dir_all(volume.join(".Trash")).unwrap();
+        let context = TrashContext {
+            data_home: root.join("data"),
+            uid: current_uid(),
+            volumes: vec![volume.clone()],
+        };
+        // Unusable while .Trash lacks the sticky bit.
+        fake_volume_entry(
+            &context,
+            &volume,
+            true,
+            "shared.txt",
+            &volume.join("shared.txt"),
+            b"s",
+        );
+        assert!(context.list().unwrap().is_empty());
+        assert_eq!(usable_shared_trash(&volume, context.uid), None);
+        // With the sticky bit it becomes usable and its entries appear.
+        fs::set_permissions(volume.join(".Trash"), fs::Permissions::from_mode(0o1777)).unwrap();
+        assert!(usable_shared_trash(&volume, context.uid).is_some());
+        assert_eq!(context.list().unwrap().len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn malformed_trashinfo_skips_only_that_entry() {
+        let root = temp_dir();
+        let context = TrashContext::new(root.join("data"));
+        let good = root.join("good.txt");
+        fs::write(&good, b"good").unwrap();
+        context.trash(&good).unwrap();
+        // Plant unreadable/binary garbage and a Path-less info file.
+        let info_dir = context.info_dir();
+        fs::write(info_dir.join("junk.trashinfo"), b"\xff\xfe not ini").unwrap();
+        fs::write(
+            info_dir.join("nopath.trashinfo"),
+            "[Trash Info]\nDeletionDate=x\n",
+        )
+        .unwrap();
+        let listed = context.list().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].original, good);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn trash_directories_are_created_private() {
+        let root = temp_dir();
+        let context = TrashContext::new(root.join("data"));
+        let source = root.join("file.txt");
+        fs::write(&source, b"x").unwrap();
+        context.trash(&source).unwrap();
+        for dir in [
+            context.home_trash(),
+            context.files_dir(),
+            context.info_dir(),
+        ] {
+            let mode = fs::metadata(&dir).unwrap().mode();
+            assert_eq!(mode & 0o777, 0o700, "{} mode {:o}", dir.display(), mode);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn relative_paths_resolve_against_cwd_once() {
+        let root = temp_dir();
+        let previous = std::env::current_dir().unwrap();
+        fs::write(root.join("file.txt"), b"x").unwrap();
+        std::env::set_current_dir(&root).unwrap();
+        let result = absolute_path(Path::new("file.txt"));
+        let topdir = find_topdir(Path::new("file.txt")).ok();
+        std::env::set_current_dir(previous).unwrap();
+        assert_eq!(result, root.join("file.txt"));
+        assert!(topdir.is_some());
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -26,7 +26,7 @@ Features:
   transfers, compress, and extract
 - Archives: compress `.zip` / `.7z` / `.tar.gz` / `.tar`; extract those plus
   `.tgz` and `.rar` (RAR via installed `unrar`/`7z`/`bsdtar`); traversal-safe
-- freedesktop Trash (cross-filesystem, `.trashinfo`, restore, empty)
+- freedesktop Trash (home and per-volume `.Trash-`/`.Trash/`, `.trashinfo`, restore, empty)
 
 Build:
 

@@ -31,16 +31,33 @@ use sevenz_rust::{SevenZArchiveEntry, SevenZWriter};
 
 /// Extraction safety limits. These guard the whole operation and every
 /// individual entry, so a crafted archive cannot expand without bound.
-pub const MAX_EXTRACT_ENTRIES: usize = 1_000_000;
-pub const MAX_EXTRACT_TOTAL_BYTES: u64 = 64 * 1024 * 1024 * 1024;
-pub const MAX_EXTRACT_ENTRY_BYTES: u64 = 64 * 1024 * 1024 * 1024;
-pub const MAX_EXTRACT_RATIO: u64 = 1_000;
+/// The defaults are deliberately far below a typical free disk: an
+/// extraction that legitimately needs more than a few GiB is outside what
+/// a file manager should unpack in one go without explicit confirmation.
+pub const MAX_EXTRACT_ENTRIES: usize = 100_000;
+pub const MAX_EXTRACT_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const MAX_EXTRACT_ENTRY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub const MAX_EXTRACT_RATIO: u64 = 100;
+/// Compressed archives smaller than this may expand up to this floor
+/// regardless of ratio, so tiny highly-compressible entries (a few KiB of
+/// zeros) are not rejected over header overhead arithmetic.
+pub const MIN_RATIO_ALLOWANCE_BYTES: u64 = 1024 * 1024;
 pub const MAX_EXTERNAL_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 struct ExtractBudget {
     entries: usize,
     total_bytes: u64,
+    /// Maximum expanded bytes implied by the compression ratio, when the
+    /// compressed size is known up front. Checked on every chunk so a
+    /// bomb is aborted during extraction, not after it filled the disk.
+    ratio_limit_bytes: Option<u64>,
+}
+
+fn ratio_limit(compressed_bytes: u64) -> u64 {
+    compressed_bytes
+        .saturating_mul(MAX_EXTRACT_RATIO)
+        .max(MIN_RATIO_ALLOWANCE_BYTES)
 }
 
 impl ExtractBudget {
@@ -56,6 +73,13 @@ impl ExtractBudget {
         Ok(())
     }
 
+    fn with_compressed(compressed_bytes: u64) -> Self {
+        Self {
+            ratio_limit_bytes: Some(ratio_limit(compressed_bytes)),
+            ..Self::default()
+        }
+    }
+
     fn add_bytes(&mut self, bytes: u64) -> io::Result<()> {
         self.total_bytes = self.total_bytes.checked_add(bytes).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "archive expanded size overflow")
@@ -65,6 +89,13 @@ impl ExtractBudget {
                 "archive exceeds the maximum expanded size of {} bytes",
                 MAX_EXTRACT_TOTAL_BYTES
             )));
+        }
+        if let Some(limit) = self.ratio_limit_bytes {
+            if self.total_bytes > limit {
+                return Err(invalid(format!(
+                    "archive exceeds the maximum compression ratio of {MAX_EXTRACT_RATIO}:1"
+                )));
+            }
         }
         Ok(())
     }
@@ -82,13 +113,12 @@ fn check_entry_size(declared: u64) -> io::Result<()> {
 
 fn check_compression_ratios(_sizes: &[u64], expanded: u64, compressed: u64) -> io::Result<()> {
     if compressed > 0 {
-        let allowed = compressed.saturating_mul(MAX_EXTRACT_RATIO);
-        if expanded > allowed {
+        if expanded > ratio_limit(compressed) {
             return Err(invalid(format!(
                 "archive exceeds the maximum compression ratio of {MAX_EXTRACT_RATIO}:1"
             )));
         }
-    } else if expanded > 0 {
+    } else if expanded > MIN_RATIO_ALLOWANCE_BYTES {
         return Err(invalid(
             "archive declares expanded content for a zero-byte compressed archive",
         ));
@@ -692,9 +722,67 @@ fn ensure_no_symlink_ancestors(root: &Path, relative: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Reject symlink targets that are absolute or escape the extraction
+/// root when resolved against the link's own directory. Relative targets
+/// that stay inside (including `../sibling` within the tree) are fine.
+fn validate_symlink_target(link_relative: &Path, target: &Path) -> io::Result<()> {
+    if target.as_os_str().is_empty() || target.as_os_str().len() > 4096 {
+        return Err(invalid("invalid or oversized symlink target"));
+    }
+    if target.is_absolute() {
+        return Err(invalid(format!(
+            "unsafe symlink target in archive: {}",
+            target.display()
+        )));
+    }
+    // Depth of the link's parent directory below the extraction root.
+    let mut depth = link_relative
+        .parent()
+        .map(|parent| parent.components().count())
+        .unwrap_or(0);
+    for component in target.components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if depth == 0 {
+                    return Err(invalid(format!(
+                        "unsafe symlink target in archive: {}",
+                        target.display()
+                    )));
+                }
+                depth -= 1;
+            }
+            _ => {
+                return Err(invalid(format!(
+                    "unsafe symlink target in archive: {}",
+                    target.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Read a zip symlink entry: at most 4096 bytes are accepted. Reading one
+/// byte past the limit makes the oversize check actually reachable.
+fn read_zip_symlink_target<R: Read>(reader: &mut R) -> io::Result<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut bytes = Vec::new();
+    reader.take(4097).read_to_end(&mut bytes)?;
+    if bytes.len() > 4096 {
+        return Err(invalid("archive symlink target is too long"));
+    }
+    if bytes.is_empty() {
+        return Err(invalid("archive symlink target is empty"));
+    }
+    Ok(PathBuf::from(OsString::from_vec(bytes)))
+}
+
 fn extract_zip(
     archive: &Path,
     staging: &Path,
+    compressed_bytes: u64,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<()> {
     let mut zip =
@@ -712,7 +800,16 @@ fn extract_zip(
         })
         .collect::<io::Result<Vec<_>>>()?;
     let total: u64 = declared_sizes.iter().copied().sum();
-    let mut budget = ExtractBudget::default();
+    // Declared sizes are never trusted, but a manifest that already
+    // busts the caps or ratio is rejected before writing anything.
+    if total > MAX_EXTRACT_TOTAL_BYTES {
+        return Err(invalid(format!(
+            "archive exceeds the maximum expanded size of {} bytes",
+            MAX_EXTRACT_TOTAL_BYTES
+        )));
+    }
+    check_compression_ratios(&declared_sizes, total, compressed_bytes)?;
+    let mut budget = ExtractBudget::with_compressed(compressed_bytes);
     let mut done = 0u64;
     for (index, &declared_size) in declared_sizes.iter().enumerate() {
         let mut entry = zip.by_index(index).map_err(io::Error::from)?;
@@ -736,11 +833,8 @@ fn extract_zip(
         }
         let mode = entry.unix_mode();
         if mode.is_some_and(|mode| mode & 0o170_000 == 0o120_000) {
-            let mut target = String::new();
-            entry.by_ref().take(4096).read_to_string(&mut target)?;
-            if target.len() > 4096 {
-                return Err(invalid("archive symlink target is too long"));
-            }
+            let target = read_zip_symlink_target(&mut entry)?;
+            validate_symlink_target(&relative, &target)?;
             symlink(target, &output)?;
             continue;
         }
@@ -776,12 +870,13 @@ fn extract_zip(
 fn extract_tar<R: Read>(
     reader: R,
     staging: &Path,
+    compressed_bytes: u64,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<()> {
     let mut archive = tar::Archive::new(reader);
     archive.set_preserve_permissions(false);
     archive.set_unpack_xattrs(false);
-    let mut budget = ExtractBudget::default();
+    let mut budget = ExtractBudget::with_compressed(compressed_bytes);
     let mut done = 0u64;
     let mut declared_sizes = Vec::new();
     for entry in archive.entries()? {
@@ -836,12 +931,12 @@ fn extract_tar<R: Read>(
                 let target = entry.link_name()?.ok_or_else(|| {
                     invalid(format!("symlink has no target: {}", raw_name.display()))
                 })?;
-                if target.as_os_str().is_empty() || target.as_os_str().len() > 4096 {
-                    return Err(invalid(format!(
-                        "invalid or oversized symlink target for {}",
+                validate_symlink_target(&relative, &target).map_err(|_| {
+                    invalid(format!(
+                        "invalid or unsafe symlink target for {}",
                         raw_name.display()
-                    )));
-                }
+                    ))
+                })?;
                 if let Some(parent) = output.parent() {
                     fs::create_dir_all(parent)?;
                 }
@@ -882,9 +977,8 @@ fn extract_tar<R: Read>(
         progress(done, None, &raw_name.to_string_lossy());
     }
     let _ = &declared_sizes;
-    // Tar headers are self-describing; the compressed input size is not
-    // known at this layer, so only the final walk is verified here. The
-    // entry/total caps above bound the expansion regardless of ratio.
+    // The ratio guard ran on every chunk via the budget (compressed size
+    // is the archive file size), so a tar.gz bomb stops mid-stream.
     verify_extracted_total(staging, budget.total_bytes)?;
     Ok(())
 }
@@ -892,9 +986,10 @@ fn extract_tar<R: Read>(
 fn extract_7z(
     archive: &Path,
     staging: &Path,
+    compressed_bytes: u64,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<()> {
-    let mut budget = ExtractBudget::default();
+    let mut budget = ExtractBudget::with_compressed(compressed_bytes);
     let mut done = 0u64;
     let mut declared_sizes = Vec::new();
     sevenz_rust::decompress_file_with_extract_fn(archive, staging, |entry, reader, _dest| {
@@ -941,6 +1036,54 @@ fn extract_7z(
         fs::metadata(archive)?.len(),
     )?;
     verify_extracted_total(staging, budget.total_bytes)?;
+    Ok(())
+}
+
+/// Post-extraction audit for externally extracted archives (RAR): the
+/// external tool writes unsupervised, so before the staging tree is
+/// published verify entry/total caps, the compression ratio, and that no
+/// created symlink is absolute or escapes the staging root.
+fn verify_external_tree(staging: &Path, compressed_bytes: u64) -> io::Result<()> {
+    let mut total = 0u64;
+    let mut entries = 0usize;
+    let mut stack = vec![staging.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let metadata = fs::symlink_metadata(&path)?;
+        if path != staging {
+            entries += 1;
+            if entries > MAX_EXTRACT_ENTRIES {
+                return Err(invalid(format!(
+                    "archive exceeds the maximum of {MAX_EXTRACT_ENTRIES} entries"
+                )));
+            }
+        }
+        if metadata.file_type().is_symlink() {
+            let target = fs::read_link(&path)?;
+            let relative = path.strip_prefix(staging).unwrap_or(&path);
+            validate_symlink_target(relative, &target)?;
+        } else if metadata.is_dir() {
+            for child in fs::read_dir(&path)? {
+                stack.push(child?.path());
+            }
+        } else {
+            total = total.checked_add(metadata.len()).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "extracted size overflow")
+            })?;
+            if metadata.len() > MAX_EXTRACT_ENTRY_BYTES {
+                return Err(invalid(format!(
+                    "archive entry exceeds the maximum entry size of {} bytes",
+                    MAX_EXTRACT_ENTRY_BYTES
+                )));
+            }
+        }
+    }
+    check_compression_ratios(&[], total, compressed_bytes)?;
+    if total > MAX_EXTRACT_TOTAL_BYTES {
+        return Err(invalid(format!(
+            "archive exceeds the maximum expanded size of {} bytes",
+            MAX_EXTRACT_TOTAL_BYTES
+        )));
+    }
     Ok(())
 }
 
@@ -1084,6 +1227,7 @@ fn extract_rar(
         }
         let extracted = run(program, extract_args)?;
         if extracted.status.success() {
+            verify_external_tree(staging, fs::metadata(archive)?.len())?;
             return Ok(());
         }
         let message = String::from_utf8_lossy(&extracted.stderr).trim().to_owned();
@@ -1170,19 +1314,31 @@ pub fn extract_with_progress(
 
     let result = (|| -> io::Result<PathBuf> {
         match format {
-            ArchiveFormat::Zip => extract_zip(archive, &staging, progress)?,
+            ArchiveFormat::Zip => {
+                let size = fs::metadata(archive)?.len();
+                extract_zip(archive, &staging, size, progress)?;
+            }
             ArchiveFormat::Tar => {
-                extract_tar(BufReader::new(File::open(archive)?), &staging, progress)?;
+                let size = fs::metadata(archive)?.len();
+                extract_tar(
+                    BufReader::new(File::open(archive)?),
+                    &staging,
+                    size,
+                    progress,
+                )?;
             }
             ArchiveFormat::TarGz => {
+                let size = fs::metadata(archive)?.len();
                 extract_tar(
                     GzDecoder::new(BufReader::new(File::open(archive)?)),
                     &staging,
+                    size,
                     progress,
                 )?;
             }
             ArchiveFormat::SevenZ => {
-                extract_7z(archive, &staging, progress)?;
+                let size = fs::metadata(archive)?.len();
+                extract_7z(archive, &staging, size, progress)?;
             }
             ArchiveFormat::Rar => {
                 extract_rar(archive, &staging, progress)?;
@@ -1368,17 +1524,55 @@ mod tests {
         assert!(check_entry_size(MAX_EXTRACT_ENTRY_BYTES + 1).is_err());
 
         assert!(check_compression_ratios(&[100], 100, 10).is_ok());
-        assert!(check_compression_ratios(&[10_000], 10_000, 1).is_err());
+        assert!(check_compression_ratios(&[10_000], 10_000, 1).is_ok()); // under the 1 MiB floor
         assert!(check_compression_ratios(&[0], 0, 0).is_ok());
-        assert!(check_compression_ratios(&[1], 1, 0).is_err());
+        assert!(check_compression_ratios(&[1], 1, 0).is_ok()); // under the floor
+        let bomb_expanded = MAX_EXTRACT_TOTAL_BYTES / 2;
+        assert!(check_compression_ratios(&[], bomb_expanded, 1024).is_err());
+
+        // The ratio guard fires inside add_bytes, i.e. during extraction.
+        let mut guarded = ExtractBudget::with_compressed(1024);
+        assert!(guarded.add_bytes(ratio_limit(1024)).is_ok());
+        assert!(guarded.add_bytes(1).is_err());
     }
 
     #[test]
-    fn zip_symlink_target_is_length_capped() {
-        // Covered indirectly by extract_zip's take(4096) cap.
-        const _: () = assert!(MAX_EXTRACT_ENTRY_BYTES >= 4096);
-        const _: () = assert!(MAX_EXTRACT_TOTAL_BYTES >= MAX_EXTRACT_ENTRY_BYTES);
-        const _: () = assert!(MAX_EXTRACT_ENTRIES >= 1);
+    fn symlink_target_validation_rejects_escapes() {
+        let link = Path::new("sub/dir/link");
+        assert!(validate_symlink_target(link, Path::new("file.txt")).is_ok());
+        assert!(validate_symlink_target(link, Path::new("../other.txt")).is_ok());
+        assert!(validate_symlink_target(link, Path::new("../../other.txt")).is_ok());
+        assert!(validate_symlink_target(link, Path::new("/etc/passwd")).is_err());
+        assert!(validate_symlink_target(link, Path::new("../../../escape")).is_err());
+        assert!(validate_symlink_target(Path::new("link"), Path::new("../escape")).is_err());
+        assert!(validate_symlink_target(link, Path::new("")).is_err());
+        // Oversized zip symlink targets are rejected, not silently truncated.
+        let oversized = vec![b'a'; 4097];
+        let mut slice: &[u8] = &oversized;
+        assert!(read_zip_symlink_target(&mut slice).is_err());
+        let mut exact: &[u8] = &vec![b'a'; 4096];
+        assert!(read_zip_symlink_target(&mut exact).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zip_symlink_escaping_root_is_rejected() {
+        let root = temp_dir("zip-symlink-escape");
+        let archive = root.join("evil.zip");
+        {
+            let file = fs::File::create(&archive).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default().unix_permissions(0o777);
+            writer
+                .add_symlink("link", "../../escape-target", options)
+                .unwrap();
+            writer.finish().unwrap();
+        }
+        let out = temp_dir("zip-symlink-escape-out");
+        assert!(extract(&archive, &out).is_err());
+        assert!(!out.join("link").exists());
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(out);
     }
 
     #[test]

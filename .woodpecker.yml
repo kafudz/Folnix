@@ -1,0 +1,12 @@
+# Codeberg CI (Woodpecker). Mirrors .github/workflows/ci.yml for GitHub.
+steps:
+  - name: test
+    image: archlinux:latest
+    commands:
+      - pacman -Syu --noconfirm --needed base-devel rust cargo rustfmt clippy pkgconf gtk3
+      - cargo fmt --check
+      - cargo test --all-targets
+      - cargo clippy --all-targets -- -D warnings
+when:
+  branch: main
+  event: [push, pull_request]
