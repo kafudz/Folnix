@@ -39,25 +39,85 @@ pub fn copy_path_with_progress(
                 ))
             }
             ExistingTarget::Replace => {
-                // Reject only when both paths can be resolved and are the same
-                // entry. Broken symlinks are legitimate sources/targets and
-                // must not make canonicalization abort the operation.
-                if let (Ok(canonical_source), Ok(canonical_destination)) =
-                    (fs::canonicalize(source), fs::canonicalize(destination))
-                {
-                    if canonical_source == canonical_destination {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "source and destination refer to the same path",
-                        ));
-                    }
+                reject_same_entry(source, destination)?;
+                // Copy to a sibling temp first; only rename over the
+                // destination once the copy fully succeeded, so a failed
+                // copy never destroys the existing file.
+                let temp = unique_sibling_path(destination, "pcmanfm-rs-partial")?;
+                let result = (|| {
+                    copy_entry_with_progress(source, &temp, &source_meta, progress)?;
+                    rename_replace(&temp, destination)
+                })();
+                if result.is_err() {
+                    let _ = remove_path(&temp);
                 }
-                remove_path(destination)?;
+                return result;
             }
         }
     }
 
     copy_entry_with_progress(source, destination, &source_meta, progress)
+}
+
+/// Reject when both paths resolve to the same entry. Broken symlinks are
+/// legitimate sources/targets and must not make canonicalization abort.
+fn reject_same_entry(source: &Path, destination: &Path) -> io::Result<()> {
+    if let (Ok(canonical_source), Ok(canonical_destination)) =
+        (fs::canonicalize(source), fs::canonicalize(destination))
+    {
+        if canonical_source == canonical_destination {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "source and destination refer to the same path",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Rename `temp` over `destination`, replacing it atomically where the
+/// filesystem permits (same-directory rename). Falls back to
+/// remove-then-rename only if the atomic rename is refused because the
+/// destination is a non-empty directory.
+fn rename_replace(temp: &Path, destination: &Path) -> io::Result<()> {
+    match fs::rename(temp, destination) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            // rename(2) replaces files atomically, but refuses to replace a
+            // non-empty directory with a file (and vice versa). Only in that
+            // specific case is remove-then-rename acceptable.
+            let dest_meta = fs::symlink_metadata(destination);
+            let temp_meta = fs::symlink_metadata(temp);
+            let dest_is_dir = dest_meta
+                .as_ref()
+                .map(|m| m.is_dir() && !m.file_type().is_symlink())
+                .unwrap_or(false);
+            let temp_is_dir = temp_meta
+                .as_ref()
+                .map(|m| m.is_dir() && !m.file_type().is_symlink())
+                .unwrap_or(false);
+            if dest_is_dir && temp_is_dir {
+                // Directory over a non-empty directory: the temp copy is
+                // complete, so removing the old tree and renaming the new
+                // one in is the only way to swap them.
+                remove_path(destination)?;
+                return match fs::rename(temp, destination) {
+                    Ok(()) => Ok(()),
+                    Err(retry_error) => Err(retry_error),
+                };
+            }
+            if dest_is_dir == temp_is_dir {
+                // Same kind (files): rename should have worked; surface
+                // the error rather than deleting the destination blindly.
+                return Err(error);
+            }
+            remove_path(destination)?;
+            match fs::rename(temp, destination) {
+                Ok(()) => Ok(()),
+                Err(retry_error) => Err(retry_error),
+            }
+        }
+    }
 }
 
 fn copy_entry_with_progress(
@@ -99,7 +159,12 @@ fn copy_file_counted(
     progress: &mut dyn FnMut(u64),
 ) -> io::Result<()> {
     let mut reader = fs::File::open(source)?;
-    let mut writer = fs::File::create(destination)?;
+    // create_new: never follow a symlink planted at the destination, and
+    // never truncate an existing file in the Refuse path.
+    let mut writer = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)?;
     let mut buffer = vec![0u8; 128 * 1024];
     loop {
         let read = reader.read(&mut buffer)?;
@@ -209,17 +274,10 @@ pub fn move_path_with_progress(
                 ))
             }
             ExistingTarget::Replace => {
-                if let (Ok(canonical_source), Ok(canonical_destination)) =
-                    (fs::canonicalize(source), fs::canonicalize(destination))
-                {
-                    if canonical_source == canonical_destination {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "source and destination refer to the same path",
-                        ));
-                    }
-                }
-                remove_path(destination)?;
+                reject_same_entry(source, destination)?;
+                // Do not delete first: rename(2) atomically replaces an
+                // existing file on the same filesystem. Directory targets
+                // are handled by rename_replace after the copy fallback.
             }
         }
     }
@@ -235,7 +293,17 @@ pub fn move_path_with_progress(
             copy_path_with_progress(source, destination, ExistingTarget::Replace, progress)?;
             remove_path(source)
         }
-        Err(error) => Err(error),
+        Err(error) => {
+            // rename onto an existing empty directory (or a directory with
+            // a file source) is refused by the OS; fall back to the atomic
+            // temp-copy replace so the destination survives failures.
+            if path_exists(destination)? {
+                copy_path_with_progress(source, destination, ExistingTarget::Replace, progress)?;
+                remove_path(source)
+            } else {
+                Err(error)
+            }
+        }
     }
 }
 
@@ -396,6 +464,42 @@ mod tests {
             fs::read_link(&destination_link).unwrap(),
             PathBuf::from("target")
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replace_overwrites_files_and_directories_atomically() {
+        let dir = temp_dir();
+        // file over file
+        let src_file = dir.join("new.txt");
+        let dst_file = dir.join("dst.txt");
+        fs::write(&src_file, b"new content").unwrap();
+        fs::write(&dst_file, b"old content").unwrap();
+        copy_path(&src_file, &dst_file, ExistingTarget::Replace).unwrap();
+        assert_eq!(fs::read(&dst_file).unwrap(), b"new content");
+
+        // directory over directory (via move with replace)
+        let src_dir = dir.join("src-dir");
+        fs::create_dir(&src_dir).unwrap();
+        fs::write(src_dir.join("a.txt"), b"A").unwrap();
+        let dst_dir = dir.join("dst-dir");
+        fs::create_dir(&dst_dir).unwrap();
+        fs::write(dst_dir.join("stale.txt"), b"stale").unwrap();
+        move_path(&src_dir, &dst_dir, ExistingTarget::Replace).unwrap();
+        assert_eq!(fs::read(dst_dir.join("a.txt")).unwrap(), b"A");
+        assert!(!dst_dir.join("stale.txt").exists());
+        assert!(!src_dir.exists());
+
+        // refuse copy must not truncate an existing destination symlink
+        #[cfg(unix)]
+        {
+            let link = dir.join("link-dst2");
+            std::os::unix::fs::symlink("nowhere", &link).unwrap();
+            let err = copy_path(&src_file, &link, ExistingTarget::Refuse).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+            assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        }
+
         fs::remove_dir_all(dir).unwrap();
     }
 

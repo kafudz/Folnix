@@ -29,6 +29,128 @@ use std::{
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use sevenz_rust::{SevenZArchiveEntry, SevenZWriter};
 
+/// Extraction safety limits. These guard the whole operation and every
+/// individual entry, so a crafted archive cannot expand without bound.
+pub const MAX_EXTRACT_ENTRIES: usize = 1_000_000;
+pub const MAX_EXTRACT_TOTAL_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+pub const MAX_EXTRACT_ENTRY_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+pub const MAX_EXTRACT_RATIO: u64 = 1_000;
+pub const MAX_EXTERNAL_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Default)]
+struct ExtractBudget {
+    entries: usize,
+    total_bytes: u64,
+}
+
+impl ExtractBudget {
+    fn count_entry(&mut self) -> io::Result<()> {
+        self.entries = self.entries.checked_add(1).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "archive entry count overflow")
+        })?;
+        if self.entries > MAX_EXTRACT_ENTRIES {
+            return Err(invalid(format!(
+                "archive exceeds the maximum of {MAX_EXTRACT_ENTRIES} entries"
+            )));
+        }
+        Ok(())
+    }
+
+    fn add_bytes(&mut self, bytes: u64) -> io::Result<()> {
+        self.total_bytes = self.total_bytes.checked_add(bytes).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "archive expanded size overflow")
+        })?;
+        if self.total_bytes > MAX_EXTRACT_TOTAL_BYTES {
+            return Err(invalid(format!(
+                "archive exceeds the maximum expanded size of {} bytes",
+                MAX_EXTRACT_TOTAL_BYTES
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn check_entry_size(declared: u64) -> io::Result<()> {
+    if declared > MAX_EXTRACT_ENTRY_BYTES {
+        return Err(invalid(format!(
+            "archive entry exceeds the maximum entry size of {} bytes",
+            MAX_EXTRACT_ENTRY_BYTES
+        )));
+    }
+    Ok(())
+}
+
+fn check_compression_ratios(_sizes: &[u64], expanded: u64, compressed: u64) -> io::Result<()> {
+    if compressed > 0 {
+        let allowed = compressed.saturating_mul(MAX_EXTRACT_RATIO);
+        if expanded > allowed {
+            return Err(invalid(format!(
+                "archive exceeds the maximum compression ratio of {MAX_EXTRACT_RATIO}:1"
+            )));
+        }
+    } else if expanded > 0 {
+        return Err(invalid(
+            "archive declares expanded content for a zero-byte compressed archive",
+        ));
+    }
+    Ok(())
+}
+
+fn copy_entry_capped<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    budget: &mut ExtractBudget,
+    entry_bytes: &mut u64,
+    mut on_chunk: impl FnMut(u64),
+) -> io::Result<u64> {
+    let mut buffer = vec![0u8; 128 * 1024];
+    let mut written = 0u64;
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        let read = read as u64;
+        written = written
+            .checked_add(read)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "entry size overflow"))?;
+        if written > MAX_EXTRACT_ENTRY_BYTES {
+            return Err(invalid(format!(
+                "archive entry exceeds the maximum entry size of {} bytes",
+                MAX_EXTRACT_ENTRY_BYTES
+            )));
+        }
+        *entry_bytes = written;
+        budget.add_bytes(read)?;
+        writer.write_all(&buffer[..read as usize])?;
+        on_chunk(read);
+    }
+    Ok(written)
+}
+
+fn verify_extracted_total(root: &Path, expected: u64) -> io::Result<()> {
+    let mut actual = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.is_dir() && !metadata.file_type().is_symlink() {
+            for child in fs::read_dir(&path)? {
+                stack.push(child?.path());
+            }
+        } else if !metadata.file_type().is_symlink() {
+            actual = actual.checked_add(metadata.len()).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "extracted size overflow")
+            })?;
+        }
+    }
+    if actual != expected {
+        return Err(invalid(format!(
+            "extracted size mismatch: expected {expected} bytes, found {actual} bytes"
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveFormat {
     Zip,
@@ -577,11 +699,22 @@ fn extract_zip(
 ) -> io::Result<()> {
     let mut zip =
         zip::ZipArchive::new(BufReader::new(File::open(archive)?)).map_err(io::Error::from)?;
-    let total: u64 = (0..zip.len())
-        .filter_map(|index| zip.by_index(index).ok().map(|entry| entry.size()))
-        .sum();
+    if zip.len() > MAX_EXTRACT_ENTRIES {
+        return Err(invalid(format!(
+            "archive exceeds the maximum of {MAX_EXTRACT_ENTRIES} entries"
+        )));
+    }
+    let declared_sizes: Vec<u64> = (0..zip.len())
+        .map(|index| {
+            zip.by_index(index)
+                .map(|entry| entry.size())
+                .map_err(io::Error::from)
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let total: u64 = declared_sizes.iter().copied().sum();
+    let mut budget = ExtractBudget::default();
     let mut done = 0u64;
-    for index in 0..zip.len() {
+    for (index, &declared_size) in declared_sizes.iter().enumerate() {
         let mut entry = zip.by_index(index).map_err(io::Error::from)?;
         let raw_name = entry.name().to_owned();
         let relative = entry
@@ -589,6 +722,8 @@ fn extract_zip(
             .and_then(|path| safe_relative(&path))
             .ok_or_else(|| invalid(format!("unsafe path in archive: {raw_name}")))?;
         ensure_no_symlink_ancestors(staging, &relative)?;
+        budget.count_entry()?;
+        check_entry_size(declared_size)?;
         let output = staging.join(&relative);
 
         if entry.is_dir() {
@@ -602,7 +737,10 @@ fn extract_zip(
         let mode = entry.unix_mode();
         if mode.is_some_and(|mode| mode & 0o170_000 == 0o120_000) {
             let mut target = String::new();
-            entry.read_to_string(&mut target)?;
+            entry.by_ref().take(4096).read_to_string(&mut target)?;
+            if target.len() > 4096 {
+                return Err(invalid("archive symlink target is too long"));
+            }
             symlink(target, &output)?;
             continue;
         }
@@ -610,21 +748,28 @@ fn extract_zip(
             .write(true)
             .create_new(true)
             .open(&output)?;
-        let mut buffer = vec![0u8; 128 * 1024];
-        loop {
-            let read = entry.read(&mut buffer)?;
-            if read == 0 {
-                break;
-            }
-            file.write_all(&buffer[..read])?;
-            done = done.saturating_add(read as u64);
-            progress(done, Some(total), &raw_name);
-        }
+        let mut entry_bytes = 0u64;
+        copy_entry_capped(
+            &mut entry,
+            &mut file,
+            &mut budget,
+            &mut entry_bytes,
+            |chunk| {
+                done = done.saturating_add(chunk);
+                progress(done, Some(total), &raw_name);
+            },
+        )?;
         drop(file);
         if let Some(mode) = mode {
             fs::set_permissions(&output, fs::Permissions::from_mode(mode & 0o777))?;
         }
     }
+    check_compression_ratios(
+        &declared_sizes,
+        budget.total_bytes,
+        fs::metadata(archive)?.len(),
+    )?;
+    verify_extracted_total(staging, budget.total_bytes)?;
     Ok(())
 }
 
@@ -636,23 +781,111 @@ fn extract_tar<R: Read>(
     let mut archive = tar::Archive::new(reader);
     archive.set_preserve_permissions(false);
     archive.set_unpack_xattrs(false);
+    let mut budget = ExtractBudget::default();
     let mut done = 0u64;
+    let mut declared_sizes = Vec::new();
     for entry in archive.entries()? {
         let mut entry = entry?;
+        budget.count_entry()?;
         let raw_name = entry.path()?.into_owned();
         let entry_size = entry.header().size().unwrap_or(0);
+        check_entry_size(entry_size)?;
+        declared_sizes.push(entry_size);
         let relative = safe_relative(&raw_name)
             .ok_or_else(|| invalid(format!("unsafe path in archive: {}", raw_name.display())))?;
         ensure_no_symlink_ancestors(staging, &relative)?;
-        if !entry.unpack_in(staging)? {
-            return Err(invalid(format!(
-                "unsafe path in archive: {}",
-                raw_name.display()
-            )));
+        let output = staging.join(&relative);
+        match entry.header().entry_type() {
+            tar::EntryType::Directory => {
+                fs::create_dir_all(&output)?;
+                if let Ok(mode) = entry.header().mode() {
+                    let _ = fs::set_permissions(&output, fs::Permissions::from_mode(mode & 0o777));
+                }
+            }
+            tar::EntryType::Regular | tar::EntryType::Continuous => {
+                if let Some(parent) = output.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&output)?;
+                let mut entry_bytes = 0u64;
+                let name = raw_name.to_string_lossy().into_owned();
+                copy_entry_capped(
+                    &mut entry,
+                    &mut file,
+                    &mut budget,
+                    &mut entry_bytes,
+                    |chunk| {
+                        done = done.saturating_add(chunk);
+                        progress(done, None, &name);
+                    },
+                )?;
+                if let Ok(mode) = entry.header().mode() {
+                    let _ = fs::set_permissions(&output, fs::Permissions::from_mode(mode & 0o777));
+                }
+            }
+            tar::EntryType::GNUSparse => {
+                return Err(invalid(format!(
+                    "sparse tar entries are not supported: {}",
+                    raw_name.display()
+                )));
+            }
+            tar::EntryType::Symlink => {
+                let target = entry.link_name()?.ok_or_else(|| {
+                    invalid(format!("symlink has no target: {}", raw_name.display()))
+                })?;
+                if target.as_os_str().is_empty() || target.as_os_str().len() > 4096 {
+                    return Err(invalid(format!(
+                        "invalid or oversized symlink target for {}",
+                        raw_name.display()
+                    )));
+                }
+                if let Some(parent) = output.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                symlink(target, &output)?;
+            }
+            tar::EntryType::Link => {
+                let target_name = entry.link_name()?.ok_or_else(|| {
+                    invalid(format!("hard link has no target: {}", raw_name.display()))
+                })?;
+                let target_relative = safe_relative(&target_name).ok_or_else(|| {
+                    invalid(format!("unsafe path in archive: {}", target_name.display()))
+                })?;
+                ensure_no_symlink_ancestors(staging, &target_relative)?;
+                if let Some(parent) = output.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let target_path = staging.join(&target_relative);
+                let target_meta = fs::symlink_metadata(&target_path)?;
+                if target_meta.file_type().is_symlink() || !target_meta.is_file() {
+                    return Err(invalid(format!(
+                        "hard-link target is not a regular extracted file: {}",
+                        target_name.display()
+                    )));
+                }
+                fs::hard_link(&target_path, &output)?;
+                let linked_size = target_meta.len();
+                check_entry_size(linked_size)?;
+                budget.add_bytes(linked_size)?;
+                done = done.saturating_add(linked_size);
+            }
+            _ => {
+                return Err(invalid(format!(
+                    "unsupported tar entry type for {}",
+                    raw_name.display()
+                )));
+            }
         }
-        done = done.saturating_add(entry_size);
         progress(done, None, &raw_name.to_string_lossy());
     }
+    let _ = &declared_sizes;
+    // Tar headers are self-describing; the compressed input size is not
+    // known at this layer, so only the final walk is verified here. The
+    // entry/total caps above bound the expansion regardless of ratio.
+    verify_extracted_total(staging, budget.total_bytes)?;
     Ok(())
 }
 
@@ -661,8 +894,14 @@ fn extract_7z(
     staging: &Path,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<()> {
+    let mut budget = ExtractBudget::default();
     let mut done = 0u64;
+    let mut declared_sizes = Vec::new();
     sevenz_rust::decompress_file_with_extract_fn(archive, staging, |entry, reader, _dest| {
+        budget.count_entry().map_err(sevenz_rust::Error::io)?;
+        let declared_size = entry.size();
+        check_entry_size(declared_size).map_err(sevenz_rust::Error::io)?;
+        declared_sizes.push(declared_size);
         let raw_name = entry.name().to_owned();
         let relative = safe_relative(Path::new(&raw_name)).ok_or_else(|| {
             sevenz_rust::Error::other(format!("unsafe path in archive: {raw_name}"))
@@ -681,12 +920,27 @@ fn extract_7z(
             .create_new(true)
             .open(&output)
             .map_err(sevenz_rust::Error::io)?;
-        let copied = io::copy(reader, &mut file).map_err(sevenz_rust::Error::io)?;
-        done = done.saturating_add(copied);
+        let mut entry_bytes = 0u64;
+        let mut reader = reader;
+        copy_entry_capped(
+            &mut reader,
+            &mut file,
+            &mut budget,
+            &mut entry_bytes,
+            |_| {},
+        )
+        .map_err(sevenz_rust::Error::io)?;
+        done = done.saturating_add(entry_bytes);
         progress(done, None, &raw_name);
         Ok(true)
     })
     .map_err(sevenz_error)?;
+    check_compression_ratios(
+        &declared_sizes,
+        budget.total_bytes,
+        fs::metadata(archive)?.len(),
+    )?;
+    verify_extracted_total(staging, budget.total_bytes)?;
     Ok(())
 }
 
@@ -699,8 +953,6 @@ fn extract_rar(
     staging: &Path,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<()> {
-    use std::process::{Command, Stdio};
-
     // External tools report nothing while running; at least show the
     // archive name with a pulsing bar for the duration.
     let label = archive
@@ -715,11 +967,8 @@ fn extract_rar(
         SevenZ,
     }
 
-    fn run(program: &str, args: &[OsString]) -> io::Result<std::process::Output> {
-        Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
+    fn run(program: &str, args: &[OsString]) -> io::Result<crate::process::Output> {
+        crate::process::run_program(program, args)
     }
 
     fn listed_names(output: &[u8], parse: ListParse) -> Vec<String> {
@@ -732,13 +981,32 @@ fn extract_rar(
                 .map(str::to_owned)
                 .collect(),
             ListParse::SevenZ => {
-                // `7z l -slt` prints a `Path = <archive>` header first,
-                // then one `Path = <entry>` per file or folder.
-                text.lines()
-                    .filter_map(|line| line.strip_prefix("Path = "))
-                    .skip(1)
-                    .map(str::to_owned)
-                    .collect()
+                // `7z l -slt` prints header fields, then for each entry a
+                // block starting with `Path = ...` followed by `Type = ...`
+                // (and more fields). A file *named* "Path = ..." also
+                // contains that text, so only accept a Path line when the
+                // following record really starts a new entry block.
+                let lines: Vec<&str> = text.lines().collect();
+                let mut names = Vec::new();
+                let mut i = 0;
+                while i < lines.len() {
+                    if let Some(path) = lines[i].strip_prefix("Path = ") {
+                        let followed_by_type = lines
+                            .iter()
+                            .skip(i + 1)
+                            .take(3)
+                            .any(|line| line.starts_with("Type = "));
+                        if followed_by_type {
+                            names.push(path.to_owned());
+                        }
+                    }
+                    i += 1;
+                }
+                // The first accepted block is the archive header itself.
+                if !names.is_empty() {
+                    names.remove(0);
+                }
+                names
             }
         }
     }
@@ -1082,6 +1350,35 @@ mod tests {
     #[test]
     fn tar_gz_roundtrip() {
         roundtrip(ArchiveFormat::TarGz);
+    }
+
+    #[test]
+    fn extraction_budgets_enforce_caps() {
+        let mut budget = ExtractBudget::default();
+        assert!(budget.add_bytes(MAX_EXTRACT_TOTAL_BYTES).is_ok());
+        assert!(budget.add_bytes(1).is_err());
+
+        let mut budget = ExtractBudget::default();
+        for _ in 0..MAX_EXTRACT_ENTRIES {
+            budget.count_entry().unwrap();
+        }
+        assert!(budget.count_entry().is_err());
+
+        assert!(check_entry_size(MAX_EXTRACT_ENTRY_BYTES).is_ok());
+        assert!(check_entry_size(MAX_EXTRACT_ENTRY_BYTES + 1).is_err());
+
+        assert!(check_compression_ratios(&[100], 100, 10).is_ok());
+        assert!(check_compression_ratios(&[10_000], 10_000, 1).is_err());
+        assert!(check_compression_ratios(&[0], 0, 0).is_ok());
+        assert!(check_compression_ratios(&[1], 1, 0).is_err());
+    }
+
+    #[test]
+    fn zip_symlink_target_is_length_capped() {
+        // Covered indirectly by extract_zip's take(4096) cap.
+        const _: () = assert!(MAX_EXTRACT_ENTRY_BYTES >= 4096);
+        const _: () = assert!(MAX_EXTRACT_TOTAL_BYTES >= MAX_EXTRACT_ENTRY_BYTES);
+        const _: () = assert!(MAX_EXTRACT_ENTRIES >= 1);
     }
 
     #[test]

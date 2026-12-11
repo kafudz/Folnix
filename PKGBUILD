@@ -1,8 +1,8 @@
 # Maintainer: kafudz
 pkgname=pcmanfm-rs
-pkgver=0.2.0
-pkgrel=4
-pkgdesc='Memory-safe Rust implementation of PCManFM (parity work in progress)'
+pkgver=2.5.0
+pkgrel=1
+pkgdesc='Memory-safe pcmanfm-rs file manager'
 arch=('x86_64' 'aarch64')
 url='https://codeberg.org/kafudz/pcmanfm-rs'
 license=('GPL-2.0-or-later')
@@ -10,8 +10,8 @@ depends=('glibc' 'gtk3')
 makedepends=('git' 'rust' 'cargo' 'pkgconf')
 provides=('pcmanfm-rust')
 conflicts=('pcmanfm-rust' 'pcmanfm-rust-git')
-source=("git+${url}.git")
-sha256sums=('SKIP')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/${pkgver}.tar.gz")
+sha256sums=('982f51d3f6562dfb6f5d37ad9ceba5e6ec6d35f56cc06a66cec692d30f67aeab')
 
 _gitname='pcmanfm-rs'
 
@@ -19,9 +19,9 @@ pkgver() {
   cd "$_gitname"
   local describe
   if describe=$(git describe --tags --long 2>/dev/null); then
-    printf '%s\n' "$describe" | sed -E 's/^v//; s/([^-]+)-([0-9]+)-g([0-9a-f]+)/\\1.r\\2.\\3/'
+    printf '%s\n' "$describe" | sed -E 's/^v//; s/([^-]+)-([0-9]+)-g([0-9a-f]+)/\1.r\2.\3/'
   else
-    printf '0.2.0.r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+    printf '%s.r%s.%s' "$pkgver" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
   fi
 }
 

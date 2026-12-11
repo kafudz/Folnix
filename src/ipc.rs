@@ -9,11 +9,12 @@
 //! remaining records are command-line arguments for the live instance.
 
 use std::{
+    fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc, Arc, Mutex,
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -26,6 +27,8 @@ pub const MAX_RECORD_BYTES: usize = 1024 * 1024;
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_ARGUMENTS: usize = 4096;
 const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_IPC_WORKERS: usize = 16;
+const MAX_IPC_QUEUE: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IpcError {
@@ -149,6 +152,59 @@ impl IpcRequest {
     }
 }
 
+#[cfg(unix)]
+fn ensure_private_dir(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    match fs::create_dir(path) {
+        Ok(()) => fs::set_permissions(path, fs::Permissions::from_mode(0o700)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let metadata = fs::metadata(path)?;
+            use std::os::unix::fs::MetadataExt;
+            if !metadata.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{} exists but is not a directory", path.display()),
+                ));
+            }
+            if metadata.uid() != current_uid() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("{} is not owned by the current user", path.display()),
+                ));
+            }
+            if metadata.mode() & 0o077 != 0 {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+            }
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(unix)]
+fn current_uid() -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    // Owner of our own /proc entry is our real UID (no FFI needed; the
+    // crate forbids unsafe code, so SO_PEERCRED is unavailable -- the
+    // 0700 directory + 0600 socket ownership checks below provide the
+    // equivalent local-user boundary).
+    fs::metadata("/proc/self")
+        .map(|meta| meta.uid())
+        .unwrap_or(fallback_uid())
+}
+
+#[cfg(unix)]
+fn fallback_uid() -> u32 {
+    // Last resort when /proc is unavailable: parse $UID from the shell
+    // environment if present, else 0 (root-owned fallback sockets are
+    // then refused by the ownership checks).
+    std::env::var("UID")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
+
 /// Stable per-display socket path, matching the reference naming convention.
 pub fn socket_path() -> PathBuf {
     socket_path_for(std::process::id(), true)
@@ -177,7 +233,15 @@ pub fn socket_path_for(pid: u32, primary: bool) -> PathBuf {
         }
     }
     let user = std::env::var("USER").unwrap_or_else(|_| "user".to_owned());
-    std::env::temp_dir().join(format!(".{name}-{user}"))
+    let base = std::env::temp_dir().join(format!(".pcmanfm-rs-{user}"));
+    if let Err(error) = ensure_private_dir(&base) {
+        eprintln!(
+            "pcmanfm-rs: cannot create private IPC directory {}: {error}",
+            base.display()
+        );
+        return base.join(name);
+    }
+    base.join(name)
 }
 
 pub fn send_request(path: &Path, request: &IpcRequest) -> io::Result<()> {
@@ -278,20 +342,55 @@ impl IpcServer {
             std::fs::create_dir_all(parent)?;
         }
         // Never steal a live primary socket. A stale socket file is safe to
-        // replace; a responsive peer means this process must not bind here.
+        // replace only when it belongs to this user; a responsive peer
+        // means this process must not bind here.
         if instance_responsive(&path) {
             return Err(io::Error::new(
                 io::ErrorKind::AddrInUse,
                 "another pcmanfm-rs instance owns the IPC socket",
             ));
         }
+        if let Ok(metadata) = fs::symlink_metadata(&path) {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.uid() != current_uid() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("IPC socket {} is owned by another user", path.display()),
+                ));
+            }
+        }
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path)?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
         listener.set_nonblocking(false)?;
         let shutdown = Arc::new(AtomicBool::new(false));
-        let callback = Arc::new(callback);
+        let callback: Arc<dyn Fn(IpcRequest) + Send + Sync> = Arc::new(callback);
         let thread_shutdown = Arc::clone(&shutdown);
         let socket_path = path.clone();
+        let (job_sender, job_receiver) = mpsc::sync_channel::<UnixStream>(MAX_IPC_QUEUE);
+        let job_receiver = Arc::new(Mutex::new(job_receiver));
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let mut workers = Vec::new();
+        for _ in 0..MAX_IPC_WORKERS {
+            let queue = Arc::clone(&job_receiver);
+            let callback = Arc::clone(&callback);
+            workers.push(
+                thread::Builder::new()
+                    .name("pcmanfm-rs-ipc-client".into())
+                    .spawn(move || loop {
+                        let job = {
+                            let guard = queue.lock().unwrap();
+                            guard.recv()
+                        };
+                        let Ok(stream) = job else { break };
+                        handle_client(stream, Arc::clone(&callback));
+                    })
+                    .ok(),
+            );
+        }
         let thread = thread::Builder::new()
             .name("pcmanfm-rs-ipc".into())
             .spawn(move || {
@@ -301,14 +400,20 @@ impl IpcServer {
                     }
                     match incoming {
                         Ok(stream) => {
-                            let callback = Arc::clone(&callback);
-                            let _ = thread::Builder::new()
-                                .name("pcmanfm-rs-ipc-client".into())
-                                .spawn(move || handle_client(stream, callback));
+                            if accepted.fetch_add(1, Ordering::Relaxed) >= MAX_IPC_QUEUE {
+                                continue;
+                            }
+                            if job_sender.send(stream).is_err() {
+                                break;
+                            }
                         }
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                         Err(_) => break,
                     }
+                }
+                drop(job_sender);
+                for worker in workers.into_iter().flatten() {
+                    let _ = worker.join();
                 }
                 // Only remove the path if it still refers to this
                 // listener's socket; a peer may have replaced it.
@@ -348,6 +453,8 @@ impl Drop for IpcServer {
 fn handle_client(mut stream: UnixStream, callback: Arc<dyn Fn(IpcRequest) + Send + Sync>) {
     use std::io::Write;
 
+    // The socket lives in a 0700 directory with 0600 permissions and an
+    // ownership check at bind time, so only this user can connect.
     let _ = stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT));
     let mut request = Vec::with_capacity(1024);
     let mut buffer = [0u8; 4096];

@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     thread,
-    time::{SystemTime, UNIX_EPOCH},
+    time::SystemTime,
 };
 
 use gtk::{
@@ -26,9 +26,9 @@ use gtk::{
     {
         Align, ApplicationWindow, Box as GtkBox, Button, CellRendererPixbuf, CellRendererText,
         DestDefaults, DialogFlags, Entry, EntryIconPosition, HeaderBar, IconSize, IconView, Label,
-        ListStore, MessageDialog, MessageType, Notebook, Orientation, Paned, PolicyType,
-        ReliefStyle, ResponseType, ScrolledWindow, SearchEntry, SelectionMode, ShadowType, Stack,
-        TargetEntry, TargetFlags, TreePath, TreeView, TreeViewColumn,
+        ListStore, Notebook, Orientation, Paned, PolicyType, ReliefStyle, ResponseType,
+        ScrolledWindow, SearchEntry, SelectionMode, ShadowType, Stack, TreePath, TreeView,
+        TreeViewColumn,
     },
 };
 
@@ -63,14 +63,6 @@ const LIST_MODIFIED_COLUMN: i32 = 4;
 const LIST_PATH_COLUMN: i32 = 5;
 
 const BATCH_SIZE: usize = 128;
-
-/// Shared drag-and-drop target for moving files between views and Places.
-const DND_URI_TARGET: &str = "text/uri-list";
-const DND_TARGET_INFO: u32 = 0;
-/// XDS direct-save target: a source app (GIMP, Emacs, ...) drags unsaved
-/// content onto a folder and writes it to the path we advertise.
-const DND_XDS_TARGET: &str = "XdndDirectSave0";
-const DND_XDS_INFO: u32 = 1;
 
 /// Icon sizes in pixels.  Icon view uses large icons, thumbnail view uses
 /// even larger ones, and the compact list/sidebar keep small icons so rows
@@ -311,7 +303,7 @@ impl AppState {
         if wallpaper_action {
             self.save_config();
             if !options.desktop && !options.one_screen && options.directories.is_empty() {
-                show_error(None, "Desktop manager is not active.");
+                crate::dialogs::show_error(None, "Desktop manager is not active.");
                 self.app.quit();
                 return;
             }
@@ -366,7 +358,10 @@ impl AppState {
             match fs::metadata(&path) {
                 Ok(metadata) if metadata.is_dir() => directories.push(path),
                 Ok(_) => launch_path(None, &path),
-                Err(error) => show_error(None, &format!("Cannot open {}: {error}", path.display())),
+                Err(error) => crate::dialogs::show_error(
+                    None,
+                    &format!("Cannot open {}: {error}", path.display()),
+                ),
             }
         }
         if directories.is_empty() {
@@ -846,7 +841,7 @@ impl MainWindow {
             let this_properties = this.clone();
             let properties_target = target.clone();
             properties.connect_activate(move |_| {
-                show_properties(&this_properties.window, &properties_target);
+                crate::properties::show_properties(&this_properties.window, &properties_target);
             });
             menu.append(&properties);
 
@@ -1008,14 +1003,14 @@ impl MainWindow {
         // drag context and crashes the process.
         self.sidebar.drag_dest_set(
             DestDefaults::MOTION | DestDefaults::HIGHLIGHT,
-            &drop_targets(),
+            &crate::dnd::drop_targets(),
             gdk::DragAction::MOVE | gdk::DragAction::COPY,
         );
 
         self.sidebar
             .connect_drag_drop(move |view, context, x, y, time| {
                 match view.drag_dest_find_target(context, None) {
-                    Some(target) if target.name() == DND_XDS_TARGET => {
+                    Some(target) if target.name() == crate::dnd::XDS_TARGET => {
                         // XDS direct save onto a mounted place. Unmounted
                         // volumes have no path to advertise, so they
                         // refuse the drop (mount the drive first).
@@ -1027,7 +1022,7 @@ impl MainWindow {
                             let iter = model.iter(&tree_path)?;
                             let uri = model.value(&iter, 2).get::<String>().ok()?;
                             let dest = bookmarks::uri_to_path(&uri)?;
-                            xds_prepare(&context.source_window(), &dest).then_some(())
+                            crate::dnd::xds_prepare(&context.source_window(), &dest).then_some(())
                         })()
                         .is_some();
                         if prepared {
@@ -1074,20 +1069,20 @@ impl MainWindow {
             .connect_drag_data_received(move |view, context, x, y, data, info, time| {
                 // Drop is over; restore the place that matches the open folder.
                 this.sync_sidebar_selection();
-                if info == DND_XDS_INFO {
+                if info == crate::dnd::XDS_INFO {
                     match data.data().first().copied() {
                         Some(b'S') => {
                             if let Some(page) = this.active_page() {
                                 page.reload();
                             }
                         }
-                        Some(b'F') => xds_clear_target(&context.source_window()),
+                        Some(b'F') => crate::dnd::xds_clear_target(&context.source_window()),
                         _ => {}
                     }
                     context.drag_finish(true, false, time);
                     return;
                 }
-                if info != DND_TARGET_INFO {
+                if info != crate::dnd::URI_INFO {
                     context.drag_finish(false, false, time);
                     return;
                 }
@@ -1181,7 +1176,7 @@ impl MainWindow {
                 }
             }
             Ok(_) => launch_path(Some(&self.window), &path),
-            Err(error) => show_error(
+            Err(error) => crate::dialogs::show_error(
                 Some(&self.window),
                 &format!("Cannot open {}: {error}", path.display()),
             ),
@@ -1328,7 +1323,10 @@ impl MainWindow {
                         }
                     }
                 }
-                Err(error) => show_error(Some(&window), &format!("Cannot mount device: {error}")),
+                Err(error) => crate::dialogs::show_error(
+                    Some(&window),
+                    &format!("Cannot mount device: {error}"),
+                ),
             },
         );
     }
@@ -1360,7 +1358,7 @@ impl MainWindow {
                     this.leave_removed_mount(root);
                     this.rebuild_sidebar();
                 }
-                Err(error) => show_error(
+                Err(error) => crate::dialogs::show_error(
                     Some(&window),
                     &format!("Cannot safely remove device: {error}"),
                 ),
@@ -1381,7 +1379,10 @@ impl MainWindow {
                     this.leave_removed_mount(root);
                     this.rebuild_sidebar();
                 }
-                Err(error) => show_error(Some(&window), &format!("Cannot unmount device: {error}")),
+                Err(error) => crate::dialogs::show_error(
+                    Some(&window),
+                    &format!("Cannot unmount device: {error}"),
+                ),
             },
         );
     }
@@ -1395,7 +1396,7 @@ impl MainWindow {
             gio::Cancellable::NONE,
             move |result| match result {
                 Ok(()) => this.rebuild_sidebar(),
-                Err(error) => show_error(
+                Err(error) => crate::dialogs::show_error(
                     Some(&window),
                     &format!("Cannot safely remove device: {error}"),
                 ),
@@ -1428,7 +1429,10 @@ impl MainWindow {
                         }
                     }
                 }
-                Err(error) => show_error(Some(&window), &format!("Cannot mount device: {error}")),
+                Err(error) => crate::dialogs::show_error(
+                    Some(&window),
+                    &format!("Cannot mount device: {error}"),
+                ),
             },
         );
     }
@@ -1700,7 +1704,7 @@ impl MainWindow {
         let this = self.clone();
         about.connect_activate(move |_| {
             let window = this.window.clone();
-            glib::idle_add_local_once(move || show_about(&window));
+            glib::idle_add_local_once(move || crate::dialogs::show_about(&window));
         });
         menu.append(&about);
         menu.append(&gtk::SeparatorMenuItem::new());
@@ -1980,7 +1984,7 @@ impl MainWindow {
         let total_bytes: u64 = paths
             .iter()
             .filter(|source| source.parent() != Some(destination.as_path()))
-            .map(|source| transfer_source_bytes(source))
+            .map(|source| crate::format::transfer_source_bytes(source))
             .sum();
         page.spawn_operation_with_progress(
             if cut { "Moving" } else { "Copying" },
@@ -2045,7 +2049,7 @@ impl MainWindow {
             } else {
                 format!("Move {} item(s) to Trash?", paths.len())
             };
-            if !confirm_dialog(&self.window, &message) {
+            if !crate::dialogs::confirm_dialog(&self.window, &message) {
                 return;
             }
         }
@@ -2118,7 +2122,7 @@ impl MainWindow {
             return;
         }
         let source = paths.into_iter().next().unwrap();
-        let Some(name) = ask_text(
+        let Some(name) = crate::dialogs::ask_text(
             &self.window,
             "Rename",
             "New name:",
@@ -2134,12 +2138,14 @@ impl MainWindow {
             return;
         }
         if destination.exists() {
-            show_error(Some(&self.window), "A file with that name already exists.");
+            crate::dialogs::show_error(Some(&self.window), "A file with that name already exists.");
             return;
         }
         match ops::rename_path(&source, &destination) {
             Ok(()) => page.reload(),
-            Err(error) => show_error(Some(&self.window), &format!("Rename failed: {error}")),
+            Err(error) => {
+                crate::dialogs::show_error(Some(&self.window), &format!("Rename failed: {error}"))
+            }
         }
     }
 
@@ -2147,7 +2153,9 @@ impl MainWindow {
         let Some(page) = self.active_page() else {
             return;
         };
-        let Some(name) = ask_text(&self.window, "New Folder", "Folder name:", "New Folder") else {
+        let Some(name) =
+            crate::dialogs::ask_text(&self.window, "New Folder", "Folder name:", "New Folder")
+        else {
             return;
         };
         if name.trim().is_empty() {
@@ -2156,7 +2164,7 @@ impl MainWindow {
         let path = page.path.borrow().join(name.trim());
         match fs::create_dir(&path) {
             Ok(()) => page.reload(),
-            Err(error) => show_error(
+            Err(error) => crate::dialogs::show_error(
                 Some(&self.window),
                 &format!("Cannot create folder: {error}"),
             ),
@@ -2167,7 +2175,9 @@ impl MainWindow {
         let Some(page) = self.active_page() else {
             return;
         };
-        let Some(name) = ask_text(&self.window, "New File", "File name:", "New File") else {
+        let Some(name) =
+            crate::dialogs::ask_text(&self.window, "New File", "File name:", "New File")
+        else {
             return;
         };
         if name.trim().is_empty() {
@@ -2180,7 +2190,10 @@ impl MainWindow {
             .open(&path)
         {
             Ok(_) => page.reload(),
-            Err(error) => show_error(Some(&self.window), &format!("Cannot create file: {error}")),
+            Err(error) => crate::dialogs::show_error(
+                Some(&self.window),
+                &format!("Cannot create file: {error}"),
+            ),
         }
     }
 
@@ -2258,7 +2271,7 @@ impl MainWindow {
                 Ok(()) => return,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => {
-                    show_error(
+                    crate::dialogs::show_error(
                         Some(&self.window),
                         &format!("Cannot open terminal: {error}"),
                     );
@@ -2266,7 +2279,7 @@ impl MainWindow {
                 }
             }
         }
-        show_error(Some(&self.window), "No terminal emulator was found.");
+        crate::dialogs::show_error(Some(&self.window), "No terminal emulator was found.");
     }
 
     fn open_selection(&self) {
@@ -2306,7 +2319,7 @@ impl MainWindow {
     }
 
     fn empty_trash(&self) {
-        if !confirm_dialog(&self.window, "Empty the Trash permanently?") {
+        if !crate::dialogs::confirm_dialog(&self.window, "Empty the Trash permanently?") {
             return;
         }
         match TrashContext::default().empty() {
@@ -2317,7 +2330,10 @@ impl MainWindow {
                 }
                 self.rebuild_sidebar();
             }
-            Err(error) => show_error(Some(&self.window), &format!("Cannot empty Trash: {error}")),
+            Err(error) => crate::dialogs::show_error(
+                Some(&self.window),
+                &format!("Cannot empty Trash: {error}"),
+            ),
         }
     }
 }
@@ -2613,13 +2629,13 @@ impl BrowserPage {
     fn setup_drag_source(&self, widget: &impl IsA<gtk::Widget>) {
         widget.drag_source_set(
             gdk::ModifierType::BUTTON1_MASK,
-            &uri_targets(),
+            &crate::dnd::uri_targets(),
             gdk::DragAction::MOVE | gdk::DragAction::COPY,
         );
 
         let this = self.clone();
         widget.connect_drag_data_get(move |_, _, data, info, _| {
-            if info != DND_TARGET_INFO {
+            if info != crate::dnd::URI_INFO {
                 return;
             }
             // Use the snapshot taken in drag-begin: hover highlighting changes
@@ -2684,18 +2700,18 @@ impl BrowserPage {
         // runs exactly once.
         widget.drag_dest_set(
             DestDefaults::MOTION | DestDefaults::HIGHLIGHT,
-            &drop_targets(),
+            &crate::dnd::drop_targets(),
             gdk::DragAction::MOVE | gdk::DragAction::COPY,
         );
 
         let this = self.clone();
         widget.connect_drag_drop(move |widget, context, x, y, time| {
             match widget.drag_dest_find_target(context, None) {
-                Some(target) if target.name() == DND_XDS_TARGET => {
+                Some(target) if target.name() == crate::dnd::XDS_TARGET => {
                     // XDS direct save: advertise the destination path on
                     // the source window before requesting its data.
                     let dest_dir = this.drop_destination_at(is_icon_view, x, y);
-                    if xds_prepare(&context.source_window(), &dest_dir) {
+                    if crate::dnd::xds_prepare(&context.source_window(), &dest_dir) {
                         widget.drag_get_data(context, &target, time);
                     } else {
                         context.drag_finish(false, false, time);
@@ -2746,14 +2762,14 @@ impl BrowserPage {
         let this = self.clone();
         widget.connect_drag_data_received(move |_, context, x, y, data, info, time| {
             this.clear_drop_target();
-            if info == DND_XDS_INFO {
+            if info == crate::dnd::XDS_INFO {
                 match data.data().first().copied() {
                     Some(b'S') => {
                         this.reload();
                         this.set_status("Saved by direct save");
                     }
                     Some(b'F') => {
-                        xds_clear_target(&context.source_window());
+                        crate::dnd::xds_clear_target(&context.source_window());
                         this.set_status("Direct save fallback not supported");
                     }
                     _ => {}
@@ -2761,7 +2777,7 @@ impl BrowserPage {
                 context.drag_finish(true, false, time);
                 return;
             }
-            if info != DND_TARGET_INFO {
+            if info != crate::dnd::URI_INFO {
                 context.drag_finish(false, false, time);
                 return;
             }
@@ -2907,7 +2923,7 @@ impl BrowserPage {
         let this = self.clone();
         let properties_folder = folder.clone();
         properties.connect_activate(move |_| {
-            show_properties(&this.window, &properties_folder);
+            crate::properties::show_properties(&this.window, &properties_folder);
         });
         if !in_trash {
             menu.append(&copy_path_submenu(self.clone(), Some(folder.clone())));
@@ -3133,7 +3149,7 @@ impl BrowserPage {
         properties.connect_activate(move |_| {
             let paths = this.selected_paths();
             if let Some(path) = paths.first() {
-                show_properties(&this.window, path);
+                crate::properties::show_properties(&this.window, path);
             }
         });
         menu.append(&properties);
@@ -3220,7 +3236,7 @@ impl BrowserPage {
         if paths.is_empty() {
             return;
         }
-        set_clipboard_text(&copy_path_text(paths, as_uri));
+        set_clipboard_text(&crate::format::copy_path_text(paths, as_uri));
         let count = paths.len();
         let noun = if as_uri {
             if count == 1 {
@@ -3331,7 +3347,7 @@ impl BrowserPage {
         let metadata = match fs::metadata(&target) {
             Ok(metadata) => metadata,
             Err(error) => {
-                show_error(
+                crate::dialogs::show_error(
                     Some(&self.window),
                     &format!("Cannot open {}: {error}", target.display()),
                 );
@@ -3406,7 +3422,7 @@ impl BrowserPage {
                 Err(ScanError::Cancelled) => {}
                 Err(ScanError::Io(error)) => {
                     page.set_status(&format!("Cannot read folder: {error}"));
-                    show_error(
+                    crate::dialogs::show_error(
                         Some(&page.window),
                         &format!("Cannot read {}: {error}", directory_for_error.display()),
                     );
@@ -3564,12 +3580,12 @@ impl BrowserPage {
         let size = if entry.is_directory {
             String::from("—")
         } else {
-            format_size(entry.size)
+            crate::format::format_size(entry.size)
         };
         let kind = type_description(entry);
         let modified = entry
             .modified
-            .map(format_time)
+            .map(crate::format::format_time)
             .unwrap_or_else(|| String::from("—"));
         (icon, list_icon, name, uri, size, kind, modified)
     }
@@ -3936,7 +3952,7 @@ impl BrowserPage {
             }
             format!(
                 "{base} — {selected_count} selected ({})",
-                format_size(total)
+                crate::format::format_size(total)
             )
         };
         self.set_status(&text);
@@ -3948,14 +3964,14 @@ impl BrowserPage {
             return;
         }
         let path = self.path.borrow().clone();
-        match disk_space(path.as_path()) {
+        match crate::format::disk_space(path.as_path()) {
             Some((free, total)) => {
                 self.disk_status
-                    .set_text(&format!("{} free", format_gb(free)));
+                    .set_text(&format!("{} free", crate::format::format_gb(free)));
                 self.disk_status.set_tooltip_text(Some(&format!(
                     "{} free of {}",
-                    format_gb(free),
-                    format_gb(total)
+                    crate::format::format_gb(free),
+                    crate::format::format_gb(total)
                 )));
             }
             None => {
@@ -3981,7 +3997,10 @@ impl BrowserPage {
         let destination = match archive::default_archive_path(&directory, &sources, format) {
             Ok(path) => path,
             Err(error) => {
-                show_error(Some(&self.window), &format!("Cannot compress: {error}"));
+                crate::dialogs::show_error(
+                    Some(&self.window),
+                    &format!("Cannot compress: {error}"),
+                );
                 return;
             }
         };
@@ -3991,7 +4010,7 @@ impl BrowserPage {
             .unwrap_or_default();
         let total_bytes: u64 = sources
             .iter()
-            .map(|source| transfer_source_bytes(source))
+            .map(|source| crate::format::transfer_source_bytes(source))
             .sum();
         self.spawn_operation_with_progress("Compressing", move |progress| {
             archive::compress_with_progress(
@@ -4046,7 +4065,7 @@ impl BrowserPage {
             return;
         }
         if !destination.is_dir() {
-            show_error(
+            crate::dialogs::show_error(
                 Some(&self.window),
                 &format!("{} is not a folder", destination.display()),
             );
@@ -4072,15 +4091,15 @@ impl BrowserPage {
         let copy = copy
             || paths
                 .iter()
-                .any(|source| cross_device(source, &destination));
+                .any(|source| crate::transfer::cross_device(source, &destination));
 
         // Plan on the UI thread so the conflict prompt can run before any
         // worker starts touching the filesystem. The worker only receives the
         // resulting transfer list.
-        let mut transfers = match plan_drop(&destination, paths, copy) {
+        let mut transfers = match crate::transfer::plan_drop(&destination, paths, copy) {
             Ok(transfers) => transfers,
             Err(error) => {
-                show_error(Some(&self.window), &error);
+                crate::dialogs::show_error(Some(&self.window), &error);
                 return;
             }
         };
@@ -4094,10 +4113,12 @@ impl BrowserPage {
             .map(|transfer| transfer.target.clone())
             .collect();
         if !conflicts.is_empty() {
-            match ask_replace_conflicts(&self.window, &conflicts) {
-                ConflictChoice::Cancel => return,
-                ConflictChoice::Skip => transfers.retain(|transfer| !transfer.exists),
-                ConflictChoice::Replace => {
+            match crate::dialogs::ask_replace_conflicts(&self.window, &conflicts) {
+                crate::dialogs::ConflictChoice::Cancel => return,
+                crate::dialogs::ConflictChoice::Skip => {
+                    transfers.retain(|transfer| !transfer.exists)
+                }
+                crate::dialogs::ConflictChoice::Replace => {
                     for transfer in &mut transfers {
                         transfer.replace = transfer.exists;
                     }
@@ -4110,7 +4131,7 @@ impl BrowserPage {
 
         let total_bytes: u64 = transfers
             .iter()
-            .map(|transfer| transfer_source_bytes(&transfer.source))
+            .map(|transfer| crate::format::transfer_source_bytes(&transfer.source))
             .sum();
         self.spawn_operation_with_progress(
             if copy { "Copying" } else { "Moving" },
@@ -4183,7 +4204,7 @@ impl BrowserPage {
                 }
                 Err(error) => {
                     page.set_status("Operation failed");
-                    show_error(Some(&page.window), &error);
+                    crate::dialogs::show_error(Some(&page.window), &error);
                 }
             }
             glib::ControlFlow::Break
@@ -4207,40 +4228,46 @@ impl BrowserPage {
         let page = self.clone();
         let label = label.to_owned();
         let (sender, receiver) = glib::MainContext::channel(glib::Priority::DEFAULT);
-        receiver.attach(None, move |event: TransferEvent| match event {
-            TransferEvent::Progress(done, total, name) => {
-                let (detail, fraction) = match total {
-                    Some(total) if total > 0 => {
-                        let fraction = done as f64 / total as f64;
-                        (
-                            format!("{name} — {:.0}%", (fraction * 100.0).clamp(0.0, 100.0)),
-                            Some(fraction),
-                        )
-                    }
-                    _ if done > 0 => (format!("{name} ({})", format_size(done)), None),
-                    _ => (format!("{name}…"), None),
-                };
-                page.show_transfer(&label, &detail, fraction);
-                glib::ControlFlow::Continue
-            }
-            TransferEvent::Done(result) => {
-                page.hide_transfer();
-                match result {
-                    Ok(message) => {
-                        page.set_status(&message);
-                        page.reload();
-                        if let Some(main) = page.main_window() {
-                            main.rebuild_sidebar();
+        receiver.attach(
+            None,
+            move |event: crate::transfer::TransferEvent| match event {
+                crate::transfer::TransferEvent::Progress(done, total, name) => {
+                    let (detail, fraction) = match total {
+                        Some(total) if total > 0 => {
+                            let fraction = done as f64 / total as f64;
+                            (
+                                format!("{name} — {:.0}%", (fraction * 100.0).clamp(0.0, 100.0)),
+                                Some(fraction),
+                            )
+                        }
+                        _ if done > 0 => (
+                            format!("{name} ({})", crate::format::format_size(done)),
+                            None,
+                        ),
+                        _ => (format!("{name}…"), None),
+                    };
+                    page.show_transfer(&label, &detail, fraction);
+                    glib::ControlFlow::Continue
+                }
+                crate::transfer::TransferEvent::Done(result) => {
+                    page.hide_transfer();
+                    match result {
+                        Ok(message) => {
+                            page.set_status(&message);
+                            page.reload();
+                            if let Some(main) = page.main_window() {
+                                main.rebuild_sidebar();
+                            }
+                        }
+                        Err(error) => {
+                            page.set_status("Operation failed");
+                            crate::dialogs::show_error(Some(&page.window), &error);
                         }
                     }
-                    Err(error) => {
-                        page.set_status("Operation failed");
-                        show_error(Some(&page.window), &error);
-                    }
+                    glib::ControlFlow::Break
                 }
-                glib::ControlFlow::Break
-            }
-        });
+            },
+        );
         thread::spawn(move || {
             let last = std::sync::Arc::new(std::sync::Mutex::new((0u64, String::new())));
             let progress = {
@@ -4252,92 +4279,18 @@ impl BrowserPage {
                         || total.is_some_and(|total| done >= total);
                     if name != last.1 || advanced {
                         *last = (done, name.to_owned());
-                        let _ = sender.send(TransferEvent::Progress(done, total, name.to_owned()));
+                        let _ = sender.send(crate::transfer::TransferEvent::Progress(
+                            done,
+                            total,
+                            name.to_owned(),
+                        ));
                     }
                 }
             };
             let result = operation(&progress);
-            let _ = sender.send(TransferEvent::Done(result));
+            let _ = sender.send(crate::transfer::TransferEvent::Done(result));
         });
     }
-}
-
-/// Events from a background transfer: throttled byte progress, then the
-/// final result.
-enum TransferEvent {
-    Progress(u64, Option<u64>, String),
-    Done(Result<String, String>),
-}
-
-/// A validated drag-and-drop transfer waiting to run on a worker thread.
-#[derive(Debug)]
-struct DropTransfer {
-    source: PathBuf,
-    target: PathBuf,
-    /// The target already existed when the drop was planned.
-    exists: bool,
-    /// Overwrite an existing target; only set after the user confirms.
-    replace: bool,
-}
-
-enum ConflictChoice {
-    Replace,
-    Skip,
-    Cancel,
-}
-
-/// Resolve drop sources into destination paths without modifying anything.
-/// Keeping this on the caller's thread lets the UI ask about conflicts before
-/// a background worker starts copying or moving files.
-/// Whether `source` lives on a different filesystem than the destination
-/// directory, by comparing device ids. Unknown on error (treated as same).
-fn cross_device(source: &Path, destination_dir: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let source_dir = source.parent().unwrap_or(source);
-    match (fs::metadata(source_dir), fs::metadata(destination_dir)) {
-        (Ok(source_meta), Ok(destination_meta)) => source_meta.dev() != destination_meta.dev(),
-        _ => false,
-    }
-}
-
-fn plan_drop(
-    destination: &Path,
-    paths: Vec<PathBuf>,
-    copy: bool,
-) -> Result<Vec<DropTransfer>, String> {
-    let mut transfers = Vec::new();
-    let mut seen = HashSet::new();
-    for source in paths {
-        // Dropping an item back into its own folder is a no-op, and duplicate
-        // URIs in the drag payload must not be processed twice.
-        if source.parent() == Some(destination) || source == destination {
-            continue;
-        }
-        if !seen.insert(source.clone()) {
-            continue;
-        }
-        if !copy {
-            if let (Ok(canonical_source), Ok(canonical_destination)) =
-                (fs::canonicalize(&source), fs::canonicalize(destination))
-            {
-                if canonical_destination.starts_with(&canonical_source) {
-                    return Err(format!("Cannot move {} into itself", source.display()));
-                }
-            }
-        }
-        let name = source
-            .file_name()
-            .ok_or_else(|| format!("{} has no file name", source.display()))?;
-        let target = destination.join(name);
-        let exists = fs::symlink_metadata(&target).is_ok();
-        transfers.push(DropTransfer {
-            source,
-            target,
-            exists,
-            replace: false,
-        });
-    }
-    Ok(transfers)
 }
 
 fn token2_cancelled(page: &BrowserPage) -> bool {
@@ -4692,7 +4645,7 @@ fn mount_remote_uri(uri: &str, window: &ApplicationWindow) {
         gio::Cancellable::NONE,
         move |result| {
             if let Err(error) = result {
-                show_error(
+                crate::dialogs::show_error(
                     Some(&error_window),
                     &format!("Cannot connect to remote folder: {error}"),
                 );
@@ -4805,7 +4758,7 @@ fn show_connect_remote(parent: &ApplicationWindow) {
     if let Some(uri) = uri {
         mount_remote_uri(&uri, parent);
     } else if accepted {
-        show_error(Some(parent), "Please enter a server name.");
+        crate::dialogs::show_error(Some(parent), "Please enter a server name.");
     }
 }
 
@@ -4918,99 +4871,6 @@ fn copy_path_submenu(page: BrowserPage, fixed: Option<PathBuf>) -> gtk::MenuItem
     item
 }
 
-fn drop_targets() -> [TargetEntry; 2] {
-    [
-        // No SAME_APP/OTHER_APP restriction: GtkTargetFlags are
-        // conjunctive in gtk_drag_dest_find_target(), so combining them
-        // would make this entry unmatchable for every drag.
-        TargetEntry::new(DND_URI_TARGET, TargetFlags::empty(), DND_TARGET_INFO),
-        TargetEntry::new(DND_XDS_TARGET, TargetFlags::OTHER_APP, DND_XDS_INFO),
-    ]
-}
-
-/// Read the basename an XDS source suggests, from its window property.
-fn xds_suggested_name(source: &gdk::Window) -> Option<String> {
-    let atom = gdk::Atom::intern(DND_XDS_TARGET);
-    let text = gdk::Atom::intern("text/plain");
-    let (_, _, bytes) = gdk::property_get(source, &atom, &text, 0, 1024, 0)?;
-    let name = String::from_utf8(bytes).ok()?;
-    let name = name.trim_end_matches('\0').to_owned();
-    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
-        None
-    } else {
-        Some(name)
-    }
-}
-
-fn xds_set_target_path(source: &gdk::Window, chosen: &Path) {
-    let atom = gdk::Atom::intern(DND_XDS_TARGET);
-    let text = gdk::Atom::intern("text/plain");
-    let uri = bookmarks::path_to_uri(chosen);
-    gdk::property_change(
-        source,
-        &atom,
-        &text,
-        8,
-        gdk::PropMode::Replace,
-        gdk::ChangeData::UChars(uri.as_bytes()),
-    );
-}
-
-fn xds_clear_target(source: &gdk::Window) {
-    let atom = gdk::Atom::intern(DND_XDS_TARGET);
-    let text = gdk::Atom::intern("text/plain");
-    gdk::property_change(
-        source,
-        &atom,
-        &text,
-        8,
-        gdk::PropMode::Replace,
-        gdk::ChangeData::UChars(&[]),
-    );
-}
-
-/// First non-existing path for `name` inside `dir` ("name (1).ext", ...).
-fn free_dest_path(dir: &Path, name: &str) -> PathBuf {
-    let candidate = dir.join(name);
-    if fs::symlink_metadata(&candidate).is_err() {
-        return candidate;
-    }
-    let stem = Path::new(name)
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_else(|| name.to_owned());
-    let extension = Path::new(name)
-        .extension()
-        .map(|ext| format!(".{}", ext.to_string_lossy()))
-        .unwrap_or_default();
-    for index in 1..10_000u32 {
-        let candidate = dir.join(format!("{stem} ({index}){extension}"));
-        if fs::symlink_metadata(&candidate).is_err() {
-            return candidate;
-        }
-    }
-    candidate
-}
-
-/// Prepare an XDS direct-save drop into `dest_dir`: pick a free filename
-/// from the source's suggestion and advertise its full URI on the source
-/// window, before any data is requested.
-fn xds_prepare(source: &gdk::Window, dest_dir: &Path) -> bool {
-    if !dest_dir.is_dir() {
-        return false;
-    }
-    let Some(name) = xds_suggested_name(source) else {
-        return false;
-    };
-    let chosen = free_dest_path(dest_dir, &name);
-    xds_set_target_path(source, &chosen);
-    true
-}
-
-/// Parse a configured terminal command into program + args for `dir`.
-/// `{dir}` in any argument is replaced with the folder path; without a
-/// placeholder, a working-directory flag is appended for known terminals
-/// (others inherit the directory as the child process's cwd).
 fn terminal_command_candidate(command: &str, dir: &Path) -> Option<(OsString, Vec<OsString>)> {
     let mut parts = command.split_whitespace();
     let program = parts.next()?;
@@ -5318,21 +5178,11 @@ fn launch_app_on_file(
     }
     let context = gio::AppLaunchContext::new();
     if let Err(error) = app.launch(std::slice::from_ref(file), Some(&context)) {
-        show_error(
+        crate::dialogs::show_error(
             Some(window),
             &format!("Cannot open with {}: {error}", app.name()),
         );
     }
-}
-
-fn uri_targets() -> [TargetEntry; 1] {
-    // No SAME_APP/OTHER_APP restriction: those flags are conjunctive in
-    // gtk_drag_dest_find_target(), so combining them rejects every drag.
-    [TargetEntry::new(
-        DND_URI_TARGET,
-        TargetFlags::empty(),
-        DND_TARGET_INFO,
-    )]
 }
 
 fn add_place(store: &ListStore, theme: &gtk::IconTheme, label: &str, path: &Path, icon_name: &str) {
@@ -5464,84 +5314,6 @@ fn load_theme_icon(theme: &gtk::IconTheme, name: &str, size: i32) -> Option<gdk_
 /// the first available external tool (`heif-convert`, ImageMagick, then
 /// ffmpeg) into a temp PNG and load that. Results land in the caller's
 /// in-memory thumbnail cache, so conversion happens once per file.
-fn convert_thumbnail(path: &Path, px: i32) -> Option<gdk_pixbuf::Pixbuf> {
-    use std::process::{Command, Stdio};
-
-    let extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = std::env::temp_dir().join(format!(
-        "pcmanfm-rs-thumb-{}-{stamp}.png",
-        std::process::id()
-    ));
-
-    let mut attempts: Vec<Command> = Vec::new();
-    if matches!(
-        extension.as_str(),
-        "heic" | "heif" | "heics" | "heifs" | "avif" | "avifs"
-    ) {
-        let mut command = Command::new("heif-convert");
-        command
-            .arg("--quiet")
-            .arg(path)
-            .arg(&tmp)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        attempts.push(command);
-    }
-    for program in ["magick", "convert"] {
-        let mut command = Command::new(program);
-        command
-            .arg(format!("{}[0]", path.display()))
-            .arg("-resize")
-            .arg(format!("{px}x{px}"))
-            .arg(&tmp)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        attempts.push(command);
-    }
-    let mut ffmpeg = Command::new("ffmpeg");
-    ffmpeg
-        .args(["-v", "error", "-y", "-i"])
-        .arg(path)
-        .args([
-            "-frames:v",
-            "1",
-            "-vf",
-            &format!("scale={px}:{px}:force_original_aspect_ratio=decrease"),
-        ])
-        .arg(&tmp)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    attempts.push(ffmpeg);
-
-    for mut command in attempts {
-        let ok = command
-            .status()
-            .map(|status| status.success() && tmp.exists())
-            .unwrap_or(false);
-        if !ok {
-            let _ = fs::remove_file(&tmp);
-            continue;
-        }
-        let pixbuf = gdk_pixbuf::Pixbuf::from_file_at_scale(&tmp, px, px, true).ok();
-        let _ = fs::remove_file(&tmp);
-        if pixbuf.is_some() {
-            return pixbuf;
-        }
-    }
-    None
-}
-
 fn load_icon(
     state: &AppState,
     entry: &FileEntry,
@@ -5549,7 +5321,7 @@ fn load_icon(
     icon_px: i32,
     thumbnail_px: i32,
 ) -> gdk_pixbuf::Pixbuf {
-    if thumbnail && !entry.is_directory && is_image(&entry.path) {
+    if thumbnail && !entry.is_directory && crate::thumbs::is_image(&entry.path) {
         let cached = state
             .thumbnail_cache
             .borrow()
@@ -5562,7 +5334,7 @@ fn load_icon(
         let loaded =
             gdk_pixbuf::Pixbuf::from_file_at_scale(&entry.path, thumbnail_px, thumbnail_px, true)
                 .ok()
-                .or_else(|| convert_thumbnail(&entry.path, thumbnail_px));
+                .or_else(|| crate::thumbs::convert_thumbnail(&entry.path, thumbnail_px));
         if let Some(pixbuf) = loaded {
             let mut cache = state.thumbnail_cache.borrow_mut();
             if cache.len() >= 512 {
@@ -5631,34 +5403,6 @@ fn icon_name_for(entry: &FileEntry) -> &'static str {
     }
 }
 
-fn is_image(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .as_str(),
-        "png"
-            | "jpg"
-            | "jpeg"
-            | "gif"
-            | "bmp"
-            | "webp"
-            | "svg"
-            | "tif"
-            | "tiff"
-            | "ico"
-            | "heic"
-            | "heif"
-            | "heics"
-            | "heifs"
-            | "avif"
-            | "avifs"
-    )
-}
-
-/// Folders inside the pictures directory, and folders made up mostly of
-/// images, are shown as thumbnails by default.
 fn folder_prefers_thumbnails(dir: &Path) -> bool {
     let pictures = std::env::var_os("XDG_PICTURES_DIR")
         .map(PathBuf::from)
@@ -5679,7 +5423,7 @@ fn folder_prefers_thumbnails(dir: &Path) -> bool {
             continue;
         }
         files += 1;
-        if is_image(&entry.path()) {
+        if crate::thumbs::is_image(&entry.path()) {
             images += 1;
         }
     }
@@ -5698,145 +5442,6 @@ fn type_description(entry: &FileEntry) -> String {
             .and_then(|extension| extension.to_str())
             .map(|extension| format!("{} file", extension.to_ascii_uppercase()))
             .unwrap_or_else(|| "File".to_owned()),
-    }
-}
-
-/// Human-readable size with the exact byte count appended, for the
-/// Properties dialog (e.g. `1.5 KiB (1536 bytes)`).
-fn format_size_detailed(size: u64) -> String {
-    if size < 1024 {
-        format!("{size} B")
-    } else {
-        format!("{} ({size} bytes)", format_size(size))
-    }
-}
-
-/// Total size and item count of a folder tree. Symlinks are counted by their
-/// own length and never followed, so a linked folder cannot inflate (or loop)
-/// the total. Unreadable entries are skipped rather than failing the walk.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct FolderSize {
-    bytes: u64,
-    items: u64,
-}
-
-/// Bytes a transfer of `path` will move: recursive total for folders,
-/// own length for files and symlinks.
-fn transfer_source_bytes(path: &Path) -> u64 {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => folder_size(path).bytes,
-        Ok(metadata) => metadata.len(),
-        Err(_) => 0,
-    }
-}
-
-fn folder_size(root: &Path) -> FolderSize {
-    let mut total = FolderSize::default();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            total.items = total.items.saturating_add(1);
-            match fs::symlink_metadata(&path) {
-                Ok(metadata) if metadata.is_dir() => stack.push(path),
-                Ok(metadata) => {
-                    total.bytes = total.bytes.saturating_add(metadata.len());
-                }
-                Err(_) => {}
-            }
-        }
-    }
-    total
-}
-
-/// Clipboard text for `paths`: plain paths for pasting into a terminal or
-/// editor, or `file://` URIs (the form internal Copy already used).
-fn copy_path_text(paths: &[PathBuf], as_uri: bool) -> String {
-    if as_uri {
-        paths
-            .iter()
-            .map(|path| bookmarks::path_to_uri(path))
-            .collect::<Vec<_>>()
-            .join("\n")
-    } else {
-        paths
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-}
-
-fn format_size(size: u64) -> String {
-    let units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
-    let mut value = size as f64;
-    let mut unit = 0usize;
-    while value >= 1024.0 && unit + 1 < units.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{size} B")
-    } else {
-        format!("{value:.1} {}", units[unit])
-    }
-}
-
-/// Disk space is shown in decimal gigabytes.
-fn format_gb(size: u64) -> String {
-    format!("{:.1} GB", size as f64 / 1_000_000_000.0)
-}
-
-/// Return `(free, total)` bytes for the filesystem containing `path`.
-/// `(free, total)` when `path` is exactly a mount root (drive, phone,
-/// filesystem root), so Properties can report volume usage instead of a
-/// recursive folder walk.
-fn mount_filesystem_info(path: &Path) -> Option<(u64, u64)> {
-    let monitor = gio::VolumeMonitor::get();
-    let is_root = monitor
-        .mounts()
-        .iter()
-        .any(|mount| mount.root().path().as_deref() == Some(path));
-    if is_root {
-        disk_space(path)
-    } else {
-        None
-    }
-}
-
-fn disk_space(path: &Path) -> Option<(u64, u64)> {
-    let file = gtk::gio::File::for_path(path);
-    let info = file
-        .query_filesystem_info(
-            "filesystem::size,filesystem::free",
-            gtk::gio::Cancellable::NONE,
-        )
-        .ok()?;
-    let total = info.attribute_uint64("filesystem::size");
-    let free = info.attribute_uint64("filesystem::free");
-    if total == 0 {
-        return None;
-    }
-    Some((free, total))
-}
-
-fn format_time(time: SystemTime) -> String {
-    let seconds = time
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map(|duration| duration.as_secs() as i64);
-    let Some(seconds) = seconds else {
-        return "—".to_owned();
-    };
-    match glib::DateTime::from_unix_local(seconds) {
-        Ok(date) => date
-            .format("%Y-%m-%d %H:%M")
-            .map(|value| value.to_string())
-            .unwrap_or_else(|_| "—".into()),
-        Err(_) => "—".to_owned(),
     }
 }
 
@@ -5919,376 +5524,8 @@ fn set_clipboard_paths(window: &ApplicationWindow, paths: &[PathBuf]) {
 fn launch_path(parent: Option<&ApplicationWindow>, path: &Path) {
     let uri = bookmarks::path_to_uri(path);
     if let Err(error) = gtk::show_uri_on_window(parent, &uri, gtk::current_event_time()) {
-        show_error(parent, &format!("Cannot open {}: {error}", path.display()));
+        crate::dialogs::show_error(parent, &format!("Cannot open {}: {error}", path.display()));
     }
-}
-
-fn show_error(parent: Option<&ApplicationWindow>, message: &str) {
-    let dialog = MessageDialog::new(
-        parent,
-        DialogFlags::MODAL,
-        MessageType::Error,
-        gtk::ButtonsType::Close,
-        message,
-    );
-    dialog.set_title("PCManFM Rs");
-    dialog.run();
-    dialog.close();
-}
-
-fn confirm_dialog(parent: &ApplicationWindow, message: &str) -> bool {
-    let dialog = MessageDialog::new(
-        Some(parent),
-        DialogFlags::MODAL,
-        MessageType::Question,
-        gtk::ButtonsType::Cancel,
-        message,
-    );
-    dialog.set_title("PCManFM Rs");
-    dialog.add_button("Continue", ResponseType::Ok);
-    dialog.set_default_response(ResponseType::Ok);
-    let response = dialog.run();
-    dialog.close();
-    response == ResponseType::Ok
-}
-
-/// Ask whether existing destination names may be replaced. Returns `Skip`
-/// when the non-conflicting transfers should still proceed, and `Cancel` when
-/// the whole drop should be abandoned.
-fn ask_replace_conflicts(parent: &ApplicationWindow, conflicts: &[PathBuf]) -> ConflictChoice {
-    let names = conflict_names(conflicts);
-    let shown = names.iter().take(8).cloned().collect::<Vec<_>>().join("\n");
-    let remaining = names.len().saturating_sub(8);
-    let count = conflicts.len();
-    let mut message = if count == 1 {
-        format!("“{}” already exists in this folder.\n\nReplace it?", shown)
-    } else {
-        format!("{count} items already exist in this folder:\n\n{shown}")
-    };
-    if remaining > 0 {
-        message.push_str(&format!("\n…and {remaining} more"));
-    }
-    if count > 1 {
-        message.push_str("\n\nReplace them?");
-    }
-
-    let dialog = MessageDialog::new(
-        Some(parent),
-        DialogFlags::MODAL,
-        MessageType::Question,
-        gtk::ButtonsType::None,
-        message.as_str(),
-    );
-    dialog.set_title("Replace existing items?");
-    dialog.add_button("Cancel", ResponseType::Cancel);
-    dialog.add_button("Skip", ResponseType::No);
-    dialog.add_button("Replace", ResponseType::Yes);
-    // Default to the non-destructive choice.
-    dialog.set_default_response(ResponseType::Cancel);
-    let response = dialog.run();
-    dialog.close();
-    match response {
-        ResponseType::Yes => ConflictChoice::Replace,
-        ResponseType::No => ConflictChoice::Skip,
-        _ => ConflictChoice::Cancel,
-    }
-}
-
-fn conflict_names(conflicts: &[PathBuf]) -> Vec<String> {
-    let mut names: Vec<String> = conflicts
-        .iter()
-        .map(|path| {
-            path.file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.display().to_string())
-                .replace(|c: char| c.is_control(), " ")
-        })
-        .collect();
-    names.sort();
-    names.dedup();
-    names
-}
-
-fn ask_text(
-    parent: &ApplicationWindow,
-    title: &str,
-    prompt: &str,
-    initial: &str,
-) -> Option<String> {
-    let dialog = gtk::Dialog::with_buttons(
-        Some(title),
-        Some(parent),
-        DialogFlags::MODAL,
-        &[("Cancel", ResponseType::Cancel), ("OK", ResponseType::Ok)],
-    );
-    dialog.set_default_size(360, 100);
-    let content = dialog.content_area();
-    let label = Label::new(Some(prompt));
-    label.set_halign(Align::Start);
-    let entry = Entry::new();
-    entry.set_text(initial);
-    entry.set_activates_default(true);
-    entry.select_region(0, -1);
-    content.add(&label);
-    content.add(&entry);
-    dialog.show_all();
-    dialog.set_default_response(ResponseType::Ok);
-    let response = dialog.run();
-    let text = entry.text().to_string();
-    dialog.close();
-    if response == ResponseType::Ok {
-        Some(text)
-    } else {
-        None
-    }
-}
-
-fn show_about(parent: &ApplicationWindow) {
-    let dialog = gtk::Dialog::with_buttons(
-        Some("About"),
-        Some(parent),
-        DialogFlags::MODAL,
-        &[("Close", ResponseType::Close)],
-    );
-    dialog.set_default_size(440, 360);
-    let content = dialog.content_area();
-    content.set_spacing(8);
-    content.set_margin(16);
-
-    let title = Label::new(None);
-    title.set_markup("<span size=\"x-large\" weight=\"bold\">PCManFM Rs</span>");
-    title.set_halign(Align::Start);
-    content.pack_start(&title, false, false, 0);
-
-    let version = Label::new(Some(&format!(
-        "Version {} — {}",
-        env!("CARGO_PKG_VERSION"),
-        env!("CARGO_PKG_DESCRIPTION")
-    )));
-    version.set_halign(Align::Start);
-    version.set_line_wrap(true);
-    version.set_width_chars(56);
-    version.style_context().add_class("dim-label");
-    content.pack_start(&version, false, false, 0);
-
-    content.pack_start(
-        &gtk::Separator::new(Orientation::Horizontal),
-        false,
-        false,
-        0,
-    );
-
-    let credits = Label::new(Some("Credits: kafudz"));
-    credits.set_halign(Align::Start);
-    credits.set_line_wrap(true);
-    credits.set_width_chars(56);
-    credits.set_selectable(true);
-    content.pack_start(&credits, false, false, 0);
-
-    let license = Label::new(Some(&format!(
-        "License: {}\n\nThis program is free software; you can redistribute it and/or modify it \
-         under the terms of the GNU General Public License as published by the Free Software \
-         Foundation; either version 2 of the License, or (at your option) any later version.",
-        env!("CARGO_PKG_LICENSE")
-    )));
-    license.set_halign(Align::Start);
-    license.set_line_wrap(true);
-    license.set_width_chars(56);
-    license.set_selectable(true);
-    license.style_context().add_class("dim-label");
-    content.pack_start(&license, false, false, 0);
-
-    dialog.connect_response(|dialog, _| dialog.close());
-    dialog.show_all();
-}
-
-fn add_property_row(content: &gtk::Box, text: &str) -> Label {
-    let label = Label::new(Some(text));
-    label.set_halign(Align::Start);
-    label.set_selectable(true);
-    content.add(&label);
-    label
-}
-
-fn show_properties(parent: &ApplicationWindow, path: &Path) {
-    let metadata = fs::symlink_metadata(path);
-
-    let dialog = gtk::Dialog::with_buttons(
-        Some("Properties"),
-        Some(parent),
-        DialogFlags::MODAL,
-        &[("Close", ResponseType::Close)],
-    );
-    dialog.set_default_size(420, 160);
-    let content = dialog.content_area();
-    content.set_spacing(10);
-    content.set_margin(12);
-
-    match &metadata {
-        Err(error) => {
-            add_property_row(&content, &format!("Cannot read properties: {error}"));
-        }
-        Ok(metadata) => {
-            let kind = if metadata.is_dir() {
-                "Folder"
-            } else if metadata.file_type().is_symlink() {
-                "Symbolic link"
-            } else {
-                "File"
-            };
-            let modified = metadata
-                .modified()
-                .map(format_time)
-                .unwrap_or_else(|_| "—".into());
-            let readonly = if metadata.permissions().readonly() {
-                "yes"
-            } else {
-                "no"
-            };
-            add_property_row(
-                &content,
-                &format!(
-                    "Name: {}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                ),
-            );
-            add_property_row(
-                &content,
-                &format!(
-                    "Location: {}",
-                    path.parent()
-                        .map(|parent| parent.display().to_string())
-                        .unwrap_or_default()
-                ),
-            );
-            add_property_row(&content, &format!("Type: {kind}"));
-
-            if metadata.is_dir() {
-                if let Some((free, total)) = mount_filesystem_info(path) {
-                    // A mount root (drive/phone): report the filesystem
-                    // instead of walking the whole volume.
-                    add_property_row(&content, &format!("Size: {}", format_size_detailed(total)));
-                    add_property_row(&content, &format!("Free: {}", format_size_detailed(free)));
-                } else {
-                    // Folder totals can be slow on big trees, so walk on a worker
-                    // thread and fill the rows in when the result arrives.
-                    let size_label = add_property_row(&content, "Size: Calculating…");
-                    let items_label = add_property_row(&content, "Items: Calculating…");
-                    let (sender, receiver) = glib::MainContext::channel(glib::Priority::DEFAULT);
-                    receiver.attach(None, move |total: FolderSize| {
-                        size_label
-                            .set_text(&format!("Size: {}", format_size_detailed(total.bytes)));
-                        items_label.set_text(&format!("Items: {}", total.items));
-                        glib::ControlFlow::Break
-                    });
-                    let target = path.to_path_buf();
-                    thread::spawn(move || {
-                        let _ = sender.send(folder_size(&target));
-                    });
-                }
-            } else {
-                add_property_row(
-                    &content,
-                    &format!("Size: {}", format_size_detailed(metadata.len())),
-                );
-            }
-            add_property_row(&content, &format!("Modified: {modified}"));
-            add_property_row(&content, &format!("Read-only: {readonly}"));
-        }
-    }
-
-    if let Ok(metadata) = &metadata {
-        // Scripts and AppImages usually need the executable bit before the
-        // desktop can launch them. Offer the toggle only where it matters.
-        if is_executable_candidate(path, metadata) {
-            let checkbox = gtk::CheckButton::with_label("Allow executing file as program");
-            checkbox.set_active(is_executable(metadata));
-            let target = path.to_path_buf();
-            let error_parent = parent.clone();
-            // Reverting a failed toggle flips the button again; guard against
-            // re-entering the handler while we do that.
-            let updating = Rc::new(Cell::new(false));
-            checkbox.connect_toggled(move |button| {
-                if updating.get() {
-                    return;
-                }
-                if let Err(error) = set_executable(&target, button.is_active()) {
-                    updating.set(true);
-                    button.set_active(!button.is_active());
-                    updating.set(false);
-                    show_error(
-                        Some(&error_parent),
-                        &format!(
-                            "Cannot change the executable permission for {}: {error}",
-                            target.display()
-                        ),
-                    );
-                }
-            });
-            content.add(&checkbox);
-
-            let hint = Label::new(Some(
-                "Sets the executable bit for scripts and AppImages. The change is applied immediately.",
-            ));
-            hint.set_halign(Align::Start);
-            hint.set_line_wrap(true);
-            hint.style_context().add_class("dim-label");
-            content.add(&hint);
-        }
-    }
-
-    dialog.show_all();
-    dialog.run();
-    dialog.close();
-}
-
-fn is_executable(metadata: &fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    metadata.permissions().mode() & 0o111 != 0
-}
-
-fn set_executable(path: &Path, executable: bool) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = fs::metadata(path)?.permissions().mode();
-    let mode = if executable {
-        mode | 0o111
-    } else {
-        mode & !0o111
-    };
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))
-}
-
-/// Whether the Properties dialog should offer the executable-bit toggle.
-/// Shell scripts and AppImages are the common case, including files whose
-/// extension does not advertise their type.
-fn is_executable_candidate(path: &Path, metadata: &fs::Metadata) -> bool {
-    if !metadata.is_file() {
-        return false;
-    }
-
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    const SCRIPT_EXTENSIONS: &[&str] = &[
-        ".sh", ".bash", ".zsh", ".fish", ".ksh", ".csh", ".run", ".bin",
-    ];
-    if name.ends_with(".appimage")
-        || SCRIPT_EXTENSIONS
-            .iter()
-            .any(|extension| name.ends_with(extension))
-    {
-        return true;
-    }
-
-    // Shebang scripts and ELF binaries (AppImages are ELF files even when the
-    // name has no extension) still deserve the toggle.
-    use std::io::Read;
-    let mut header = [0u8; 4];
-    let read = fs::File::open(path)
-        .and_then(|mut file| file.read(&mut header))
-        .unwrap_or(0);
-    (read >= 2 && &header[..2] == b"#!") || (read >= 4 && &header[..4] == b"\x7fELF")
 }
 
 fn show_preferences_dialog(state: &AppState, parent: Option<&ApplicationWindow>) {
@@ -6637,6 +5874,9 @@ fn dispatch_ipc_request(state: &AppState, request: IpcRequest) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(test)]
+    use std::time::UNIX_EPOCH;
+
     use super::*;
 
     #[test]
@@ -6644,10 +5884,13 @@ mod tests {
         for name in [
             "a.webp", "a.WEBP", "a.heic", "a.heif", "a.avif", "a.tif", "a.tiff", "a.png",
         ] {
-            assert!(is_image(Path::new(name)), "{name} should be an image");
+            assert!(
+                crate::thumbs::is_image(Path::new(name)),
+                "{name} should be an image"
+            );
         }
-        assert!(!is_image(Path::new("a.txt")));
-        assert!(!is_image(Path::new("a.rar")));
+        assert!(!crate::thumbs::is_image(Path::new("a.txt")));
+        assert!(!crate::thumbs::is_image(Path::new("a.rar")));
     }
 
     #[test]
@@ -6710,11 +5953,11 @@ mod tests {
 
     #[test]
     fn formats_sizes_with_correct_units() {
-        assert_eq!(format_size(999), "999 B");
-        assert_eq!(format_size(1536), "1.5 KiB");
-        assert_eq!(format_size(1024 * 1024), "1.0 MiB");
-        assert_eq!(format_size(395_821_907_968), "368.6 GiB");
-        assert_eq!(format_gb(395_821_907_968), "395.8 GB");
+        assert_eq!(crate::format::format_size(999), "999 B");
+        assert_eq!(crate::format::format_size(1536), "1.5 KiB");
+        assert_eq!(crate::format::format_size(1024 * 1024), "1.0 MiB");
+        assert_eq!(crate::format::format_size(395_821_907_968), "368.6 GiB");
+        assert_eq!(crate::format::format_gb(395_821_907_968), "395.8 GB");
     }
 
     #[test]
@@ -6725,7 +5968,7 @@ mod tests {
         fs::create_dir_all(&sub).unwrap();
         fs::write(sub.join("b.bin"), b"123").unwrap();
 
-        let total = folder_size(&dir);
+        let total = crate::format::folder_size(&dir);
         assert_eq!(total.bytes, 8);
         assert_eq!(total.items, 3);
 
@@ -6733,7 +5976,7 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&dir, dir.join("loop")).unwrap();
-            let total = folder_size(&dir);
+            let total = crate::format::folder_size(&dir);
             assert_eq!(
                 total.bytes,
                 8 + fs::symlink_metadata(dir.join("loop")).unwrap().len()
@@ -6747,13 +5990,19 @@ mod tests {
     #[test]
     fn copy_path_text_renders_paths_and_uris() {
         let paths = vec![PathBuf::from("/tmp/a b.txt"), PathBuf::from("/tmp/c.txt")];
-        assert_eq!(copy_path_text(&paths, false), "/tmp/a b.txt\n/tmp/c.txt");
         assert_eq!(
-            copy_path_text(&paths, true),
+            crate::format::copy_path_text(&paths, false),
+            "/tmp/a b.txt\n/tmp/c.txt"
+        );
+        assert_eq!(
+            crate::format::copy_path_text(&paths, true),
             "file:///tmp/a%20b.txt\nfile:///tmp/c.txt"
         );
-        assert_eq!(format_size_detailed(500), "500 B");
-        assert_eq!(format_size_detailed(1536), "1.5 KiB (1536 bytes)");
+        assert_eq!(crate::format::format_size_detailed(500), "500 B");
+        assert_eq!(
+            crate::format::format_size_detailed(1536),
+            "1.5 KiB (1536 bytes)"
+        );
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -6779,14 +6028,15 @@ mod tests {
         let source = source_dir.join("file.txt");
         fs::write(&source, b"new").unwrap();
 
-        let transfers = plan_drop(&destination, vec![source.clone()], false).unwrap();
+        let transfers =
+            crate::transfer::plan_drop(&destination, vec![source.clone()], false).unwrap();
         assert_eq!(transfers.len(), 1);
         assert_eq!(transfers[0].target, destination.join("file.txt"));
         assert!(!transfers[0].exists);
         assert!(!transfers[0].replace);
 
         fs::write(destination.join("file.txt"), b"old").unwrap();
-        let transfers = plan_drop(&destination, vec![source], false).unwrap();
+        let transfers = crate::transfer::plan_drop(&destination, vec![source], false).unwrap();
         assert!(transfers[0].exists);
 
         fs::remove_dir_all(dir).unwrap();
@@ -6798,7 +6048,8 @@ mod tests {
         let source = dir.join("file.txt");
         fs::write(&source, b"payload").unwrap();
 
-        let transfers = plan_drop(&dir, vec![source.clone(), source], true).unwrap();
+        let transfers =
+            crate::transfer::plan_drop(&dir, vec![source.clone(), source], true).unwrap();
         assert!(transfers.is_empty());
 
         fs::remove_dir_all(dir).unwrap();
@@ -6809,9 +6060,9 @@ mod tests {
         let dir = temp_dir("cross-device");
         let file = dir.join("a.txt");
         fs::write(&file, b"x").unwrap();
-        assert!(!cross_device(&file, &dir));
+        assert!(!crate::transfer::cross_device(&file, &dir));
         // /dev is a different device than any regular temp directory.
-        assert!(cross_device(&file, Path::new("/dev")));
+        assert!(crate::transfer::cross_device(&file, Path::new("/dev")));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -6822,7 +6073,7 @@ mod tests {
         let nested = source.join("nested");
         fs::create_dir_all(&nested).unwrap();
 
-        let error = plan_drop(&nested, vec![source], false).unwrap_err();
+        let error = crate::transfer::plan_drop(&nested, vec![source], false).unwrap_err();
         assert!(error.contains("into itself"));
 
         fs::remove_dir_all(dir).unwrap();
@@ -6834,33 +6085,36 @@ mod tests {
 
         let script = dir.join("run.sh");
         fs::write(&script, b"#!/bin/sh\necho hi\n").unwrap();
-        assert!(is_executable_candidate(
+        assert!(crate::properties::is_executable_candidate(
             &script,
             &fs::metadata(&script).unwrap()
         ));
 
         let shebang = dir.join("tool");
         fs::write(&shebang, b"#!/usr/bin/env python3\n").unwrap();
-        assert!(is_executable_candidate(
+        assert!(crate::properties::is_executable_candidate(
             &shebang,
             &fs::metadata(&shebang).unwrap()
         ));
 
         let appimage = dir.join("Tool.AppImage");
         fs::write(&appimage, b"not really an appimage").unwrap();
-        assert!(is_executable_candidate(
+        assert!(crate::properties::is_executable_candidate(
             &appimage,
             &fs::metadata(&appimage).unwrap()
         ));
 
         let plain = dir.join("notes.txt");
         fs::write(&plain, b"just text").unwrap();
-        assert!(!is_executable_candidate(
+        assert!(!crate::properties::is_executable_candidate(
             &plain,
             &fs::metadata(&plain).unwrap()
         ));
 
-        assert!(!is_executable_candidate(&dir, &fs::metadata(&dir).unwrap()));
+        assert!(!crate::properties::is_executable_candidate(
+            &dir,
+            &fs::metadata(&dir).unwrap()
+        ));
 
         fs::remove_dir_all(dir).unwrap();
     }
@@ -6873,13 +6127,15 @@ mod tests {
         let script = dir.join("run.sh");
         fs::write(&script, b"#!/bin/sh\n").unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(!is_executable(&fs::metadata(&script).unwrap()));
+        assert!(!crate::properties::is_executable(
+            &fs::metadata(&script).unwrap()
+        ));
 
-        set_executable(&script, true).unwrap();
+        crate::properties::set_executable(&script, true).unwrap();
         let mode = fs::metadata(&script).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o755);
 
-        set_executable(&script, false).unwrap();
+        crate::properties::set_executable(&script, false).unwrap();
         let mode = fs::metadata(&script).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o644);
 
