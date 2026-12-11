@@ -2601,10 +2601,13 @@ impl BrowserPage {
     }
 
     fn setup_drag_and_drop(&self) {
-        self.setup_drag_source(&self.icon_view);
-        self.setup_drag_source(&self.list_view);
+        // These views are both drag sources and drop destinations.
+        // Register the destination first, then turn the widget into a
+        // source; a later dest registration would clear the source.
         self.setup_drop_target(&self.icon_view, true);
         self.setup_drop_target(&self.list_view, false);
+        self.setup_drag_source(&self.icon_view);
+        self.setup_drag_source(&self.list_view);
     }
 
     fn setup_drag_source(&self, widget: &impl IsA<gtk::Widget>) {
