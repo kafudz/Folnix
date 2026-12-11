@@ -4920,11 +4920,10 @@ fn copy_path_submenu(page: BrowserPage, fixed: Option<PathBuf>) -> gtk::MenuItem
 
 fn drop_targets() -> [TargetEntry; 2] {
     [
-        TargetEntry::new(
-            DND_URI_TARGET,
-            TargetFlags::SAME_APP | TargetFlags::OTHER_APP,
-            DND_TARGET_INFO,
-        ),
+        // No SAME_APP/OTHER_APP restriction: GtkTargetFlags are
+        // conjunctive in gtk_drag_dest_find_target(), so combining them
+        // would make this entry unmatchable for every drag.
+        TargetEntry::new(DND_URI_TARGET, TargetFlags::empty(), DND_TARGET_INFO),
         TargetEntry::new(DND_XDS_TARGET, TargetFlags::OTHER_APP, DND_XDS_INFO),
     ]
 }
@@ -5327,9 +5326,11 @@ fn launch_app_on_file(
 }
 
 fn uri_targets() -> [TargetEntry; 1] {
+    // No SAME_APP/OTHER_APP restriction: those flags are conjunctive in
+    // gtk_drag_dest_find_target(), so combining them rejects every drag.
     [TargetEntry::new(
         DND_URI_TARGET,
-        TargetFlags::SAME_APP | TargetFlags::OTHER_APP,
+        TargetFlags::empty(),
         DND_TARGET_INFO,
     )]
 }
