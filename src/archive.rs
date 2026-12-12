@@ -44,8 +44,68 @@ pub const MAX_EXTRACT_RATIO: u64 = 100;
 pub const MIN_RATIO_ALLOWANCE_BYTES: u64 = 1024 * 1024;
 pub const MAX_EXTERNAL_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
+/// Configurable extraction limits (see the `MAX_EXTRACT_*` defaults).
+/// Callers may supply their own via `extract_with_limits`; the GUI uses
+/// `from_env`, so `PCMANFM_RS_EXTRACT_MAX_ENTRIES`,
+/// `PCMANFM_RS_EXTRACT_MAX_TOTAL_BYTES`, `PCMANFM_RS_EXTRACT_MAX_ENTRY_BYTES`
+/// and `PCMANFM_RS_EXTRACT_MAX_RATIO` override the defaults without a
+/// recompile. Invalid or zero values fall back to the defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExtractLimits {
+    pub max_entries: usize,
+    pub max_total_bytes: u64,
+    pub max_entry_bytes: u64,
+    pub max_ratio: u64,
+}
+
+impl Default for ExtractLimits {
+    fn default() -> Self {
+        Self {
+            max_entries: MAX_EXTRACT_ENTRIES,
+            max_total_bytes: MAX_EXTRACT_TOTAL_BYTES,
+            max_entry_bytes: MAX_EXTRACT_ENTRY_BYTES,
+            max_ratio: MAX_EXTRACT_RATIO,
+        }
+    }
+}
+
+impl ExtractLimits {
+    pub fn from_env() -> Self {
+        Self::from_env_with(|name| std::env::var(name).ok())
+    }
+
+    fn from_env_with(get: impl Fn(&str) -> Option<String>) -> Self {
+        let mut limits = Self::default();
+        let parse = |name: &str| -> Option<u64> {
+            get(name)
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .filter(|v| *v > 0)
+        };
+        if let Some(v) = parse("PCMANFM_RS_EXTRACT_MAX_ENTRIES") {
+            limits.max_entries = usize::try_from(v).unwrap_or(limits.max_entries);
+        }
+        if let Some(v) = parse("PCMANFM_RS_EXTRACT_MAX_TOTAL_BYTES") {
+            limits.max_total_bytes = v;
+        }
+        if let Some(v) = parse("PCMANFM_RS_EXTRACT_MAX_ENTRY_BYTES") {
+            limits.max_entry_bytes = v;
+        }
+        if let Some(v) = parse("PCMANFM_RS_EXTRACT_MAX_RATIO") {
+            limits.max_ratio = v;
+        }
+        limits
+    }
+
+    fn ratio_limit(&self, compressed_bytes: u64) -> u64 {
+        compressed_bytes
+            .saturating_mul(self.max_ratio)
+            .max(MIN_RATIO_ALLOWANCE_BYTES)
+    }
+}
+
 #[derive(Default)]
 struct ExtractBudget {
+    limits: ExtractLimits,
     entries: usize,
     total_bytes: u64,
     /// Maximum expanded bytes implied by the compression ratio, when the
@@ -54,28 +114,24 @@ struct ExtractBudget {
     ratio_limit_bytes: Option<u64>,
 }
 
-fn ratio_limit(compressed_bytes: u64) -> u64 {
-    compressed_bytes
-        .saturating_mul(MAX_EXTRACT_RATIO)
-        .max(MIN_RATIO_ALLOWANCE_BYTES)
-}
-
 impl ExtractBudget {
     fn count_entry(&mut self) -> io::Result<()> {
         self.entries = self.entries.checked_add(1).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "archive entry count overflow")
         })?;
-        if self.entries > MAX_EXTRACT_ENTRIES {
+        if self.entries > self.limits.max_entries {
             return Err(invalid(format!(
-                "archive exceeds the maximum of {MAX_EXTRACT_ENTRIES} entries"
+                "archive exceeds the maximum of {} entries",
+                self.limits.max_entries
             )));
         }
         Ok(())
     }
 
-    fn with_compressed(compressed_bytes: u64) -> Self {
+    fn with_compressed(compressed_bytes: u64, limits: ExtractLimits) -> Self {
         Self {
-            ratio_limit_bytes: Some(ratio_limit(compressed_bytes)),
+            ratio_limit_bytes: Some(limits.ratio_limit(compressed_bytes)),
+            limits,
             ..Self::default()
         }
     }
@@ -84,16 +140,17 @@ impl ExtractBudget {
         self.total_bytes = self.total_bytes.checked_add(bytes).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "archive expanded size overflow")
         })?;
-        if self.total_bytes > MAX_EXTRACT_TOTAL_BYTES {
+        if self.total_bytes > self.limits.max_total_bytes {
             return Err(invalid(format!(
                 "archive exceeds the maximum expanded size of {} bytes",
-                MAX_EXTRACT_TOTAL_BYTES
+                self.limits.max_total_bytes
             )));
         }
         if let Some(limit) = self.ratio_limit_bytes {
             if self.total_bytes > limit {
                 return Err(invalid(format!(
-                    "archive exceeds the maximum compression ratio of {MAX_EXTRACT_RATIO}:1"
+                    "archive exceeds the maximum compression ratio of {}:1",
+                    self.limits.max_ratio
                 )));
             }
         }
@@ -101,21 +158,26 @@ impl ExtractBudget {
     }
 }
 
-fn check_entry_size(declared: u64) -> io::Result<()> {
-    if declared > MAX_EXTRACT_ENTRY_BYTES {
+fn check_entry_size(declared: u64, limits: &ExtractLimits) -> io::Result<()> {
+    if declared > limits.max_entry_bytes {
         return Err(invalid(format!(
             "archive entry exceeds the maximum entry size of {} bytes",
-            MAX_EXTRACT_ENTRY_BYTES
+            limits.max_entry_bytes
         )));
     }
     Ok(())
 }
 
-fn check_compression_ratios(_sizes: &[u64], expanded: u64, compressed: u64) -> io::Result<()> {
+fn check_compression_ratios(
+    expanded: u64,
+    compressed: u64,
+    limits: &ExtractLimits,
+) -> io::Result<()> {
     if compressed > 0 {
-        if expanded > ratio_limit(compressed) {
+        if expanded > limits.ratio_limit(compressed) {
             return Err(invalid(format!(
-                "archive exceeds the maximum compression ratio of {MAX_EXTRACT_RATIO}:1"
+                "archive exceeds the maximum compression ratio of {}:1",
+                limits.max_ratio
             )));
         }
     } else if expanded > MIN_RATIO_ALLOWANCE_BYTES {
@@ -144,10 +206,10 @@ fn copy_entry_capped<R: Read, W: Write>(
         written = written
             .checked_add(read)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "entry size overflow"))?;
-        if written > MAX_EXTRACT_ENTRY_BYTES {
+        if written > budget.limits.max_entry_bytes {
             return Err(invalid(format!(
                 "archive entry exceeds the maximum entry size of {} bytes",
-                MAX_EXTRACT_ENTRY_BYTES
+                budget.limits.max_entry_bytes
             )));
         }
         *entry_bytes = written;
@@ -783,13 +845,15 @@ fn extract_zip(
     archive: &Path,
     staging: &Path,
     compressed_bytes: u64,
+    limits: &ExtractLimits,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<()> {
     let mut zip =
         zip::ZipArchive::new(BufReader::new(File::open(archive)?)).map_err(io::Error::from)?;
-    if zip.len() > MAX_EXTRACT_ENTRIES {
+    if zip.len() > limits.max_entries {
         return Err(invalid(format!(
-            "archive exceeds the maximum of {MAX_EXTRACT_ENTRIES} entries"
+            "archive exceeds the maximum of {} entries",
+            limits.max_entries
         )));
     }
     let declared_sizes: Vec<u64> = (0..zip.len())
@@ -802,14 +866,14 @@ fn extract_zip(
     let total: u64 = declared_sizes.iter().copied().sum();
     // Declared sizes are never trusted, but a manifest that already
     // busts the caps or ratio is rejected before writing anything.
-    if total > MAX_EXTRACT_TOTAL_BYTES {
+    if total > limits.max_total_bytes {
         return Err(invalid(format!(
             "archive exceeds the maximum expanded size of {} bytes",
-            MAX_EXTRACT_TOTAL_BYTES
+            limits.max_total_bytes
         )));
     }
-    check_compression_ratios(&declared_sizes, total, compressed_bytes)?;
-    let mut budget = ExtractBudget::with_compressed(compressed_bytes);
+    check_compression_ratios(total, compressed_bytes, limits)?;
+    let mut budget = ExtractBudget::with_compressed(compressed_bytes, *limits);
     let mut done = 0u64;
     for (index, &declared_size) in declared_sizes.iter().enumerate() {
         let mut entry = zip.by_index(index).map_err(io::Error::from)?;
@@ -820,7 +884,7 @@ fn extract_zip(
             .ok_or_else(|| invalid(format!("unsafe path in archive: {raw_name}")))?;
         ensure_no_symlink_ancestors(staging, &relative)?;
         budget.count_entry()?;
-        check_entry_size(declared_size)?;
+        check_entry_size(declared_size, limits)?;
         let output = staging.join(&relative);
 
         if entry.is_dir() {
@@ -858,11 +922,7 @@ fn extract_zip(
             fs::set_permissions(&output, fs::Permissions::from_mode(mode & 0o777))?;
         }
     }
-    check_compression_ratios(
-        &declared_sizes,
-        budget.total_bytes,
-        fs::metadata(archive)?.len(),
-    )?;
+    check_compression_ratios(budget.total_bytes, fs::metadata(archive)?.len(), limits)?;
     verify_extracted_total(staging, budget.total_bytes)?;
     Ok(())
 }
@@ -871,12 +931,13 @@ fn extract_tar<R: Read>(
     reader: R,
     staging: &Path,
     compressed_bytes: u64,
+    limits: &ExtractLimits,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<()> {
     let mut archive = tar::Archive::new(reader);
     archive.set_preserve_permissions(false);
     archive.set_unpack_xattrs(false);
-    let mut budget = ExtractBudget::with_compressed(compressed_bytes);
+    let mut budget = ExtractBudget::with_compressed(compressed_bytes, *limits);
     let mut done = 0u64;
     let mut declared_sizes = Vec::new();
     for entry in archive.entries()? {
@@ -884,7 +945,7 @@ fn extract_tar<R: Read>(
         budget.count_entry()?;
         let raw_name = entry.path()?.into_owned();
         let entry_size = entry.header().size().unwrap_or(0);
-        check_entry_size(entry_size)?;
+        check_entry_size(entry_size, limits)?;
         declared_sizes.push(entry_size);
         let relative = safe_relative(&raw_name)
             .ok_or_else(|| invalid(format!("unsafe path in archive: {}", raw_name.display())))?;
@@ -963,7 +1024,7 @@ fn extract_tar<R: Read>(
                 }
                 fs::hard_link(&target_path, &output)?;
                 let linked_size = target_meta.len();
-                check_entry_size(linked_size)?;
+                check_entry_size(linked_size, limits)?;
                 budget.add_bytes(linked_size)?;
                 done = done.saturating_add(linked_size);
             }
@@ -987,15 +1048,16 @@ fn extract_7z(
     archive: &Path,
     staging: &Path,
     compressed_bytes: u64,
+    limits: &ExtractLimits,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<()> {
-    let mut budget = ExtractBudget::with_compressed(compressed_bytes);
+    let mut budget = ExtractBudget::with_compressed(compressed_bytes, *limits);
     let mut done = 0u64;
     let mut declared_sizes = Vec::new();
     sevenz_rust::decompress_file_with_extract_fn(archive, staging, |entry, reader, _dest| {
         budget.count_entry().map_err(sevenz_rust::Error::io)?;
         let declared_size = entry.size();
-        check_entry_size(declared_size).map_err(sevenz_rust::Error::io)?;
+        check_entry_size(declared_size, limits).map_err(sevenz_rust::Error::io)?;
         declared_sizes.push(declared_size);
         let raw_name = entry.name().to_owned();
         let relative = safe_relative(Path::new(&raw_name)).ok_or_else(|| {
@@ -1030,11 +1092,7 @@ fn extract_7z(
         Ok(true)
     })
     .map_err(sevenz_error)?;
-    check_compression_ratios(
-        &declared_sizes,
-        budget.total_bytes,
-        fs::metadata(archive)?.len(),
-    )?;
+    check_compression_ratios(budget.total_bytes, fs::metadata(archive)?.len(), limits)?;
     verify_extracted_total(staging, budget.total_bytes)?;
     Ok(())
 }
@@ -1043,7 +1101,11 @@ fn extract_7z(
 /// external tool writes unsupervised, so before the staging tree is
 /// published verify entry/total caps, the compression ratio, and that no
 /// created symlink is absolute or escapes the staging root.
-fn verify_external_tree(staging: &Path, compressed_bytes: u64) -> io::Result<()> {
+fn verify_external_tree(
+    staging: &Path,
+    compressed_bytes: u64,
+    limits: &ExtractLimits,
+) -> io::Result<()> {
     let mut total = 0u64;
     let mut entries = 0usize;
     let mut stack = vec![staging.to_path_buf()];
@@ -1051,9 +1113,10 @@ fn verify_external_tree(staging: &Path, compressed_bytes: u64) -> io::Result<()>
         let metadata = fs::symlink_metadata(&path)?;
         if path != staging {
             entries += 1;
-            if entries > MAX_EXTRACT_ENTRIES {
+            if entries > limits.max_entries {
                 return Err(invalid(format!(
-                    "archive exceeds the maximum of {MAX_EXTRACT_ENTRIES} entries"
+                    "archive exceeds the maximum of {} entries",
+                    limits.max_entries
                 )));
             }
         }
@@ -1069,19 +1132,19 @@ fn verify_external_tree(staging: &Path, compressed_bytes: u64) -> io::Result<()>
             total = total.checked_add(metadata.len()).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidData, "extracted size overflow")
             })?;
-            if metadata.len() > MAX_EXTRACT_ENTRY_BYTES {
+            if metadata.len() > limits.max_entry_bytes {
                 return Err(invalid(format!(
                     "archive entry exceeds the maximum entry size of {} bytes",
-                    MAX_EXTRACT_ENTRY_BYTES
+                    limits.max_entry_bytes
                 )));
             }
         }
     }
-    check_compression_ratios(&[], total, compressed_bytes)?;
-    if total > MAX_EXTRACT_TOTAL_BYTES {
+    check_compression_ratios(total, compressed_bytes, limits)?;
+    if total > limits.max_total_bytes {
         return Err(invalid(format!(
             "archive exceeds the maximum expanded size of {} bytes",
-            MAX_EXTRACT_TOTAL_BYTES
+            limits.max_total_bytes
         )));
     }
     Ok(())
@@ -1094,6 +1157,7 @@ fn verify_external_tree(staging: &Path, compressed_bytes: u64) -> io::Result<()>
 fn extract_rar(
     archive: &Path,
     staging: &Path,
+    limits: &ExtractLimits,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<()> {
     // External tools report nothing while running; at least show the
@@ -1227,7 +1291,7 @@ fn extract_rar(
         }
         let extracted = run(program, extract_args)?;
         if extracted.status.success() {
-            verify_external_tree(staging, fs::metadata(archive)?.len())?;
+            verify_external_tree(staging, fs::metadata(archive)?.len(), limits)?;
             return Ok(());
         }
         let message = String::from_utf8_lossy(&extracted.stderr).trim().to_owned();
@@ -1266,6 +1330,31 @@ pub fn extract(archive: &Path, destination_dir: &Path) -> io::Result<PathBuf> {
 pub fn extract_with_progress(
     archive: &Path,
     destination_dir: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>, &str),
+) -> io::Result<PathBuf> {
+    extract_inner(
+        archive,
+        destination_dir,
+        &ExtractLimits::from_env(),
+        progress,
+    )
+}
+
+/// Like [`extract_with_progress`] but with explicit extraction limits
+/// instead of the defaults/environment overrides.
+pub fn extract_with_limits(
+    archive: &Path,
+    destination_dir: &Path,
+    limits: &ExtractLimits,
+    progress: &mut dyn FnMut(u64, Option<u64>, &str),
+) -> io::Result<PathBuf> {
+    extract_inner(archive, destination_dir, limits, progress)
+}
+
+fn extract_inner(
+    archive: &Path,
+    destination_dir: &Path,
+    limits: &ExtractLimits,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<PathBuf> {
     let format = ArchiveFormat::detect(archive)?
@@ -1316,7 +1405,7 @@ pub fn extract_with_progress(
         match format {
             ArchiveFormat::Zip => {
                 let size = fs::metadata(archive)?.len();
-                extract_zip(archive, &staging, size, progress)?;
+                extract_zip(archive, &staging, size, limits, progress)?;
             }
             ArchiveFormat::Tar => {
                 let size = fs::metadata(archive)?.len();
@@ -1324,6 +1413,7 @@ pub fn extract_with_progress(
                     BufReader::new(File::open(archive)?),
                     &staging,
                     size,
+                    limits,
                     progress,
                 )?;
             }
@@ -1333,15 +1423,16 @@ pub fn extract_with_progress(
                     GzDecoder::new(BufReader::new(File::open(archive)?)),
                     &staging,
                     size,
+                    limits,
                     progress,
                 )?;
             }
             ArchiveFormat::SevenZ => {
                 let size = fs::metadata(archive)?.len();
-                extract_7z(archive, &staging, size, progress)?;
+                extract_7z(archive, &staging, size, limits, progress)?;
             }
             ArchiveFormat::Rar => {
-                extract_rar(archive, &staging, progress)?;
+                extract_rar(archive, &staging, limits, progress)?;
             }
         }
 
@@ -1520,20 +1611,57 @@ mod tests {
         }
         assert!(budget.count_entry().is_err());
 
-        assert!(check_entry_size(MAX_EXTRACT_ENTRY_BYTES).is_ok());
-        assert!(check_entry_size(MAX_EXTRACT_ENTRY_BYTES + 1).is_err());
+        let limits = ExtractLimits::default();
+        assert!(check_entry_size(MAX_EXTRACT_ENTRY_BYTES, &limits).is_ok());
+        assert!(check_entry_size(MAX_EXTRACT_ENTRY_BYTES + 1, &limits).is_err());
 
-        assert!(check_compression_ratios(&[100], 100, 10).is_ok());
-        assert!(check_compression_ratios(&[10_000], 10_000, 1).is_ok()); // under the 1 MiB floor
-        assert!(check_compression_ratios(&[0], 0, 0).is_ok());
-        assert!(check_compression_ratios(&[1], 1, 0).is_ok()); // under the floor
+        assert!(check_compression_ratios(100, 10, &limits).is_ok());
+        assert!(check_compression_ratios(10_000, 1, &limits).is_ok()); // under the 1 MiB floor
+        assert!(check_compression_ratios(0, 0, &limits).is_ok());
+        assert!(check_compression_ratios(1, 0, &limits).is_ok()); // under the floor
         let bomb_expanded = MAX_EXTRACT_TOTAL_BYTES / 2;
-        assert!(check_compression_ratios(&[], bomb_expanded, 1024).is_err());
+        assert!(check_compression_ratios(bomb_expanded, 1024, &limits).is_err());
 
         // The ratio guard fires inside add_bytes, i.e. during extraction.
-        let mut guarded = ExtractBudget::with_compressed(1024);
-        assert!(guarded.add_bytes(ratio_limit(1024)).is_ok());
+        let mut guarded = ExtractBudget::with_compressed(1024, limits);
+        assert!(guarded.add_bytes(limits.ratio_limit(1024)).is_ok());
         assert!(guarded.add_bytes(1).is_err());
+    }
+
+    #[test]
+    fn extract_limits_env_overrides_and_fallbacks() {
+        let get = |name: &str| -> Option<String> {
+            match name {
+                "PCMANFM_RS_EXTRACT_MAX_TOTAL_BYTES" => Some("12345".into()),
+                "PCMANFM_RS_EXTRACT_MAX_RATIO" => Some("7".into()),
+                "PCMANFM_RS_EXTRACT_MAX_ENTRIES" => Some("not-a-number".into()),
+                "PCMANFM_RS_EXTRACT_MAX_ENTRY_BYTES" => Some("0".into()),
+                _ => None,
+            }
+        };
+        let limits = ExtractLimits::from_env_with(get);
+        assert_eq!(limits.max_total_bytes, 12345);
+        assert_eq!(limits.max_ratio, 7);
+        // Invalid and zero values keep the defaults.
+        assert_eq!(limits.max_entries, MAX_EXTRACT_ENTRIES);
+        assert_eq!(limits.max_entry_bytes, MAX_EXTRACT_ENTRY_BYTES);
+    }
+
+    #[test]
+    fn custom_limits_reject_oversized_extraction() {
+        let root = temp_dir("limits");
+        fs::write(root.join("a.txt"), b"hello world hello").unwrap();
+        let archive = root.join("a.zip");
+        compress(&[root.join("a.txt")], &archive, ArchiveFormat::Zip).unwrap();
+        let out = temp_dir("limits-out");
+        let strict = ExtractLimits {
+            max_total_bytes: 4,
+            ..ExtractLimits::default()
+        };
+        assert!(extract_with_limits(&archive, &out, &strict, &mut |_, _, _| {}).is_err());
+        assert!(extract(&archive, &out).is_ok());
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(out);
     }
 
     #[test]

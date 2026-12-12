@@ -2,7 +2,7 @@
 
 use std::{cell::Cell, fs, path::Path, rc::Rc};
 
-use gtk::{glib, prelude::*, Align, ApplicationWindow, DialogFlags, Label, ResponseType};
+use gtk::{prelude::*, Align, ApplicationWindow, DialogFlags, Label, ResponseType};
 
 use crate::{
     dialogs::show_error,
@@ -83,17 +83,16 @@ pub fn show_properties(parent: &ApplicationWindow, path: &Path) {
                     // thread and fill the rows in when the result arrives.
                     let size_label = add_property_row(&content, "Size: Calculating…");
                     let items_label = add_property_row(&content, "Items: Calculating…");
-                    #[allow(deprecated)]
-                    let (sender, receiver) = glib::MainContext::channel(glib::Priority::DEFAULT);
-                    receiver.attach(None, move |total: FolderSize| {
+                    let (sender, receiver) = async_channel::unbounded();
+                    crate::ui::spawn_forwarder(receiver, move |total: FolderSize| {
                         size_label
                             .set_text(&format!("Size: {}", format_size_detailed(total.bytes)));
                         items_label.set_text(&format!("Items: {}", total.items));
-                        glib::ControlFlow::Break
+                        false
                     });
                     let target = path.to_path_buf();
                     thread::spawn(move || {
-                        let _ = sender.send(folder_size(&target));
+                        let _ = sender.send_blocking(folder_size(&target));
                     });
                 }
             } else {

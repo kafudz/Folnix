@@ -382,7 +382,9 @@ impl IpcServer {
                     .name("pcmanfm-rs-ipc-client".into())
                     .spawn(move || loop {
                         let job = {
-                            let guard = queue.lock().unwrap();
+                            // Recover a poisoned lock instead of killing
+                            // every worker after one panic.
+                            let guard = queue.lock().unwrap_or_else(|e| e.into_inner());
                             guard.recv()
                         };
                         let Ok(stream) = job else { break };

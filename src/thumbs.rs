@@ -1,12 +1,52 @@
 //! Image thumbnail detection and external-converter fallback.
 
 use std::{
-    fs,
-    path::Path,
+    fs, io,
+    os::unix::fs::{DirBuilderExt, MetadataExt},
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use gtk::gdk_pixbuf;
+
+/// Private per-process directory for converter scratch files:
+/// `$TMPDIR/.pcmanfm-rs-thumbs-<pid>-<stamp>` created with mode 0700.
+/// Scratch files in the shared temp dir under guessable names would let
+/// another local user pre-plant a symlink at the output path and trick a
+/// converter (or the pixbuf loader) into following it; a 0700 directory
+/// only we can enter removes that whole class.
+fn private_thumb_dir() -> io::Result<PathBuf> {
+    for attempt in 0..100u32 {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            ".pcmanfm-rs-thumbs-{}-{stamp}-{attempt}",
+            std::process::id()
+        ));
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                let metadata = fs::symlink_metadata(&dir)?;
+                if !metadata.file_type().is_symlink()
+                    && metadata.is_dir()
+                    && metadata.mode() & 0o777 == 0o700
+                {
+                    return Ok(dir);
+                }
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate a private thumbnail directory",
+    ))
+}
 
 pub fn convert_thumbnail(path: &Path, px: i32) -> Option<gdk_pixbuf::Pixbuf> {
     use std::process::{Command, Stdio};
@@ -16,14 +56,10 @@ pub fn convert_thumbnail(path: &Path, px: i32) -> Option<gdk_pixbuf::Pixbuf> {
         .and_then(|ext| ext.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = std::env::temp_dir().join(format!(
-        "pcmanfm-rs-thumb-{}-{stamp}.png",
-        std::process::id()
-    ));
+    let tmp = match private_thumb_dir() {
+        Ok(dir) => dir.join("thumb.png"),
+        Err(_) => return None,
+    };
 
     let mut attempts: Vec<Command> = Vec::new();
     if matches!(
@@ -113,4 +149,34 @@ pub fn is_image(path: &Path) -> bool {
             | "avif"
             | "avifs"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_detection_covers_expected_extensions() {
+        for name in ["a.png", "b.JPG", "c.webp", "d.heic", "e.tiff", "f.svg"] {
+            assert!(is_image(Path::new(name)), "{name}");
+        }
+        for name in ["a.txt", "noext", "archive.tar.gz", "photo.png.exe"] {
+            assert!(!is_image(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn thumbnail_dir_is_private() {
+        let dir = private_thumb_dir().unwrap();
+        let metadata = fs::symlink_metadata(&dir).unwrap();
+        assert!(metadata.is_dir());
+        assert!(!metadata.file_type().is_symlink());
+        assert_eq!(metadata.mode() & 0o777, 0o700);
+        assert!(dir
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".pcmanfm-rs-thumbs-"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

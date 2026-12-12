@@ -7,6 +7,11 @@ steps:
       - cargo fmt --check
       - cargo test --all-targets
       - cargo clippy --all-targets -- -D warnings
+  - name: msrv
+    image: rust:1.88-bookworm
+    commands:
+      - apt-get update && apt-get install -y --no-install-recommends libgtk-3-dev pkg-config
+      - cargo test --all-targets
 when:
   branch: main
   event: [push, pull_request]

@@ -1,0 +1,310 @@
+//! File operations from a tab: compress/extract, drops to disk, background operations.
+
+use super::*;
+
+impl BrowserPage {
+    /// Compress the current selection into a new archive in the current folder.
+    pub(crate) fn compress_selection(&self, format: ArchiveFormat) {
+        let sources = self.selected_paths();
+        if sources.is_empty() {
+            return;
+        }
+        let directory = self.path.borrow().clone();
+        let destination = match archive::default_archive_path(&directory, &sources, format) {
+            Ok(path) => path,
+            Err(error) => {
+                crate::dialogs::show_error(
+                    Some(&self.window),
+                    &format!("Cannot compress: {error}"),
+                );
+                return;
+            }
+        };
+        let name = destination
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let total_bytes: u64 = sources
+            .iter()
+            .map(|source| crate::format::transfer_source_bytes(source))
+            .sum();
+        self.spawn_operation_with_progress("Compressing", move |progress| {
+            archive::compress_with_progress(
+                &sources,
+                &destination,
+                format,
+                &mut |done, _total, entry| progress(done, Some(total_bytes), entry),
+            )
+            .map(|_| format!("Created {name}"))
+            .map_err(|error| format!("Compression failed: {error}"))
+        });
+    }
+
+    /// Extract the selected archive, either next to it or into a chosen folder.
+    pub(crate) fn extract_selection(&self, choose_folder: bool) {
+        let paths = self.selected_paths();
+        let [archive_path] = paths.as_slice() else {
+            return;
+        };
+        let archive_path = archive_path.clone();
+        let mut destination = self.path.borrow().clone();
+        if choose_folder {
+            let dialog = gtk::FileChooserNative::new(
+                Some("Extract to…"),
+                Some(&self.window),
+                gtk::FileChooserAction::SelectFolder,
+                Some("Extract"),
+                Some("Cancel"),
+            );
+            let _ = dialog.set_current_folder(&destination);
+            if dialog.run() != gtk::ResponseType::Accept {
+                return;
+            }
+            match dialog.filename() {
+                Some(chosen) => destination = chosen,
+                None => return,
+            }
+        }
+        self.spawn_operation_with_progress("Extracting", move |progress| {
+            archive::extract_with_progress(
+                &archive_path,
+                &destination,
+                &mut |done, total, entry| progress(done, total, entry),
+            )
+            .map(|path| format!("Extracted to {}", path.display()))
+            .map_err(|error| format!("Extraction failed: {error}"))
+        });
+    }
+
+    pub(crate) fn drop_paths(&self, destination: PathBuf, paths: Vec<PathBuf>, copy: bool) {
+        if paths.is_empty() {
+            return;
+        }
+        if !destination.is_dir() {
+            crate::dialogs::show_error(
+                Some(&self.window),
+                &format!("{} is not a folder", destination.display()),
+            );
+            return;
+        }
+
+        let trash = TrashContext::default();
+        if trash.is_files_dir(&destination) {
+            self.spawn_operation("Moving to Trash…", move || {
+                let mut count = 0usize;
+                for path in paths {
+                    trash.trash(&path).map_err(|error| error.to_string())?;
+                    count += 1;
+                }
+                Ok(format!("{count} item(s) moved to Trash"))
+            });
+            return;
+        }
+
+        // Between different devices (local disk vs USB drive, PC vs phone)
+        // a drag copies instead of moving: the source stays put, matching
+        // other file managers. Same-device drops keep move semantics.
+        let copy = copy
+            || paths
+                .iter()
+                .any(|source| crate::transfer::cross_device(source, &destination));
+
+        // Plan on the UI thread so the conflict prompt can run before any
+        // worker starts touching the filesystem. The worker only receives the
+        // resulting transfer list.
+        let mut transfers = match crate::transfer::plan_drop(&destination, paths, copy) {
+            Ok(transfers) => transfers,
+            Err(error) => {
+                crate::dialogs::show_error(Some(&self.window), &error);
+                return;
+            }
+        };
+        if transfers.is_empty() {
+            return;
+        }
+
+        let conflicts: Vec<PathBuf> = transfers
+            .iter()
+            .filter(|transfer| transfer.exists)
+            .map(|transfer| transfer.target.clone())
+            .collect();
+        if !conflicts.is_empty() {
+            match crate::dialogs::ask_replace_conflicts(&self.window, &conflicts) {
+                crate::dialogs::ConflictChoice::Cancel => return,
+                crate::dialogs::ConflictChoice::Skip => {
+                    transfers.retain(|transfer| !transfer.exists)
+                }
+                crate::dialogs::ConflictChoice::Replace => {
+                    for transfer in &mut transfers {
+                        transfer.replace = transfer.exists;
+                    }
+                }
+            }
+        }
+        if transfers.is_empty() {
+            return;
+        }
+
+        let total_bytes: u64 = transfers
+            .iter()
+            .map(|transfer| crate::format::transfer_source_bytes(&transfer.source))
+            .sum();
+        self.spawn_operation_with_progress(
+            if copy { "Copying" } else { "Moving" },
+            move |progress| {
+                let mut done = 0u64;
+                let mut count = 0usize;
+                for transfer in transfers {
+                    let policy = if transfer.replace {
+                        ExistingTarget::Replace
+                    } else {
+                        ExistingTarget::Refuse
+                    };
+                    let display = transfer
+                        .source
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| transfer.target.to_string_lossy().into_owned());
+                    progress(done, Some(total_bytes), &display);
+                    if copy {
+                        ops::copy_path_with_progress(
+                            &transfer.source,
+                            &transfer.target,
+                            policy,
+                            &mut |bytes| {
+                                done += bytes;
+                                progress(done, Some(total_bytes), &display);
+                            },
+                        )
+                        .map_err(|error| error.to_string())?;
+                    } else {
+                        ops::move_path_with_progress(
+                            &transfer.source,
+                            &transfer.target,
+                            policy,
+                            &mut |bytes| {
+                                done += bytes;
+                                progress(done, Some(total_bytes), &display);
+                            },
+                        )
+                        .map_err(|error| error.to_string())?;
+                    }
+                    count += 1;
+                }
+                Ok(if copy {
+                    format!("{count} item(s) copied")
+                } else {
+                    format!("{count} item(s) moved")
+                })
+            },
+        );
+    }
+
+    pub(crate) fn spawn_operation<F>(&self, label: &str, operation: F)
+    where
+        F: FnOnce() -> Result<String, String> + Send + 'static,
+    {
+        self.set_status(label);
+        let page = self.clone();
+        let (sender, receiver) = async_channel::unbounded();
+        spawn_forwarder(receiver, move |result: Result<String, String>| {
+            match result {
+                Ok(message) => {
+                    page.set_status(&message);
+                    page.reload();
+                    // Trash contents may have changed, so refresh the sidebar
+                    // icon between its empty and full variants.
+                    if let Some(main) = page.main_window() {
+                        main.rebuild_sidebar();
+                    }
+                }
+                Err(error) => {
+                    page.set_status("Operation failed");
+                    crate::dialogs::show_error(Some(&page.window), &error);
+                }
+            }
+            false
+        });
+        thread::spawn(move || {
+            let _ = sender.send_blocking(operation());
+        });
+    }
+
+    /// Like [`Self::spawn_operation`], but the worker reports byte progress
+    /// (cumulative done bytes + current item name) so the status bar can
+    /// show a live transfer percentage. Reports are throttled to at most
+    /// one per MiB (plus one per item change).
+    pub(crate) fn spawn_operation_with_progress<F>(&self, label: &str, operation: F)
+    where
+        F: FnOnce(&(dyn Fn(u64, Option<u64>, &str) + Send + Sync)) -> Result<String, String>
+            + Send
+            + 'static,
+    {
+        self.show_transfer(label, "", Some(0.0));
+        let page = self.clone();
+        let label = label.to_owned();
+        let (sender, receiver) = async_channel::unbounded();
+        spawn_forwarder(
+            receiver,
+            move |event: crate::transfer::TransferEvent| match event {
+                crate::transfer::TransferEvent::Progress(done, total, name) => {
+                    let (detail, fraction) = match total {
+                        Some(total) if total > 0 => {
+                            let fraction = done as f64 / total as f64;
+                            (
+                                format!("{name} — {:.0}%", (fraction * 100.0).clamp(0.0, 100.0)),
+                                Some(fraction),
+                            )
+                        }
+                        _ if done > 0 => (
+                            format!("{name} ({})", crate::format::format_size(done)),
+                            None,
+                        ),
+                        _ => (format!("{name}…"), None),
+                    };
+                    page.show_transfer(&label, &detail, fraction);
+                    true
+                }
+                crate::transfer::TransferEvent::Done(result) => {
+                    page.hide_transfer();
+                    match result {
+                        Ok(message) => {
+                            page.set_status(&message);
+                            page.reload();
+                            if let Some(main) = page.main_window() {
+                                main.rebuild_sidebar();
+                            }
+                        }
+                        Err(error) => {
+                            page.set_status("Operation failed");
+                            crate::dialogs::show_error(Some(&page.window), &error);
+                        }
+                    }
+                    false
+                }
+            },
+        );
+        thread::spawn(move || {
+            let last = std::sync::Arc::new(std::sync::Mutex::new((0u64, String::new())));
+            let progress = {
+                let sender = sender.clone();
+                let last = std::sync::Arc::clone(&last);
+                move |done: u64, total: Option<u64>, name: &str| {
+                    let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+                    let advanced = done >= last.0.saturating_add(1024 * 1024)
+                        || total.is_some_and(|total| done >= total);
+                    if name != last.1 || advanced {
+                        *last = (done, name.to_owned());
+                        let _ = sender.send_blocking(crate::transfer::TransferEvent::Progress(
+                            done,
+                            total,
+                            name.to_owned(),
+                        ));
+                    }
+                }
+            };
+            let result = operation(&progress);
+            let _ = sender.send_blocking(crate::transfer::TransferEvent::Done(result));
+        });
+    }
+}

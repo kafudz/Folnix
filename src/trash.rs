@@ -380,7 +380,17 @@ fn current_uid() -> u32 {
                     io::Error::new(io::ErrorKind::NotFound, "home directory unavailable")
                 })
         })
-        .unwrap_or(0)
+        .unwrap_or_else(|_| {
+            // Falling back to uid 0 (root) would make per-volume trash
+            // paths wrong, but silently. Warn once so it is visible.
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                eprintln!(
+                    "pcmanfm-rs: warning: could not determine current uid                      (no /proc/self or home metadata); trash paths may be wrong"
+                );
+            });
+            0
+        })
 }
 
 fn find_topdir(path: &Path) -> io::Result<PathBuf> {

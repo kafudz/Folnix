@@ -6,8 +6,6 @@
 //! are inserted into the view in small idle batches so opening a 100k-entry
 //! directory does not freeze the toolkit.
 
-#![allow(deprecated)] // glib 0.18's std-only channel is still the least intrusive option here.
-
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -217,6 +215,26 @@ fn install_css() {
     }
 }
 
+/// Forward events from a background thread into the GTK main loop.
+///
+/// Replaces the deprecated `glib::MainContext::channel` (scheduled for
+/// removal in gtk-rs): the worker sends on a standard async-channel and
+/// this helper drives the receiver with `spawn_future_local`. `on_event`
+/// returns `false` to stop forwarding (one-shot results) or `true` to
+/// keep going (progress streams, IPC requests).
+pub(crate) fn spawn_forwarder<T: Send + 'static>(
+    receiver: async_channel::Receiver<T>,
+    mut on_event: impl FnMut(T) -> bool + 'static,
+) {
+    glib::spawn_future_local(async move {
+        while let Ok(value) = receiver.recv().await {
+            if !on_event(value) {
+                break;
+            }
+        }
+    });
+}
+
 #[derive(Clone, Default)]
 struct ClipboardState {
     paths: Vec<PathBuf>,
@@ -273,16 +291,16 @@ impl AppState {
         if self.ipc_server.borrow().is_some() {
             return true;
         }
-        let (sender, receiver) = glib::MainContext::channel(glib::Priority::DEFAULT);
+        let (sender, receiver) = async_channel::unbounded();
         let state = self.clone();
-        receiver.attach(None, move |request: IpcRequest| {
+        spawn_forwarder(receiver, move |request: IpcRequest| {
             dispatch_ipc_request(&state, request);
-            glib::ControlFlow::Continue
+            true
         });
         match IpcServer::bind(
             ipc::socket_path_for(std::process::id(), self.ipc_primary),
             move |request| {
-                let _ = sender.send(request);
+                let _ = sender.send_blocking(request);
             },
         ) {
             Ok(server) => {
