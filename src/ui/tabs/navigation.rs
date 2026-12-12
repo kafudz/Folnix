@@ -14,6 +14,19 @@ pub(super) fn history_push(history: &mut Vec<PathBuf>, index: &mut usize, target
     *index = history.len().saturating_sub(1);
 }
 
+/// Pure sensitivity decision for the Back/Forward/Up toolbar buttons:
+/// `(back, forward, up)` enabled flags for a history position.
+pub(super) fn nav_sensitivity(
+    index: usize,
+    history_len: usize,
+    current: &Path,
+) -> (bool, bool, bool) {
+    let back = index > 0;
+    let forward = index + 1 < history_len;
+    let up = current.parent().is_some() && current != Path::new("/");
+    (back, forward, up)
+}
+
 /// Pure back/forward step: the new index and entry for `delta` (-1/+1),
 /// or `None` at the ends of history.
 pub(super) fn history_step(
@@ -64,6 +77,14 @@ impl BrowserPage {
             let mut index = self.history_index.get();
             history_push(&mut history, &mut index, target.clone());
             self.history_index.set(index);
+        }
+        // Refresh Back/Forward/Up sensitivity on every navigation. This
+        // used to happen only on tab switch, leaving the buttons stuck
+        // disabled after the first folder was opened.
+        if self.is_active.get() {
+            if let Some(main) = self.main_window() {
+                main.update_navigation_buttons();
+            }
         }
         self.update_title();
         self.load_directory(target, generation);
@@ -348,11 +369,11 @@ impl MainWindow {
         };
         let history = page.history.borrow();
         let index = page.history_index.get();
-        self.back.set_sensitive(index > 0);
-        self.forward.set_sensitive(index + 1 < history.len());
         let current = page.path.borrow();
-        self.up
-            .set_sensitive(current.parent().is_some() && current.as_path() != Path::new("/"));
+        let (back, forward, up) = nav_sensitivity(index, history.len(), &current);
+        self.back.set_sensitive(back);
+        self.forward.set_sensitive(forward);
+        self.up.set_sensitive(up);
     }
 }
 
@@ -382,6 +403,27 @@ mod tests {
         history_push(&mut history, &mut index, PathBuf::from("/d"));
         assert_eq!(history, paths(&["/a", "/d"]));
         assert_eq!(index, 1);
+    }
+
+    #[test]
+    fn nav_sensitivity_tracks_history_position() {
+        // Single entry: neither direction available, Up available below /.
+        assert_eq!(
+            nav_sensitivity(0, 1, Path::new("/home/user")),
+            (false, false, true)
+        );
+        // End of a longer history: Back only.
+        assert_eq!(
+            nav_sensitivity(2, 3, Path::new("/home/user/docs")),
+            (true, false, true)
+        );
+        // Middle: both directions.
+        assert_eq!(
+            nav_sensitivity(1, 3, Path::new("/home/user/docs")),
+            (true, true, true)
+        );
+        // At the root nothing is available.
+        assert_eq!(nav_sensitivity(0, 1, Path::new("/")), (false, false, false));
     }
 
     #[test]
