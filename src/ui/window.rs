@@ -1,0 +1,752 @@
+//! Main window construction and signal wiring.
+
+use super::*;
+
+impl MainWindow {
+    pub(crate) fn new(state: AppState) -> Self {
+        let config = state.config.borrow();
+        let window = ApplicationWindow::builder()
+            .application(&state.app)
+            .title("PCManFM Rs")
+            .default_width(config.window_width)
+            .default_height(config.window_height)
+            .build();
+        if config.window_position_saved {
+            window.move_(config.window_x, config.window_y);
+        }
+        if config.window_maximized {
+            window.maximize();
+        }
+
+        let header = HeaderBar::new();
+        header.set_show_close_button(true);
+        // Only keep the close button: minimize and maximize are not useful
+        // for this single-window file manager.
+        header.set_decoration_layout(Some(":close"));
+        window.set_titlebar(Some(&header));
+
+        // The location entry takes the place of the window title so the
+        // address bar sits in the title area, browser-style.
+        let location = Entry::new();
+        location.set_widget_name("pcmanfm-rs-location");
+        location.set_icon_from_icon_name(EntryIconPosition::Primary, Some("folder"));
+        location.set_icon_tooltip_text(EntryIconPosition::Primary, Some("Current location"));
+        location.set_placeholder_text(Some("Location"));
+        location.set_width_chars(48);
+        location.set_hexpand(true);
+        header.set_custom_title(Some(&location));
+
+        let menu_button = toolbar_button("open-menu-symbolic", "Menu");
+        header.pack_start(&menu_button);
+
+        let back = toolbar_button("go-previous-symbolic", "Back (Alt+Left)");
+        let forward = toolbar_button("go-next-symbolic", "Forward (Alt+Right)");
+        let up = toolbar_button("go-up-symbolic", "Up (Alt+Up)");
+        header.pack_start(&back);
+        header.pack_start(&forward);
+        header.pack_start(&up);
+
+        let search_button = toolbar_button("edit-find-symbolic", "Find files (Ctrl+F)");
+        let search_entry = SearchEntry::new();
+        search_entry.set_widget_name("pcmanfm-rs-search");
+        search_entry.set_placeholder_text(Some("Search…"));
+        search_entry.set_width_chars(32);
+        let search_popover = gtk::Popover::new(Some(&search_button));
+        search_popover.set_position(gtk::PositionType::Bottom);
+        search_popover.add(&search_entry);
+        search_entry.show_all();
+        // Find Files sits with the navigation buttons, left of the
+        // address bar (instead of at the far right of the header).
+        header.pack_start(&search_button);
+
+        let sidebar_store = ListStore::new(&[
+            gdk_pixbuf::Pixbuf::static_type(),
+            glib::Type::STRING,
+            glib::Type::STRING,
+        ]);
+        let sidebar = TreeView::with_model(&sidebar_store);
+        sidebar.set_headers_visible(false);
+        sidebar.set_enable_search(false);
+        // TreeView only emits `row-activated` on a double-click by default,
+        // which made the Places panel feel dead.  Navigate on a single click.
+        sidebar.set_activate_on_single_click(true);
+        sidebar.set_hover_selection(false);
+        sidebar.set_can_focus(true);
+        sidebar.add_events(gdk::EventMask::BUTTON_PRESS_MASK | gdk::EventMask::BUTTON_RELEASE_MASK);
+        let sidebar_column = TreeViewColumn::new();
+        let sidebar_icon = CellRendererPixbuf::new();
+        glib::object::ObjectExt::set_property(&sidebar_icon, "xpad", 6u32);
+        glib::object::ObjectExt::set_property(&sidebar_icon, "ypad", 5u32);
+        gtk::prelude::CellLayoutExt::pack_start(&sidebar_column, &sidebar_icon, false);
+        gtk::prelude::CellLayoutExt::add_attribute(&sidebar_column, &sidebar_icon, "pixbuf", 0);
+        let sidebar_text = CellRendererText::new();
+        sidebar_text.set_ellipsize(pango::EllipsizeMode::End);
+        glib::object::ObjectExt::set_property(&sidebar_text, "xpad", 4u32);
+        glib::object::ObjectExt::set_property(&sidebar_text, "ypad", 5u32);
+        gtk::prelude::CellLayoutExt::pack_start(&sidebar_column, &sidebar_text, true);
+        gtk::prelude::CellLayoutExt::add_attribute(&sidebar_column, &sidebar_text, "text", 1);
+        sidebar.append_column(&sidebar_column);
+
+        let sidebar_scroll =
+            ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        sidebar_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        sidebar_scroll.set_shadow_type(ShadowType::None);
+        sidebar_scroll.add(&sidebar);
+        let sidebar_box = GtkBox::new(Orientation::Vertical, 0);
+        // Name the box (not the treeview) so the background spans the full
+        // height even when the treeview is shorter than the pane.
+        sidebar_box.set_widget_name("pcmanfm-rs-sidebar");
+        sidebar_box.pack_start(&sidebar_scroll, true, true, 0);
+
+        let notebook = Notebook::new();
+        notebook.set_scrollable(true);
+        notebook.set_show_border(false);
+        notebook.set_widget_name("pcmanfm-rs-notebook");
+
+        let pane = Paned::new(Orientation::Horizontal);
+        // The wide handle is the only visible divider: a themed separator
+        // spanning the full height, with a generous grab area.
+        pane.set_wide_handle(true);
+        pane.pack1(&sidebar_box, false, false);
+        pane.pack2(&notebook, true, false);
+        pane.set_position(config.side_pane_width);
+
+        let status = Label::new(Some("Ready"));
+        status.set_halign(Align::Start);
+        status.set_ellipsize(pango::EllipsizeMode::End);
+        status.set_widget_name("pcmanfm-rs-status");
+        let disk_status = Label::new(None);
+        disk_status.set_halign(Align::End);
+        disk_status.set_ellipsize(pango::EllipsizeMode::End);
+        disk_status.set_widget_name("pcmanfm-rs-disk-status");
+        disk_status.style_context().add_class("dim-label");
+        // Floating transfer indicator: a compact card overlaid at the
+        // bottom-right of the main pane while copy/paste/compress/extract
+        // operations run.
+        let transfer_title = Label::new(Some("Copying"));
+        transfer_title.set_halign(Align::Start);
+        let transfer_detail = Label::new(None);
+        transfer_detail.set_halign(Align::Start);
+        transfer_detail.set_ellipsize(pango::EllipsizeMode::End);
+        transfer_detail.set_max_width_chars(38);
+        transfer_detail.style_context().add_class("dim-label");
+        let transfer_bar = gtk::ProgressBar::new();
+        transfer_bar.set_show_text(false);
+        transfer_bar.set_size_request(260, -1);
+
+        let transfer_card = GtkBox::new(Orientation::Vertical, 6);
+        transfer_card.set_widget_name("pcmanfm-rs-transfer");
+        transfer_card.set_halign(Align::End);
+        transfer_card.set_valign(Align::End);
+        transfer_card.set_margin_end(12);
+        transfer_card.set_margin_bottom(12);
+        transfer_card.pack_start(&transfer_title, false, false, 0);
+        transfer_card.pack_start(&transfer_detail, false, false, 0);
+        transfer_card.pack_start(&transfer_bar, false, false, 0);
+        transfer_card.set_visible(false);
+
+        let overlay = gtk::Overlay::new();
+        overlay.add(&pane);
+        overlay.add_overlay(&transfer_card);
+
+        let status_bar = GtkBox::new(Orientation::Horizontal, 0);
+        status_bar.set_widget_name("pcmanfm-rs-statusbar");
+        status_bar.pack_start(&status, true, true, 0);
+        status_bar.pack_end(&disk_status, false, false, 0);
+
+        let content = GtkBox::new(Orientation::Vertical, 0);
+        content.pack_start(&overlay, true, true, 0);
+        content.pack_end(&status_bar, false, false, 0);
+        window.add(&content);
+        drop(config);
+
+        let main_window = Self {
+            state,
+            window,
+            notebook,
+            pages: Rc::new(RefCell::new(Vec::new())),
+            status,
+            back,
+            forward,
+            up,
+            location,
+            menu_button,
+            search_button,
+            search_entry,
+            search_popover,
+            disk_status,
+            sidebar,
+            sidebar_box,
+            sidebar_store,
+            pane,
+            status_bar,
+            volume_monitor: gio::VolumeMonitor::get(),
+            transfer_bar,
+            transfer_card,
+            transfer_title,
+            transfer_detail,
+        };
+
+        main_window.connect_signals();
+        main_window.load_sidebar();
+        main_window.window.show_all();
+        // show_all() unhides every descendant; the transfer bar must start
+        // (and stay) hidden until an operation actually runs.
+        main_window.transfer_card.set_visible(false);
+        main_window.apply_config_visibility();
+        main_window
+    }
+
+    pub(crate) fn connect_signals(&self) {
+        let this = self.clone();
+        self.back.connect_clicked(move |_| {
+            if let Some(page) = this.active_page() {
+                page.go_back();
+            }
+        });
+
+        let this = self.clone();
+        self.forward.connect_clicked(move |_| {
+            if let Some(page) = this.active_page() {
+                page.go_forward();
+            }
+        });
+
+        let this = self.clone();
+        self.up.connect_clicked(move |_| {
+            if let Some(page) = this.active_page() {
+                page.go_up();
+            }
+        });
+
+        let this = self.clone();
+        self.location.connect_activate(move |entry| {
+            let text = entry.text().to_string();
+            let text = text.trim();
+            if text.is_empty() {
+                return;
+            }
+            if let Some(rest) = text
+                .strip_prefix("remote:")
+                .or_else(|| text.strip_prefix("sftp://"))
+                .or_else(|| text.strip_prefix("ftp://"))
+                .or_else(|| text.strip_prefix("smb://"))
+                .or_else(|| text.strip_prefix("dav://"))
+                .or_else(|| text.strip_prefix("davs://"))
+                .or_else(|| text.strip_prefix("nfs://"))
+            {
+                let uri = if text.starts_with("remote:") {
+                    format!("sftp://{rest}")
+                } else {
+                    text.to_owned()
+                };
+                mount_remote_uri(&uri, &this.window);
+                return;
+            }
+            let path = bookmarks::uri_to_path(text).unwrap_or_else(|| PathBuf::from(text));
+            if let Some(page) = this.active_page() {
+                page.navigate_to(path, true);
+            }
+        });
+
+        let this = self.clone();
+        self.notebook.connect_switch_page(move |_, _, _| {
+            this.on_page_switch();
+        });
+
+        let this = self.clone();
+        self.pane.connect_button_release_event(move |pane, _| {
+            let position = pane.position();
+            if position > 40 {
+                this.state.config.borrow_mut().side_pane_width = position;
+                this.state.save_config();
+            }
+            glib::Propagation::Proceed
+        });
+
+        let this = self.clone();
+        self.sidebar.connect_row_activated(move |view, path, _| {
+            let model = match view.model() {
+                Some(model) => model,
+                None => return,
+            };
+            let Some(iter) = model.iter(path) else { return };
+            let uri = model.value(&iter, 2).get::<String>().unwrap_or_default();
+            if uri.starts_with(VOLUME_URI_PREFIX) {
+                if let Some(volume) = find_volume_by_uri(&uri) {
+                    this.mount_volume(volume);
+                }
+                return;
+            }
+            if let Some(path) = bookmarks::uri_to_path(&uri) {
+                if let Some(page) = this.active_page() {
+                    page.navigate_to(path, true);
+                }
+            }
+        });
+
+        let this = self.clone();
+        self.sidebar.connect_button_press_event(move |view, event| {
+            if event.button() != 3 {
+                return glib::Propagation::Proceed;
+            }
+            let (x, y) = event.position();
+            let Some((Some(tree_path), _, _, _)) = view.path_at_pos(x as i32, y as i32) else {
+                return glib::Propagation::Proceed;
+            };
+            // Mark the clicked place so the menu target is visible.
+            view.selection().select_path(&tree_path);
+            let Some(model) = view.model() else {
+                return glib::Propagation::Proceed;
+            };
+            let Some(iter) = model.iter(&tree_path) else {
+                return glib::Propagation::Proceed;
+            };
+            let uri = model.value(&iter, 2).get::<String>().unwrap_or_default();
+            if uri.starts_with(VOLUME_URI_PREFIX) {
+                let Some(volume) = find_volume_by_uri(&uri) else {
+                    return glib::Propagation::Proceed;
+                };
+                let menu = gtk::Menu::new();
+                if volume.can_mount() {
+                    let item = menu_item("Mount", "");
+                    let this_mount = this.clone();
+                    let vol = volume.clone();
+                    item.connect_activate(move |_| this_mount.mount_volume(vol.clone()));
+                    menu.append(&item);
+                }
+                if volume.can_eject() {
+                    let item = menu_item("Safely Remove", "");
+                    let this_eject = this.clone();
+                    let vol = volume.clone();
+                    item.connect_activate(move |_| this_eject.eject_volume(vol.clone()));
+                    menu.append(&item);
+                }
+                menu.show_all();
+                menu.popup_easy(event.button(), event.time());
+                return glib::Propagation::Stop;
+            }
+            let Some(target) = bookmarks::uri_to_path(&uri) else {
+                return glib::Propagation::Proceed;
+            };
+
+            let menu = gtk::Menu::new();
+            let open = menu_item("Open", "Return");
+            let this_open = this.clone();
+            let open_target = target.clone();
+            open.connect_activate(move |_| this_open.open_path(&open_target, false));
+            menu.append(&open);
+
+            let open_tab = menu_item("Open in New Tab", "");
+            let this_open = this.clone();
+            let tab_target = target.clone();
+            open_tab.connect_activate(move |_| this_open.open_path(&tab_target, true));
+            menu.append(&open_tab);
+
+            let open_window = menu_item("Open in New Window", "");
+            let this_open = this.clone();
+            let window_target = target.clone();
+            open_window.connect_activate(move |_| {
+                this_open
+                    .state
+                    .open_paths(vec![window_target.clone()], true);
+            });
+            menu.append(&open_window);
+
+            let in_trash = TrashContext::default().is_files_dir(&target);
+            if !in_trash {
+                menu.append(&gtk::SeparatorMenuItem::new());
+                let paste = menu_item("Paste", "Ctrl+V");
+                let this_paste = this.clone();
+                let paste_target = target.clone();
+                paste.connect_activate(move |_| {
+                    if let Some(page) = this_paste.active_page() {
+                        this_paste.paste_into(page, paste_target.clone());
+                    }
+                });
+                menu.append(&paste);
+            }
+
+            if let Some(page) = this.active_page() {
+                menu.append(&copy_path_submenu(page, Some(target.clone())));
+            }
+
+            menu.append(&gtk::SeparatorMenuItem::new());
+            let properties = menu_item("Properties", "");
+            let this_properties = this.clone();
+            let properties_target = target.clone();
+            properties.connect_activate(move |_| {
+                crate::properties::show_properties(&this_properties.window, &properties_target);
+            });
+            menu.append(&properties);
+
+            // Safely remove removable media and phones. Internal/system
+            // mounts are deliberately not offered here.
+            let monitor = gio::VolumeMonitor::get();
+            if let Some(mount) = monitor
+                .mounts()
+                .into_iter()
+                .find(|mount| mount.root().path().as_deref() == Some(target.as_path()))
+            {
+                let phone = mount_is_phone(&mount);
+                let removable = mount
+                    .drive()
+                    .map(|drive| drive.is_removable())
+                    .unwrap_or(false);
+                if phone || removable {
+                    if mount.can_eject() {
+                        let item = menu_item("Safely Remove", "");
+                        let this_eject = this.clone();
+                        let m = mount.clone();
+                        item.connect_activate(move |_| this_eject.eject_mount(m.clone()));
+                        menu.append(&item);
+                    } else if mount.can_unmount() {
+                        // Unmounting is the safe disconnect for GVFS phone
+                        // mounts (MTP/AFC), so label it the same way.
+                        let label = if phone { "Safely Remove" } else { "Unmount" };
+                        let item = menu_item(label, "");
+                        let this_unmount = this.clone();
+                        let m = mount.clone();
+                        item.connect_activate(move |_| this_unmount.unmount_mount(m.clone()));
+                        menu.append(&item);
+                    }
+                }
+            }
+
+            if in_trash {
+                menu.append(&gtk::SeparatorMenuItem::new());
+                let empty = menu_item("Empty Trash", "");
+                let this_empty = this.clone();
+                empty.connect_activate(move |_| this_empty.empty_trash());
+                menu.append(&empty);
+            }
+
+            menu.show_all();
+            menu.popup_easy(event.button(), event.time());
+            glib::Propagation::Stop
+        });
+
+        let this = self.clone();
+        self.search_button.connect_clicked(move |_| {
+            if this.search_popover.is_visible() {
+                this.search_popover.popdown();
+            } else {
+                this.show_search();
+            }
+        });
+
+        let this = self.clone();
+        self.search_entry.connect_activate(move |entry| {
+            if let Some(page) = this.active_page() {
+                page.start_search(entry.text().to_string());
+            }
+            this.search_popover.popdown();
+        });
+
+        let this = self.clone();
+        self.search_entry.connect_stop_search(move |_| {
+            this.hide_search();
+            if let Some(page) = this.active_page() {
+                page.reload();
+            }
+        });
+
+        let this = self.clone();
+        self.window
+            .connect_key_press_event(move |_, event| this.on_key_press(event));
+
+        let this = self.clone();
+        self.menu_button
+            .connect_clicked(move |button| this.show_main_menu(button));
+
+        let this = self.clone();
+        self.window.connect_delete_event(move |window, _| {
+            this.state.save_window_state(window);
+            this.state.save_config();
+            glib::Propagation::Proceed
+        });
+
+        let this = self.clone();
+        self.window.connect_destroy(move |window| {
+            for page in this.pages.borrow().iter() {
+                page.stop_directory_watch();
+                page.cancel_scan();
+                page.generation.set(page.generation.get().wrapping_add(1));
+            }
+            this.state.save_window_state(window);
+            if let Some(page) = this.active_page() {
+                let path = page.path.borrow().to_string_lossy().into_owned();
+                let _ = this
+                    .state
+                    .config
+                    .borrow_mut()
+                    .set("ui", "last_folder", &path);
+            }
+            this.state.save_config();
+            this.state
+                .windows
+                .borrow_mut()
+                .retain(|candidate| candidate.window != this.window);
+        });
+
+        self.setup_sidebar_drop();
+        self.connect_volume_monitor();
+    }
+
+    pub(crate) fn show_main_menu(&self, button: &Button) {
+        let menu = gtk::Menu::new();
+        let page = self.active_page();
+
+        if page.as_ref().map(BrowserPage::in_trash).unwrap_or(false) {
+            let restore = menu_item("Restore from Trash", "");
+            let this = self.clone();
+            restore.connect_activate(move |_| this.restore_selection());
+            menu.append(&restore);
+            menu.append(&gtk::SeparatorMenuItem::new());
+        }
+
+        let side_pane = gtk::CheckMenuItem::with_label("Show Side Pane");
+        side_pane.set_active(self.state.config.borrow().show_side_pane);
+        let this = self.clone();
+        side_pane.connect_activate(move |item| {
+            this.state.config.borrow_mut().show_side_pane = item.is_active();
+            this.state.save_config();
+            this.apply_config_visibility();
+        });
+        menu.append(&side_pane);
+        menu.append(&gtk::SeparatorMenuItem::new());
+
+        let bookmark = menu_item("Add Bookmark", "");
+        let this = self.clone();
+        bookmark.connect_activate(move |_| {
+            if let Some(page) = this.active_page() {
+                let path = page.path.borrow().clone();
+                let label = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .filter(|name| !name.is_empty());
+                let mut bookmarks = this.state.bookmarks.borrow_mut();
+                if bookmarks.add(path, label) {
+                    let _ = bookmarks.save();
+                    drop(bookmarks);
+                    this.rebuild_sidebar();
+                }
+            }
+        });
+        menu.append(&bookmark);
+
+        let preferences = menu_item("Preferences", "");
+        let this = self.clone();
+        preferences.connect_activate(move |_| {
+            // Open after the menu has popped down so the menu's grab cannot
+            // swallow clicks on the modal dialog.
+            let state = this.state.clone();
+            let window = this.window.clone();
+            glib::idle_add_local_once(move || state.show_preferences(Some(&window)));
+        });
+        menu.append(&preferences);
+
+        let about = menu_item("About", "");
+        let this = self.clone();
+        about.connect_activate(move |_| {
+            let window = this.window.clone();
+            glib::idle_add_local_once(move || crate::dialogs::show_about(&window));
+        });
+        menu.append(&about);
+        menu.append(&gtk::SeparatorMenuItem::new());
+
+        let remote = menu_item("Connect to Remote Folder…", "");
+        let this = self.clone();
+        remote.connect_activate(move |_| {
+            let window = this.window.clone();
+            glib::idle_add_local_once(move || show_connect_remote(&window));
+        });
+        menu.append(&remote);
+
+        let find = menu_item("Find Files…", "Ctrl+F");
+        let this = self.clone();
+        find.connect_activate(move |_| this.show_search());
+        menu.append(&find);
+
+        let reload = menu_item("Reload", "F5");
+        let this = self.clone();
+        reload.connect_activate(move |_| {
+            if let Some(page) = this.active_page() {
+                page.reload();
+            }
+        });
+        menu.append(&reload);
+
+        let quit = menu_item("Quit", "Ctrl+Q");
+        let this = self.clone();
+        quit.connect_activate(move |_| this.state.app.quit());
+        menu.append(&quit);
+
+        menu.show_all();
+        // Anchor the menu's right edge to the button's right edge so the
+        // popup tucks neatly under the hamburger instead of hanging left.
+        menu.popup_at_widget(
+            button,
+            gdk::Gravity::SouthEast,
+            gdk::Gravity::NorthEast,
+            None,
+        );
+        let _ = button;
+    }
+
+    pub(crate) fn on_key_press(&self, event: &gdk::EventKey) -> glib::Propagation {
+        let key = event.keyval();
+        let state = event.state();
+        let control = state.contains(gdk::ModifierType::CONTROL_MASK);
+        let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+        let alt = state.contains(gdk::ModifierType::MOD1_MASK);
+        let focus_is_entry = self
+            .window
+            .focused_widget()
+            .map(|widget| widget.is::<Entry>())
+            .unwrap_or(false);
+
+        use gdk::keys::constants as keyname;
+        if control && key == keyname::l {
+            if let Some(page) = self.active_page() {
+                page.location.grab_focus();
+                page.location.select_region(0, -1);
+            }
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::f {
+            self.show_search();
+            return glib::Propagation::Stop;
+        }
+        if control && (key == keyname::plus || key == keyname::equal || key == keyname::KP_Add) {
+            if let Some(page) = self.active_page() {
+                page.set_zoom(page.zoom.get() + 1);
+            }
+            return glib::Propagation::Stop;
+        }
+        if control && (key == keyname::minus || key == keyname::KP_Subtract) {
+            if let Some(page) = self.active_page() {
+                page.set_zoom(page.zoom.get() - 1);
+            }
+            return glib::Propagation::Stop;
+        }
+        if control && (key == keyname::_0 || key == keyname::KP_0) {
+            if let Some(page) = self.active_page() {
+                page.set_zoom(0);
+            }
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::q {
+            self.state.app.quit();
+            return glib::Propagation::Stop;
+        }
+        if focus_is_entry {
+            return glib::Propagation::Proceed;
+        }
+
+        if control && key == keyname::h {
+            if let Some(page) = self.active_page() {
+                page.set_hidden(!page.hidden.get());
+            }
+            return glib::Propagation::Stop;
+        }
+        if control && shift && key == keyname::n {
+            self.new_folder();
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::t {
+            let path = self
+                .active_page()
+                .map(|page| page.path.borrow().clone())
+                .unwrap_or_else(home_dir);
+            self.add_tab(path);
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::w {
+            if let Some(page) = self.active_page() {
+                self.close_page(&page);
+            }
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::n {
+            self.state.open_paths(vec![home_dir()], true);
+            return glib::Propagation::Stop;
+        }
+        if control && shift && (key == keyname::c || key == keyname::C) {
+            self.copy_selection_paths(false);
+            return glib::Propagation::Stop;
+        }
+        if control && alt && (key == keyname::c || key == keyname::C) {
+            self.copy_selection_paths(true);
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::c {
+            self.copy_selection();
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::x {
+            self.cut_selection();
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::v {
+            self.paste_selection();
+            return glib::Propagation::Stop;
+        }
+        if control && key == keyname::a {
+            if let Some(page) = self.active_page() {
+                page.select_all();
+            }
+            return glib::Propagation::Stop;
+        }
+        if alt && key == keyname::Left {
+            if let Some(page) = self.active_page() {
+                page.go_back();
+            }
+            return glib::Propagation::Stop;
+        }
+        if alt && key == keyname::Right {
+            if let Some(page) = self.active_page() {
+                page.go_forward();
+            }
+            return glib::Propagation::Stop;
+        }
+        if alt && key == keyname::Up {
+            if let Some(page) = self.active_page() {
+                page.go_up();
+            }
+            return glib::Propagation::Stop;
+        }
+        if key == keyname::F2 {
+            self.rename_selection();
+            return glib::Propagation::Stop;
+        }
+        if key == keyname::F5 || (control && key == keyname::r) {
+            if let Some(page) = self.active_page() {
+                page.reload();
+            }
+            return glib::Propagation::Stop;
+        }
+        if key == keyname::Delete {
+            self.delete_selection(shift);
+            return glib::Propagation::Stop;
+        }
+        if key == keyname::Return || key == keyname::KP_Enter {
+            self.open_selection();
+            return glib::Propagation::Stop;
+        }
+        if key == keyname::Escape {
+            let was_searching = self
+                .active_page()
+                .map(|page| page.search_mode.get())
+                .unwrap_or(false);
+            self.hide_search();
+            if was_searching {
+                if let Some(page) = self.active_page() {
+                    page.reload();
+                }
+            }
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    }
+}

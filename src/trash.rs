@@ -386,7 +386,7 @@ fn current_uid() -> u32 {
             static WARNED: std::sync::Once = std::sync::Once::new();
             WARNED.call_once(|| {
                 eprintln!(
-                    "pcmanfm-rs: warning: could not determine current uid                      (no /proc/self or home metadata); trash paths may be wrong"
+                    "pcmanfm-rs: warning: could not determine current uid (no /proc/self or home metadata); trash paths may be wrong"
                 );
             });
             0

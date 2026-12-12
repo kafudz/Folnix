@@ -6,6 +6,15 @@
 //! with a wall-clock timeout and with stdout/stderr capped in memory:
 //! output beyond the cap is discarded (the process keeps running until
 //! it exits or times out, but we never buffer unbounded data).
+//!
+//! Every *parsing* helper (thumbnail converters, archive extractors)
+//! goes through here. The only unbounded spawns in the crate are
+//! user-initiated interactive launches (terminal emulators, editors,
+//! opened applications via spawn_reaping/GLib), which by design run
+//! until the user closes them and receive argv arrays, never a shell
+//! string. The pure-Rust 7z decoder (sevenz-rust) parses untrusted
+//! input in-process, so its extraction is additionally bounded by the
+//! archive size/count/ratio limits and staging tree audit.
 
 use std::{
     io::{self, Read},

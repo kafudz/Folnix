@@ -167,7 +167,7 @@ fn ensure_private_dir(path: &Path) -> io::Result<()> {
                     format!("{} exists but is not a directory", path.display()),
                 ));
             }
-            if metadata.uid() != current_uid() {
+            if Some(metadata.uid()) != current_uid() {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     format!("{} is not owned by the current user", path.display()),
@@ -183,26 +183,15 @@ fn ensure_private_dir(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn current_uid() -> u32 {
+fn current_uid() -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
     // Owner of our own /proc entry is our real UID (no FFI needed; the
     // crate forbids unsafe code, so SO_PEERCRED is unavailable -- the
     // 0700 directory + 0600 socket ownership checks below provide the
-    // equivalent local-user boundary).
-    fs::metadata("/proc/self")
-        .map(|meta| meta.uid())
-        .unwrap_or(fallback_uid())
-}
-
-#[cfg(unix)]
-fn fallback_uid() -> u32 {
-    // Last resort when /proc is unavailable: parse $UID from the shell
-    // environment if present, else 0 (root-owned fallback sockets are
-    // then refused by the ownership checks).
-    std::env::var("UID")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0)
+    // equivalent local-user boundary). No environment fallback: $UID is
+    // supplied by whoever launched us and must not be trusted for an
+    // ownership decision. `None` (no /proc) fails closed at callers.
+    fs::metadata("/proc/self").ok().map(|meta| meta.uid())
 }
 
 /// Stable per-display socket path, matching the reference naming convention.
@@ -352,7 +341,7 @@ impl IpcServer {
         }
         if let Ok(metadata) = fs::symlink_metadata(&path) {
             use std::os::unix::fs::MetadataExt;
-            if metadata.uid() != current_uid() {
+            if Some(metadata.uid()) != current_uid() {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     format!("IPC socket {} is owned by another user", path.display()),
