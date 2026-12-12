@@ -45,7 +45,10 @@ pub(super) fn extract_zip(
     let mut done = 0u64;
     for (index, &declared_size) in declared_sizes.iter().enumerate() {
         let mut entry = zip.by_index(index).map_err(io::Error::from)?;
-        let raw_name = entry.name().to_owned();
+        let raw_name = match entry.name() {
+            Ok(name) => name.into_owned(),
+            Err(_) => String::from_utf8_lossy(entry.name_raw()).into_owned(),
+        };
         let relative = entry
             .enclosed_name()
             .and_then(|path| safe_relative(&path))

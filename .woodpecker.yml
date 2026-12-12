@@ -3,10 +3,19 @@ steps:
   - name: test
     image: archlinux:latest
     commands:
-      - pacman -Syu --noconfirm --needed base-devel rust cargo rustfmt clippy pkgconf gtk3
+      - pacman -Syu --noconfirm --needed base-devel rust cargo rustfmt clippy pkgconf gtk3 xorg-server-xvfb cargo-deny
       - cargo fmt --check
       - cargo test --all-targets
       - cargo clippy --all-targets -- -D warnings
+      - xvfb-run -a cargo test --test window_smoke
+      - cargo deny check
+  - name: fuzz
+    image: archlinux:latest
+    commands:
+      - pacman -Syu --noconfirm --needed base-devel rustup clang pkgconf gtk3
+      - rustup toolchain install nightly --profile minimal
+      - cargo install --locked cargo-fuzz
+      - cargo +nightly fuzz build
   - name: msrv
     image: rust:1.88-bookworm
     commands:

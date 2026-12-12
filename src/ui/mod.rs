@@ -594,6 +594,39 @@ fn add_column(view: &TreeView, title: &str, icon_column: i32, text_column: i32, 
     view.append_column(&column);
 }
 
+/// (Re)populate the desktop icon store from ~/Desktop, sorted by name.
+fn populate_desktop_icons(state: &AppState, store: &ListStore) {
+    store.clear();
+    let desktop_dir = home_dir().join("Desktop");
+    if !desktop_dir.is_dir() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(&desktop_dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort_by_key(|path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
+    for path in paths {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let icon = match fs::metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => {
+                load_theme_icon(&state.icon_theme, "folder", 48).unwrap_or_else(|| blank_pixbuf(48))
+            }
+            _ => load_theme_icon(&state.icon_theme, "text-x-generic", 48)
+                .unwrap_or_else(|| blank_pixbuf(48)),
+        };
+        let uri = bookmarks::path_to_uri(&path);
+        store.insert_with_values(None, &[(0, &icon), (1, &name), (2, &uri)]);
+    }
+}
+
 fn create_desktop_window(state: AppState) -> ApplicationWindow {
     let window = ApplicationWindow::builder()
         .application(&state.app)
@@ -620,24 +653,7 @@ fn create_desktop_window(state: AppState) -> ApplicationWindow {
     gtk::prelude::WidgetExt::set_margin(&view, 20);
     view.set_activate_on_single_click(false);
 
-    if desktop_dir.is_dir() {
-        if let Ok(entries) = fs::read_dir(&desktop_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let icon = match entry.metadata() {
-                    Ok(metadata) if metadata.is_dir() => {
-                        load_theme_icon(&state.icon_theme, "folder", 48)
-                            .unwrap_or_else(|| blank_pixbuf(48))
-                    }
-                    _ => load_theme_icon(&state.icon_theme, "text-x-generic", 48)
-                        .unwrap_or_else(|| blank_pixbuf(48)),
-                };
-                let uri = bookmarks::path_to_uri(&path);
-                store.insert_with_values(None, &[(0, &icon), (1, &name), (2, &uri)]);
-            }
-        }
-    }
+    populate_desktop_icons(&state, &store);
 
     let this_store = store.clone();
     let this_window = window.clone();
@@ -661,6 +677,96 @@ fn create_desktop_window(state: AppState) -> ApplicationWindow {
 
     let background = gtk::EventBox::new();
     background.add(&view);
+
+    // Right-click on the desktop itself: terminal here, refresh,
+    // wallpaper picker, and desktop preferences.
+    {
+        let menu_state = state.clone();
+        let menu_store = store.clone();
+        let menu_window = window.clone();
+        let menu_dir = desktop_dir.clone();
+        background.connect_button_press_event(move |_, event| {
+            if event.button() != 3 {
+                return glib::Propagation::Proceed;
+            }
+            let menu = gtk::Menu::new();
+
+            let terminal = menu_item("Open in Terminal", "");
+            let term_state = menu_state.clone();
+            let term_dir = menu_dir.clone();
+            terminal.connect_activate(move |_| {
+                let configured = term_state.config.borrow().terminal_command.clone();
+                if let Some((program, mut args, base)) = terminal_prefix(&term_dir, &configured) {
+                    // Mirror launch_in_default_terminal's per-terminal
+                    // command separators, with an explicit shell for
+                    // terminals that need a command to run.
+                    match base.as_str() {
+                        "st" | "st-rust" | "kitty" | "foot" | "wezterm" => {}
+                        "gnome-terminal" | "mate-terminal" => {
+                            args.push("--".into());
+                            args.push("sh".into());
+                        }
+                        "terminator" => {
+                            args.push("-x".into());
+                            args.push("sh".into());
+                        }
+                        _ => {
+                            args.push("-e".into());
+                            args.push("sh".into());
+                        }
+                    }
+                    let mut command = std::process::Command::new(&program);
+                    command.args(&args).current_dir(&term_dir);
+                    let _ = spawn_reaping(&mut command);
+                }
+            });
+            menu.append(&terminal);
+
+            let refresh = menu_item("Reload", "");
+            let refresh_state = menu_state.clone();
+            let refresh_store = menu_store.clone();
+            refresh
+                .connect_activate(move |_| populate_desktop_icons(&refresh_state, &refresh_store));
+            menu.append(&refresh);
+
+            let wallpaper = menu_item("Change Wallpaper…", "");
+            let wall_state = menu_state.clone();
+            let wall_window = menu_window.clone();
+            wallpaper.connect_activate(move |_| {
+                let dialog = gtk::FileChooserDialog::new(
+                    Some("Select Wallpaper"),
+                    Some(&wall_window),
+                    gtk::FileChooserAction::Open,
+                );
+                dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+                dialog.add_button("Select", gtk::ResponseType::Accept);
+                let filter = gtk::FileFilter::new();
+                filter.add_mime_type("image/*");
+                dialog.add_filter(filter);
+                if dialog.run() == gtk::ResponseType::Accept {
+                    if let Some(file) = dialog.filename() {
+                        wall_state.config.borrow_mut().wallpaper = Some(file);
+                        wall_state.save_config();
+                        wall_state.close_desktop();
+                        wall_state.show_desktop();
+                    }
+                }
+                dialog.close();
+            });
+            menu.append(&wallpaper);
+
+            menu.append(&gtk::SeparatorMenuItem::new());
+            let prefs = menu_item("Preferences", "");
+            let pref_state = menu_state.clone();
+            let pref_window = menu_window.clone();
+            prefs.connect_activate(move |_| pref_state.show_preferences(Some(&pref_window)));
+            menu.append(&prefs);
+
+            menu.show_all();
+            menu.popup_easy(event.button(), event.time());
+            glib::Propagation::Stop
+        });
+    }
     let config = state.config.borrow();
     if let Some(wallpaper) = &config.wallpaper {
         if let Ok(pixbuf) = gdk_pixbuf::Pixbuf::from_file(wallpaper) {

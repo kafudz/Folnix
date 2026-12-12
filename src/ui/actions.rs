@@ -214,7 +214,10 @@ impl MainWindow {
             page.set_status("Select one item to rename");
             return;
         }
-        let source = paths.into_iter().next().unwrap();
+        let Some(source) = paths.into_iter().next() else {
+            page.set_status("Select one item to rename");
+            return;
+        };
         let Some(name) = crate::dialogs::ask_text(
             &self.window,
             "Rename",
@@ -435,13 +438,13 @@ pub(super) fn toolbar_button(icon: &str, tooltip: &str) -> Button {
     let button = Button::from_icon_name(Some(icon), IconSize::Button);
     button.set_relief(ReliefStyle::None);
     button.set_focus_on_click(false);
-    button.set_tooltip_text(Some(tooltip));
+    button.set_tooltip_text(Some(crate::i18n::translate(tooltip)));
     button.style_context().add_class("flat");
     button
 }
 
 pub(super) fn menu_item(label: &str, accelerator: &str) -> gtk::MenuItem {
-    let item = gtk::MenuItem::with_label(label);
+    let item = gtk::MenuItem::with_label(crate::i18n::translate(label));
     if !accelerator.is_empty() {
         item.set_tooltip_text(Some(accelerator));
     }

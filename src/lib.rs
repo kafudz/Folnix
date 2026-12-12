@@ -9,6 +9,7 @@ pub mod dialogs;
 pub mod dnd;
 pub mod filter;
 pub mod format;
+pub mod i18n;
 pub mod ipc;
 pub mod model;
 pub mod ops;

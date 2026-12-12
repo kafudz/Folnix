@@ -197,7 +197,8 @@ impl MainWindow {
         main_window
     }
 
-    pub(crate) fn connect_signals(&self) {
+    /// Back/Forward/Up buttons and the location entry.
+    fn connect_navigation_signals(&self) {
         let this = self.clone();
         self.back.connect_clicked(move |_| {
             if let Some(page) = this.active_page() {
@@ -248,7 +249,10 @@ impl MainWindow {
                 page.navigate_to(path, true);
             }
         });
+    }
 
+    /// Notebook tab switching and side-pane resizing.
+    fn connect_notebook_signals(&self) {
         let this = self.clone();
         self.notebook.connect_switch_page(move |_, _, _| {
             this.on_page_switch();
@@ -263,7 +267,10 @@ impl MainWindow {
             }
             glib::Propagation::Proceed
         });
+    }
 
+    /// Sidebar activation and its context menu.
+    fn connect_sidebar_signals(&self) {
         let this = self.clone();
         self.sidebar.connect_row_activated(move |view, path, _| {
             let model = match view.model() {
@@ -330,102 +337,13 @@ impl MainWindow {
                 return glib::Propagation::Proceed;
             };
 
-            let menu = gtk::Menu::new();
-            let open = menu_item("Open", "Return");
-            let this_open = this.clone();
-            let open_target = target.clone();
-            open.connect_activate(move |_| this_open.open_path(&open_target, false));
-            menu.append(&open);
-
-            let open_tab = menu_item("Open in New Tab", "");
-            let this_open = this.clone();
-            let tab_target = target.clone();
-            open_tab.connect_activate(move |_| this_open.open_path(&tab_target, true));
-            menu.append(&open_tab);
-
-            let open_window = menu_item("Open in New Window", "");
-            let this_open = this.clone();
-            let window_target = target.clone();
-            open_window.connect_activate(move |_| {
-                this_open
-                    .state
-                    .open_paths(vec![window_target.clone()], true);
-            });
-            menu.append(&open_window);
-
-            let in_trash = TrashContext::default().is_files_dir(&target);
-            if !in_trash {
-                menu.append(&gtk::SeparatorMenuItem::new());
-                let paste = menu_item("Paste", "Ctrl+V");
-                let this_paste = this.clone();
-                let paste_target = target.clone();
-                paste.connect_activate(move |_| {
-                    if let Some(page) = this_paste.active_page() {
-                        this_paste.paste_into(page, paste_target.clone());
-                    }
-                });
-                menu.append(&paste);
-            }
-
-            if let Some(page) = this.active_page() {
-                menu.append(&copy_path_submenu(page, Some(target.clone())));
-            }
-
-            menu.append(&gtk::SeparatorMenuItem::new());
-            let properties = menu_item("Properties", "");
-            let this_properties = this.clone();
-            let properties_target = target.clone();
-            properties.connect_activate(move |_| {
-                crate::properties::show_properties(&this_properties.window, &properties_target);
-            });
-            menu.append(&properties);
-
-            // Safely remove removable media and phones. Internal/system
-            // mounts are deliberately not offered here.
-            let monitor = gio::VolumeMonitor::get();
-            if let Some(mount) = monitor
-                .mounts()
-                .into_iter()
-                .find(|mount| mount.root().path().as_deref() == Some(target.as_path()))
-            {
-                let phone = mount_is_phone(&mount);
-                let removable = mount
-                    .drive()
-                    .map(|drive| drive.is_removable())
-                    .unwrap_or(false);
-                if phone || removable {
-                    if mount.can_eject() {
-                        let item = menu_item("Safely Remove", "");
-                        let this_eject = this.clone();
-                        let m = mount.clone();
-                        item.connect_activate(move |_| this_eject.eject_mount(m.clone()));
-                        menu.append(&item);
-                    } else if mount.can_unmount() {
-                        // Unmounting is the safe disconnect for GVFS phone
-                        // mounts (MTP/AFC), so label it the same way.
-                        let label = if phone { "Safely Remove" } else { "Unmount" };
-                        let item = menu_item(label, "");
-                        let this_unmount = this.clone();
-                        let m = mount.clone();
-                        item.connect_activate(move |_| this_unmount.unmount_mount(m.clone()));
-                        menu.append(&item);
-                    }
-                }
-            }
-
-            if in_trash {
-                menu.append(&gtk::SeparatorMenuItem::new());
-                let empty = menu_item("Empty Trash", "");
-                let this_empty = this.clone();
-                empty.connect_activate(move |_| this_empty.empty_trash());
-                menu.append(&empty);
-            }
-
-            menu.show_all();
-            menu.popup_easy(event.button(), event.time());
+            this.show_sidebar_context_menu(target, event);
             glib::Propagation::Stop
         });
+    }
 
+    /// Search button and entry.
+    fn connect_search_signals(&self) {
         let this = self.clone();
         self.search_button.connect_clicked(move |_| {
             if this.search_popover.is_visible() {
@@ -450,7 +368,10 @@ impl MainWindow {
                 page.reload();
             }
         });
+    }
 
+    /// Window key handling, main menu button, close/destroy cleanup.
+    fn connect_window_signals(&self) {
         let this = self.clone();
         self.window
             .connect_key_press_event(move |_, event| this.on_key_press(event));
@@ -488,7 +409,14 @@ impl MainWindow {
                 .borrow_mut()
                 .retain(|candidate| candidate.window != this.window);
         });
+    }
 
+    pub(crate) fn connect_signals(&self) {
+        self.connect_navigation_signals();
+        self.connect_notebook_signals();
+        self.connect_sidebar_signals();
+        self.connect_search_signals();
+        self.connect_window_signals();
         self.setup_sidebar_drop();
         self.connect_volume_monitor();
     }
@@ -748,5 +676,102 @@ impl MainWindow {
             return glib::Propagation::Stop;
         }
         glib::Propagation::Proceed
+    }
+    /// Context menu for a sidebar place (open/paste/properties/volume actions).
+    fn show_sidebar_context_menu(&self, target: PathBuf, event: &gdk::EventButton) {
+        let this = self.clone();
+        let menu = gtk::Menu::new();
+        let open = menu_item("Open", "Return");
+        let this_open = this.clone();
+        let open_target = target.clone();
+        open.connect_activate(move |_| this_open.open_path(&open_target, false));
+        menu.append(&open);
+
+        let open_tab = menu_item("Open in New Tab", "");
+        let this_open = this.clone();
+        let tab_target = target.clone();
+        open_tab.connect_activate(move |_| this_open.open_path(&tab_target, true));
+        menu.append(&open_tab);
+
+        let open_window = menu_item("Open in New Window", "");
+        let this_open = this.clone();
+        let window_target = target.clone();
+        open_window.connect_activate(move |_| {
+            this_open
+                .state
+                .open_paths(vec![window_target.clone()], true);
+        });
+        menu.append(&open_window);
+
+        let in_trash = TrashContext::default().is_files_dir(&target);
+        if !in_trash {
+            menu.append(&gtk::SeparatorMenuItem::new());
+            let paste = menu_item("Paste", "Ctrl+V");
+            let this_paste = this.clone();
+            let paste_target = target.clone();
+            paste.connect_activate(move |_| {
+                if let Some(page) = this_paste.active_page() {
+                    this_paste.paste_into(page, paste_target.clone());
+                }
+            });
+            menu.append(&paste);
+        }
+
+        if let Some(page) = this.active_page() {
+            menu.append(&copy_path_submenu(page, Some(target.clone())));
+        }
+
+        menu.append(&gtk::SeparatorMenuItem::new());
+        let properties = menu_item("Properties", "");
+        let this_properties = this.clone();
+        let properties_target = target.clone();
+        properties.connect_activate(move |_| {
+            crate::properties::show_properties(&this_properties.window, &properties_target);
+        });
+        menu.append(&properties);
+
+        // Safely remove removable media and phones. Internal/system
+        // mounts are deliberately not offered here.
+        let monitor = gio::VolumeMonitor::get();
+        if let Some(mount) = monitor
+            .mounts()
+            .into_iter()
+            .find(|mount| mount.root().path().as_deref() == Some(target.as_path()))
+        {
+            let phone = mount_is_phone(&mount);
+            let removable = mount
+                .drive()
+                .map(|drive| drive.is_removable())
+                .unwrap_or(false);
+            if phone || removable {
+                if mount.can_eject() {
+                    let item = menu_item("Safely Remove", "");
+                    let this_eject = this.clone();
+                    let m = mount.clone();
+                    item.connect_activate(move |_| this_eject.eject_mount(m.clone()));
+                    menu.append(&item);
+                } else if mount.can_unmount() {
+                    // Unmounting is the safe disconnect for GVFS phone
+                    // mounts (MTP/AFC), so label it the same way.
+                    let label = if phone { "Safely Remove" } else { "Unmount" };
+                    let item = menu_item(label, "");
+                    let this_unmount = this.clone();
+                    let m = mount.clone();
+                    item.connect_activate(move |_| this_unmount.unmount_mount(m.clone()));
+                    menu.append(&item);
+                }
+            }
+        }
+
+        if in_trash {
+            menu.append(&gtk::SeparatorMenuItem::new());
+            let empty = menu_item("Empty Trash", "");
+            let this_empty = this.clone();
+            empty.connect_activate(move |_| this_empty.empty_trash());
+            menu.append(&empty);
+        }
+
+        menu.show_all();
+        menu.popup_easy(event.button(), event.time());
     }
 }
