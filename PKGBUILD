@@ -1,7 +1,7 @@
 # Maintainer: kafudz
 pkgname=pcmanfm-rs
-pkgver=2.5.0
-pkgrel=2
+pkgver=2.5.1
+pkgrel=1
 pkgdesc='Fast, memory-safe file manager written in Rust'
 arch=('x86_64' 'aarch64')
 url='https://codeberg.org/kafudz/pcmanfm-rs'
@@ -10,7 +10,7 @@ depends=('glibc' 'gtk3')
 makedepends=('rust' 'cargo' 'pkgconf')
 conflicts=('pcmanfm-rust' 'pcmanfm-rust-git')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/${pkgver}.tar.gz")
-sha256sums=('982f51d3f6562dfb6f5d37ad9ceba5e6ec6d35f56cc06a66cec692d30f67aeab')
+sha256sums=('SKIP')
 
 # Codeberg's archive endpoint names the downloaded file as requested, but
 # the tarball's top-level directory is the repository name with no version

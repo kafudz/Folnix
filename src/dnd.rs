@@ -108,3 +108,27 @@ pub fn uri_targets() -> [TargetEntry; 1] {
     // gtk_drag_dest_find_target(), so combining them rejects every drag.
     [TargetEntry::new(URI_TARGET, TargetFlags::empty(), URI_INFO)]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uri_targets_have_no_conjunctive_flag_restriction() {
+        let _ = gtk::init();
+        // Regression: SAME_APP|OTHER_APP together are conjunctive in
+        // gtk_drag_dest_find_target(), making the target unmatchable and
+        // silently breaking every drag. The URI target must carry no
+        // such restriction.
+        for entry in uri_targets() {
+            assert_eq!(entry.target(), URI_TARGET);
+            assert_eq!(entry.flags(), TargetFlags::empty());
+            assert_eq!(entry.info(), URI_INFO);
+        }
+        let targets = drop_targets();
+        assert_eq!(targets[0].target(), URI_TARGET);
+        assert_eq!(targets[0].flags(), TargetFlags::empty());
+        assert_eq!(targets[1].target(), XDS_TARGET);
+        assert_eq!(targets[1].flags(), TargetFlags::OTHER_APP);
+    }
+}
