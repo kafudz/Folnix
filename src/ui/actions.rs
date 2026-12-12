@@ -2,6 +2,69 @@
 
 use super::*;
 
+/// Split a name for rename editing into the editable stem and the
+/// extension that rename preserves. Directories are edited whole
+/// (a folder called `my.folder` keeps its dots); files expose only
+/// their final extension (`archive.tar.gz` -> stem `archive.tar`,
+/// extension `gz`), matching `Path::file_stem`/`extension` semantics
+/// including dotfiles like `.bashrc` (no extension).
+pub(super) fn rename_split(source: &Path) -> (String, Option<String>) {
+    let file_name = source
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let is_dir = fs::symlink_metadata(source)
+        .map(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+        .unwrap_or(false);
+    if is_dir {
+        return (file_name, None);
+    }
+    match (source.file_stem(), source.extension()) {
+        (Some(stem), Some(ext)) => (
+            stem.to_string_lossy().into_owned(),
+            Some(ext.to_string_lossy().into_owned()),
+        ),
+        _ => (file_name, None),
+    }
+}
+
+/// Build the rename destination from the text typed in the rename
+/// dialog (the stem only). The original extension is re-attached
+/// unless the typed name already ends with it (case-insensitive), so
+/// both `summary` and `summary.pdf` yield `summary.pdf`. Returns
+/// `None` for empty or path-like names.
+pub(super) fn rename_destination(source: &Path, typed: &str) -> Option<PathBuf> {
+    let typed = typed.trim();
+    if typed.is_empty()
+        || typed == "."
+        || typed == ".."
+        || typed.contains('/')
+        || typed.contains('\0')
+    {
+        return None;
+    }
+    let (_, extension) = rename_split(source);
+    let name = match extension {
+        Some(ext) if !ext.is_empty() => {
+            let suffix = format!(".{ext}");
+            if typed
+                .to_ascii_lowercase()
+                .ends_with(&suffix.to_ascii_lowercase())
+            {
+                typed.to_owned()
+            } else {
+                format!("{typed}{suffix}")
+            }
+        }
+        _ => typed.to_owned(),
+    };
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    Some(source.with_file_name(name))
+}
+
 impl MainWindow {
     pub(super) fn copy_selection(&self) {
         if let Some((page, paths)) = self.selected_page() {
@@ -218,18 +281,17 @@ impl MainWindow {
             page.set_status("Select one item to rename");
             return;
         };
-        let Some(name) = crate::dialogs::ask_text(
-            &self.window,
-            "Rename",
-            "New name:",
-            &source.file_name().unwrap_or_default().to_string_lossy(),
-        ) else {
+        // Edit only the stem; the extension is preserved by
+        // rename_destination, so renaming cannot mangle ".pdf" etc.
+        let (stem, _) = rename_split(&source);
+        let Some(name) = crate::dialogs::ask_text(&self.window, "Rename", "New name:", &stem)
+        else {
             return;
         };
-        if name.trim().is_empty() {
+        let Some(destination) = rename_destination(&source, &name) else {
+            crate::dialogs::show_error(Some(&self.window), "Invalid name.");
             return;
-        }
-        let destination = source.with_file_name(name.trim());
+        };
         if destination == source {
             return;
         }
@@ -1170,5 +1232,91 @@ pub(super) fn launch_path(parent: Option<&ApplicationWindow>, path: &Path) {
     let uri = bookmarks::path_to_uri(path);
     if let Err(error) = gtk::show_uri_on_window(parent, &uri, gtk::current_event_time()) {
         crate::dialogs::show_error(parent, &format!("Cannot open {}: {error}", path.display()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rename_preserves_extension() {
+        let source = Path::new("/tmp/report.pdf");
+        assert_eq!(
+            rename_split(source),
+            ("report".to_owned(), Some("pdf".to_owned()))
+        );
+        assert_eq!(
+            rename_destination(source, "summary").unwrap(),
+            PathBuf::from("/tmp/summary.pdf")
+        );
+        // Typing the full name (with extension) does not double it.
+        assert_eq!(
+            rename_destination(source, "summary.pdf").unwrap(),
+            PathBuf::from("/tmp/summary.pdf")
+        );
+        assert_eq!(
+            rename_destination(source, "summary.PDF").unwrap(),
+            PathBuf::from("/tmp/summary.PDF")
+        );
+        assert_eq!(
+            rename_destination(source, "  padded  ").unwrap(),
+            PathBuf::from("/tmp/padded.pdf")
+        );
+    }
+
+    #[test]
+    fn rename_splits_only_the_last_extension() {
+        let source = Path::new("/tmp/archive.tar.gz");
+        assert_eq!(
+            rename_split(source),
+            ("archive.tar".to_owned(), Some("gz".to_owned()))
+        );
+        assert_eq!(
+            rename_destination(source, "backup").unwrap(),
+            PathBuf::from("/tmp/backup.gz")
+        );
+    }
+
+    #[test]
+    fn rename_without_extension_and_dotfiles() {
+        assert_eq!(
+            rename_destination(Path::new("/tmp/README"), "docs").unwrap(),
+            PathBuf::from("/tmp/docs")
+        );
+        let dotfile = Path::new("/tmp/.bashrc");
+        assert_eq!(rename_split(dotfile), (".bashrc".to_owned(), None));
+        assert_eq!(
+            rename_destination(dotfile, ".zshrc").unwrap(),
+            PathBuf::from("/tmp/.zshrc")
+        );
+    }
+
+    #[test]
+    fn rename_directory_edits_the_whole_name() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "pcmanfm-rs-rename-dir-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir_all(dir.join("my.folder")).unwrap();
+        let source = dir.join("my.folder");
+        assert_eq!(rename_split(&source), ("my.folder".to_owned(), None));
+        assert_eq!(
+            rename_destination(&source, "your.folder").unwrap(),
+            dir.join("your.folder")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rename_rejects_invalid_names() {
+        let source = Path::new("/tmp/report.pdf");
+        for invalid in ["", "   ", ".", "..", "a/b", "a\0b"] {
+            assert_eq!(rename_destination(source, invalid), None, "{invalid:?}");
+        }
     }
 }

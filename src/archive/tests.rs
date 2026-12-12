@@ -1,7 +1,6 @@
 use super::*;
 use std::os::unix::fs::{symlink, PermissionsExt};
 
-
 fn temp_dir(tag: &str) -> PathBuf {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
