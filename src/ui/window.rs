@@ -103,12 +103,25 @@ impl MainWindow {
         notebook.set_show_border(false);
         notebook.set_widget_name("pcmanfm-rs-notebook");
 
+        // Second notebook for the dual-pane (split) view; hidden until
+        // "Open in New Pane" (or the Dual Pane menu toggle) shows it.
+        let notebook2 = Notebook::new();
+        notebook2.set_scrollable(true);
+        notebook2.set_show_border(false);
+        notebook2.set_widget_name("pcmanfm-rs-notebook2");
+        notebook2.set_visible(false);
+
+        let split_pane = gtk::Paned::new(Orientation::Horizontal);
+        split_pane.set_wide_handle(true);
+        split_pane.pack1(&notebook, true, false);
+        split_pane.pack2(&notebook2, true, false);
+
         let pane = Paned::new(Orientation::Horizontal);
         // The wide handle is the only visible divider: a themed separator
         // spanning the full height, with a generous grab area.
         pane.set_wide_handle(true);
         pane.pack1(&sidebar_box, false, false);
-        pane.pack2(&notebook, true, false);
+        pane.pack2(&split_pane, true, false);
         pane.set_position(config.side_pane_width);
 
         let status = Label::new(Some("Ready"));
@@ -167,7 +180,11 @@ impl MainWindow {
             state,
             window,
             notebook,
+            notebook2,
+            split_pane,
+            active_second: Rc::new(Cell::new(false)),
             pages: Rc::new(RefCell::new(Vec::new())),
+            pages2: Rc::new(RefCell::new(Vec::new())),
             status,
             back,
             forward,
@@ -259,7 +276,12 @@ impl MainWindow {
     fn connect_notebook_signals(&self) {
         let this = self.clone();
         self.notebook.connect_switch_page(move |_, _, _| {
-            this.on_page_switch();
+            this.on_page_switch_pane(false);
+        });
+
+        let this = self.clone();
+        self.notebook2.connect_switch_page(move |_, _, _| {
+            this.on_page_switch_pane(true);
         });
 
         let this = self.clone();
@@ -400,7 +422,12 @@ impl MainWindow {
 
         let this = self.clone();
         self.window.connect_destroy(move |window| {
-            for page in this.pages.borrow().iter() {
+            for page in this
+                .pages
+                .borrow()
+                .iter()
+                .chain(this.pages2.borrow().iter())
+            {
                 page.stop_directory_watch();
                 page.cancel_scan();
                 page.generation.set(page.generation.get().wrapping_add(1));
@@ -453,6 +480,14 @@ impl MainWindow {
             this.apply_config_visibility();
         });
         menu.append(&side_pane);
+
+        let dual_pane = gtk::CheckMenuItem::with_label("Dual Pane");
+        dual_pane.set_active(self.notebook2.is_visible());
+        let this = self.clone();
+        dual_pane.connect_activate(move |_| {
+            this.toggle_second_pane();
+        });
+        menu.append(&dual_pane);
         menu.append(&gtk::SeparatorMenuItem::new());
 
         let bookmark = menu_item("Add Bookmark", "");
@@ -713,6 +748,16 @@ impl MainWindow {
                 .open_paths(vec![window_target.clone()], true);
         });
         menu.append(&open_window);
+
+        if target.is_dir() {
+            let open_pane = menu_item("Open in New Pane", "");
+            let this_pane = this.clone();
+            let pane_target = target.clone();
+            open_pane.connect_activate(move |_| {
+                this_pane.open_in_new_pane(&pane_target, false);
+            });
+            menu.append(&open_pane);
+        }
 
         let in_trash = TrashContext::default().is_files_dir(&target);
         if !in_trash {

@@ -254,15 +254,67 @@ pub(crate) fn token2_cancelled(page: &BrowserPage) -> bool {
 
 impl MainWindow {
     pub(crate) fn active_page(&self) -> Option<BrowserPage> {
+        if self.active_second.get() {
+            if let Some(page) = self
+                .notebook2
+                .current_page()
+                .and_then(|index| self.pages2.borrow().get(index as usize).cloned())
+            {
+                return Some(page);
+            }
+        }
         let index = self.notebook.current_page()? as usize;
         self.pages.borrow().get(index).cloned()
+    }
+
+    /// Open `path` in the other pane, enabling the dual-pane view if it
+    /// was hidden. Called from the "Open in New Pane" context menus.
+    pub(crate) fn open_in_new_pane(&self, path: &Path, from_second: bool) {
+        if !self.notebook2.is_visible() {
+            self.show_second_pane();
+        }
+        self.add_tab_to(path.to_path_buf(), !from_second);
+    }
+
+    /// Show the second pane (positioning the divider at the middle).
+    pub(crate) fn show_second_pane(&self) {
+        self.notebook2.set_visible(true);
+        let half = (self.split_pane.allocated_width() / 2).max(240);
+        self.split_pane.set_position(half);
+        // Re-centre after layout allocates the now-visible second pane
+        // (the first measurement only saw the hidden pane's width).
+        let pane = self.split_pane.clone();
+        glib::idle_add_local_once(move || {
+            let half = (pane.allocated_width() / 2).max(240);
+            pane.set_position(half);
+        });
+    }
+
+    /// Toggle dual-pane visibility from the main menu. Opening the
+    /// second pane seeds it with a tab on the active folder.
+    pub(crate) fn toggle_second_pane(&self) {
+        if self.notebook2.is_visible() {
+            self.notebook2.set_visible(false);
+            self.on_page_switch_pane(false);
+        } else {
+            self.show_second_pane();
+            if self.pages2.borrow().is_empty() {
+                let start = self
+                    .active_page()
+                    .map(|page| page.path.borrow().clone())
+                    .unwrap_or_else(home_dir);
+                self.add_tab_to(start, true);
+            } else {
+                self.on_page_switch_pane(true);
+            }
+        }
     }
 
     pub(crate) fn open_path(&self, path: &Path, new_tab: bool) {
         let path = resolve_path(path);
         match fs::metadata(&path) {
             Ok(metadata) if metadata.is_dir() => {
-                if new_tab || self.pages.borrow().is_empty() {
+                if new_tab || self.active_page().is_none() {
                     self.add_tab(path);
                 } else if let Some(page) = self.active_page() {
                     page.navigate_to(path, true);
@@ -277,7 +329,11 @@ impl MainWindow {
     }
 
     pub(crate) fn add_tab(&self, path: PathBuf) {
-        let page = BrowserPage::new(
+        self.add_tab_to(path, false);
+    }
+
+    pub(crate) fn add_tab_to(&self, path: PathBuf, second: bool) {
+        let mut page = BrowserPage::new(
             self.state.clone(),
             self.window.clone(),
             self.status.clone(),
@@ -289,7 +345,12 @@ impl MainWindow {
             self.location.clone(),
             path.clone(),
         );
-        let index = self.pages.borrow().len();
+        page.pane2 = second;
+        let index = if second {
+            self.pages2.borrow().len()
+        } else {
+            self.pages.borrow().len()
+        };
         let tab_label = gtk::Box::new(Orientation::Horizontal, 4);
         let tab_icon = gtk::Image::from_icon_name(Some("folder"), IconSize::Menu);
         tab_label.pack_start(&tab_icon, false, false, 0);
@@ -303,16 +364,30 @@ impl MainWindow {
         tab_label.pack_end(&close, false, false, 0);
         tab_label.show_all();
 
-        self.notebook.append_page(&page.root, Some(&tab_label));
+        if second {
+            self.notebook2.append_page(&page.root, Some(&tab_label));
+        } else {
+            self.notebook.append_page(&page.root, Some(&tab_label));
+        }
         page.root.show_all();
         // GtkStack drops the pre-map visible-child selection when the page
         // is first shown, so re-apply now that the stack is realized.
         page.apply_view_mode();
-        self.pages.borrow_mut().push(page.clone());
-        self.notebook.set_current_page(Some(index as u32));
-        self.notebook.set_tab_reorderable(&page.root, true);
-        self.notebook
-            .set_show_tabs(self.state.config.borrow().show_tabs || self.pages.borrow().len() > 1);
+        if second {
+            self.pages2.borrow_mut().push(page.clone());
+            self.notebook2.set_current_page(Some(index as u32));
+            self.notebook2.set_tab_reorderable(&page.root, true);
+            self.notebook2.set_show_tabs(
+                self.state.config.borrow().show_tabs || self.pages2.borrow().len() > 1,
+            );
+        } else {
+            self.pages.borrow_mut().push(page.clone());
+            self.notebook.set_current_page(Some(index as u32));
+            self.notebook.set_tab_reorderable(&page.root, true);
+            self.notebook.set_show_tabs(
+                self.state.config.borrow().show_tabs || self.pages.borrow().len() > 1,
+            );
+        }
 
         let this = self.clone();
         let page_for_close = page.clone();
@@ -321,40 +396,85 @@ impl MainWindow {
         });
 
         page.navigate_to(path, true);
-        self.on_page_switch();
+        self.on_page_switch_pane(second);
     }
 
     pub(crate) fn close_page(&self, page: &BrowserPage) {
-        let index = {
-            let pages = self.pages.borrow();
-            pages
+        let second = page.pane2;
+        let index = if second {
+            self.pages2
+                .borrow()
+                .iter()
+                .position(|candidate| candidate.root == page.root)
+        } else {
+            self.pages
+                .borrow()
                 .iter()
                 .position(|candidate| candidate.root == page.root)
         };
         let Some(index) = index else { return };
         page.cancel_scan();
         page.generation.set(page.generation.get().wrapping_add(1));
-        self.pages.borrow_mut().remove(index);
-        self.notebook.remove_page(Some(index as u32));
-        self.notebook
-            .set_show_tabs(self.state.config.borrow().show_tabs || self.pages.borrow().len() > 1);
-        if self.pages.borrow().is_empty() {
+        if second {
+            self.pages2.borrow_mut().remove(index);
+            self.notebook2.remove_page(Some(index as u32));
+            self.notebook2.set_show_tabs(
+                self.state.config.borrow().show_tabs || self.pages2.borrow().len() > 1,
+            );
+            if self.pages2.borrow().is_empty() {
+                // Last second-pane tab closed: collapse back to one pane.
+                self.notebook2.set_visible(false);
+            }
+        } else {
+            self.pages.borrow_mut().remove(index);
+            self.notebook.remove_page(Some(index as u32));
+            self.notebook.set_show_tabs(
+                self.state.config.borrow().show_tabs || self.pages.borrow().len() > 1,
+            );
+        }
+        if self.pages.borrow().is_empty() && self.pages2.borrow().is_empty() {
             self.window.close();
         } else {
-            self.on_page_switch();
+            self.on_page_switch_pane(self.active_second.get());
         }
     }
 
-    pub(crate) fn on_page_switch(&self) {
-        let current = self.notebook.current_page().unwrap_or(0) as usize;
-        for (index, page) in self.pages.borrow().iter().enumerate() {
-            page.is_active.set(index == current);
-            if index == current {
+    pub(crate) fn on_page_switch_pane(&self, second: bool) {
+        let second = second && !self.pages2.borrow().is_empty();
+        self.active_second.set(second);
+        let (current, pages, pages2) = if second {
+            (
+                self.notebook2.current_page().unwrap_or(0) as usize,
+                self.pages.borrow(),
+                self.pages2.borrow(),
+            )
+        } else {
+            (
+                self.notebook.current_page().unwrap_or(0) as usize,
+                self.pages.borrow(),
+                self.pages2.borrow(),
+            )
+        };
+        for (index, page) in pages.iter().enumerate() {
+            page.is_active.set(!second && index == current);
+        }
+        for (index, page) in pages2.iter().enumerate() {
+            page.is_active.set(second && index == current);
+            if second && index == current {
                 page.sync_location();
                 page.show_status();
                 page.update_title();
             }
         }
+        if !second {
+            if let Some(page) = pages.get(current) {
+                page.sync_location();
+                page.show_status();
+                page.update_title();
+            }
+        }
+        drop(pages);
+        drop(pages2);
         self.sync_sidebar_selection();
         self.update_navigation_buttons();
         self.apply_config_visibility();

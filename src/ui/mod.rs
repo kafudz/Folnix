@@ -471,7 +471,11 @@ struct MainWindow {
     state: AppState,
     window: ApplicationWindow,
     notebook: Notebook,
+    notebook2: Notebook,
+    split_pane: gtk::Paned,
+    active_second: Rc<Cell<bool>>,
     pages: Rc<RefCell<Vec<BrowserPage>>>,
+    pages2: Rc<RefCell<Vec<BrowserPage>>>,
     status: Label,
     back: Button,
     forward: Button,
@@ -553,7 +557,12 @@ impl MainWindow {
         }
         self.notebook
             .set_show_tabs(config.show_tabs || self.pages.borrow().len() > 1);
+        self.notebook2
+            .set_show_tabs(config.show_tabs || self.pages2.borrow().len() > 1);
         for page in self.pages.borrow().iter() {
+            page.apply_config_visibility();
+        }
+        for page in self.pages2.borrow().iter() {
             page.apply_config_visibility();
         }
     }

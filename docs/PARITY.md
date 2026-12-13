@@ -36,7 +36,7 @@ Status key: ✅ implemented · ◐ partial · ❌ missing
 | Custom actions (user context-menu commands) | ✅ | ❌ | — |
 | Translations | ✅ gettext, many languages | ◐ | Dependency-free catalogs (id/de) for menus/toolbar; dialogs/preferences still English |
 | Single instance | ✅ | ✅ | Unix-socket forwarding, `--new-win` |
-| Twin/split pane | ✅ (in some builds) | ❌ | Tabs instead |
+| Twin/split pane | ✅ (in some builds) | ✅ | Dual pane via “Open in New Pane” context menus or the Dual Pane main-menu toggle; closing the last second-pane tab collapses back to one pane |
 | Preferences storage | GSettings | config file | Deliberate divergence: `pcmanfm/<profile>/pcmanfm.conf`, unknown keys preserved |
 | Archive compression/extraction | via external tools | ✅ built in | Deliberate extra: zip/7z/tar/rar with traversal, size, and ratio guards |
 | Transfer cancellation | — | ✅ | Deliberate extra: Cancel button on the transfer card |
