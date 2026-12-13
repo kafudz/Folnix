@@ -19,8 +19,10 @@ listed there too.
 - Dual-pane mode: “Open in New Pane” in file/sidebar context menus
   opens a folder side-by-side in a second tabbed pane (drag between
   panes works as usual), toggled from the main menu as “Dual Pane”.
-  Close the second pane from its tab-bar × or “Close Pane”; the
-  divider keeps its proportion when the window is resized
+  Selected items can be copied or moved straight across with
+  “Copy/Move to Other Pane”. Close the second pane from its tab-bar
+  × or “Close Pane”; the divider keeps its proportion when the
+  window is resized
 - Icon / Compact / Detailed / Thumbnail views, zoom, remembered
   per-folder view modes, and HEIF/AVIF/TIFF/WebP thumbnails
   (external converters used only when gdk-pixbuf has no loader)

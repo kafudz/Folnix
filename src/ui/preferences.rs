@@ -176,7 +176,7 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
 
     for window in state.windows.borrow().iter() {
         window.apply_config_visibility();
-        for page in window.pages.borrow().iter().cloned().collect::<Vec<_>>() {
+        for page in window.all_pages() {
             page.set_hidden(hidden.is_active());
             page.set_sort(new_sort);
             page.set_view_mode(view_mode);

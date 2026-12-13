@@ -71,7 +71,7 @@ impl MainWindow {
             if !paths.is_empty() {
                 self.state.clipboard.borrow_mut().paths = paths.clone();
                 self.state.clipboard.borrow_mut().cut = false;
-                set_clipboard_paths(&page.window, &paths);
+                set_clipboard_paths(&paths);
                 page.set_status(&format!("Copied {} item(s)", paths.len()));
             }
         }
@@ -95,7 +95,7 @@ impl MainWindow {
             if !paths.is_empty() {
                 self.state.clipboard.borrow_mut().paths = paths.clone();
                 self.state.clipboard.borrow_mut().cut = true;
-                set_clipboard_paths(&page.window, &paths);
+                set_clipboard_paths(&paths);
                 page.set_status(&format!("Cut {} item(s)", paths.len()));
             }
         }
@@ -479,10 +479,24 @@ impl MainWindow {
     }
 
     pub(super) fn empty_trash(&self) {
+        // Snapshot before confirming: the empty must delete only what
+        // was in the trash when the user was asked, never items trashed
+        // while the dialog (or the deletion) is in progress.
+        let context = TrashContext::default();
+        let snapshot = match context.snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                crate::dialogs::show_error(
+                    Some(&self.window),
+                    &format!("Cannot empty Trash: {error}"),
+                );
+                return;
+            }
+        };
         if !crate::dialogs::confirm_dialog(&self.window, "Empty the Trash permanently?") {
             return;
         }
-        match TrashContext::default().empty() {
+        match context.empty_snapshot(&snapshot) {
             Ok(()) => {
                 if let Some(page) = self.active_page() {
                     page.reload();

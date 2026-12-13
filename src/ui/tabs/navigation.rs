@@ -38,6 +38,31 @@ pub(super) fn history_step(
     history.get(target).map(|path| (target, path.clone()))
 }
 
+/// What must happen after a tab closes: the window may have to close,
+/// the second pane may have to collapse, or — when the last main-pane
+/// tab goes away while the split pane still has tabs — those tabs are
+/// promoted into the main pane so no blank pane is left behind.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum PaneCollapse {
+    None,
+    CloseWindow,
+    HideSecond,
+    PromoteSecond,
+}
+
+pub(super) fn collapse_after_close(closed_pane: usize, remaining: [usize; 2]) -> PaneCollapse {
+    if remaining == [0, 0] {
+        return PaneCollapse::CloseWindow;
+    }
+    if remaining[closed_pane] != 0 {
+        return PaneCollapse::None;
+    }
+    match closed_pane {
+        0 => PaneCollapse::PromoteSecond,
+        _ => PaneCollapse::HideSecond,
+    }
+}
+
 impl BrowserPage {
     pub(crate) fn navigate_to(&self, target: PathBuf, record_history: bool) {
         let target = resolve_path_for(&self.path.borrow(), &target);
@@ -255,16 +280,11 @@ pub(crate) fn token2_cancelled(page: &BrowserPage) -> bool {
 impl MainWindow {
     pub(crate) fn active_page(&self) -> Option<BrowserPage> {
         if self.active_second.get() {
-            if let Some(page) = self
-                .notebook2
-                .current_page()
-                .and_then(|index| self.pages2.borrow().get(index as usize).cloned())
-            {
+            if let Some(page) = self.panes[1].current_page() {
                 return Some(page);
             }
         }
-        let index = self.notebook.current_page()? as usize;
-        self.pages.borrow().get(index).cloned()
+        self.panes[0].current_page()
     }
 
     /// Open `path` in the other pane, enabling the dual-pane view if it
@@ -280,13 +300,13 @@ impl MainWindow {
     /// ratio, or the middle on first use).
     pub(crate) fn show_second_pane(&self) {
         self.dual.set(true);
-        self.notebook2.set_visible(true);
+        self.panes[1].notebook.set_visible(true);
         self.apply_split_position();
         // Re-apply after layout allocates the now-visible second pane
         // (the first measurement only saw the hidden pane's width).
         let this = self.clone();
         glib::idle_add_local_once(move || this.apply_split_position());
-        if !self.pages2.borrow().is_empty() {
+        if !self.panes[1].is_empty() {
             self.on_page_switch_pane(true);
         }
     }
@@ -298,8 +318,7 @@ impl MainWindow {
         if width <= 0 {
             return;
         }
-        let ratio = self.split_ratio.get().clamp(0.15, 0.85);
-        let target = (f64::from(width) * ratio).round() as i32;
+        let target = (f64::from(width) * clamp_split_ratio(self.split_ratio.get())).round() as i32;
         if self.split_pane.position() != target {
             self.split_pane.set_position(target);
         }
@@ -308,7 +327,7 @@ impl MainWindow {
     /// Collapse the second pane without discarding its tabs.
     pub(crate) fn hide_second_pane(&self) {
         self.dual.set(false);
-        self.notebook2.set_visible(false);
+        self.panes[1].notebook.set_visible(false);
         self.active_second.set(false);
         self.on_page_switch_pane(false);
     }
@@ -317,7 +336,7 @@ impl MainWindow {
     /// pane. Exposed by the pane close button and context menu.
     pub(crate) fn close_second_pane(&self) {
         loop {
-            let page = self.pages2.borrow().last().cloned();
+            let page = self.panes[1].pages.borrow().last().cloned();
             let Some(page) = page else { break };
             self.close_page(&page);
         }
@@ -338,11 +357,42 @@ impl MainWindow {
             .map(|page| page.path.borrow().clone())
             .unwrap_or_else(home_dir);
         self.show_second_pane();
-        if self.pages2.borrow().is_empty() {
+        if self.panes[1].is_empty() {
             self.add_tab_to(start, true);
         } else {
             self.on_page_switch_pane(true);
         }
+    }
+
+    /// The active page of the pane opposite `from_second`.
+    fn other_pane_page(&self, from_second: bool) -> Option<BrowserPage> {
+        self.pane(!from_second).current_page()
+    }
+
+    /// Copy (or move, for `cut`) the source page's selection into the
+    /// other pane's current folder. Backs the context-menu
+    /// "Copy/Move to Other Pane" actions; drag-and-drop between panes
+    /// goes through the usual drop handling instead.
+    pub(crate) fn copy_move_to_other_pane(&self, source: BrowserPage, cut: bool) {
+        if !self.dual.get() {
+            return;
+        }
+        let Some(from_index) = self.pane_index_of(&source.root) else {
+            return;
+        };
+        let paths = source.selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let Some(destination_page) = self.other_pane_page(from_index == 1) else {
+            return;
+        };
+        let destination = destination_page.path.borrow().clone();
+        if !destination.is_dir() {
+            source.set_status(&format!("{} is not a folder", destination.display()));
+            return;
+        }
+        source.transfer_paths_to(destination, paths, !cut);
     }
 
     pub(crate) fn open_path(&self, path: &Path, new_tab: bool) {
@@ -368,6 +418,8 @@ impl MainWindow {
     }
 
     pub(crate) fn add_tab_to(&self, path: PathBuf, second: bool) {
+        let pane = self.pane(second).clone();
+        let index = pane.len();
         let page = BrowserPage::new(
             self.state.clone(),
             self.window.clone(),
@@ -380,12 +432,6 @@ impl MainWindow {
             self.location.clone(),
             path.clone(),
         );
-        page.pane2.set(second);
-        let index = if second {
-            self.pages2.borrow().len()
-        } else {
-            self.pages.borrow().len()
-        };
         let tab_label = gtk::Box::new(Orientation::Horizontal, 4);
         let tab_icon = gtk::Image::from_icon_name(Some("folder"), IconSize::Menu);
         tab_label.pack_start(&tab_icon, false, false, 0);
@@ -399,30 +445,15 @@ impl MainWindow {
         tab_label.pack_end(&close, false, false, 0);
         tab_label.show_all();
 
-        if second {
-            self.notebook2.append_page(&page.root, Some(&tab_label));
-        } else {
-            self.notebook.append_page(&page.root, Some(&tab_label));
-        }
+        pane.notebook.append_page(&page.root, Some(&tab_label));
         page.root.show_all();
         // GtkStack drops the pre-map visible-child selection when the page
         // is first shown, so re-apply now that the stack is realized.
         page.apply_view_mode();
-        if second {
-            self.pages2.borrow_mut().push(page.clone());
-            self.notebook2.set_current_page(Some(index as u32));
-            self.notebook2.set_tab_reorderable(&page.root, true);
-            self.notebook2.set_show_tabs(
-                self.state.config.borrow().show_tabs || self.pages2.borrow().len() > 1,
-            );
-        } else {
-            self.pages.borrow_mut().push(page.clone());
-            self.notebook.set_current_page(Some(index as u32));
-            self.notebook.set_tab_reorderable(&page.root, true);
-            self.notebook.set_show_tabs(
-                self.state.config.borrow().show_tabs || self.pages.borrow().len() > 1,
-            );
-        }
+        pane.pages.borrow_mut().push(page.clone());
+        pane.notebook.set_current_page(Some(index as u32));
+        pane.notebook.set_tab_reorderable(&page.root, true);
+        pane.sync_tabs_visibility(self.state.config.borrow().show_tabs);
 
         let this = self.clone();
         let page_for_close = page.clone();
@@ -435,82 +466,86 @@ impl MainWindow {
     }
 
     pub(crate) fn close_page(&self, page: &BrowserPage) {
-        let second = page.pane2.get();
-        let index = if second {
-            self.pages2
-                .borrow()
-                .iter()
-                .position(|candidate| candidate.root == page.root)
-        } else {
-            self.pages
-                .borrow()
-                .iter()
-                .position(|candidate| candidate.root == page.root)
+        let Some(pane_index) = self.pane_index_of(&page.root) else {
+            return;
         };
-        let Some(index) = index else { return };
+        let pane = self.panes[pane_index].clone();
+        let Some(index) = pane.index_of(&page.root) else {
+            return;
+        };
         page.cancel_scan();
         page.generation.set(page.generation.get().wrapping_add(1));
-        if second {
-            self.pages2.borrow_mut().remove(index);
-            self.notebook2.remove_page(Some(index as u32));
-            self.notebook2.set_show_tabs(
-                self.state.config.borrow().show_tabs || self.pages2.borrow().len() > 1,
-            );
-            if self.pages2.borrow().is_empty() {
-                // Last second-pane tab closed: collapse back to one pane.
+        pane.pages.borrow_mut().remove(index);
+        pane.notebook.remove_page(Some(index as u32));
+        pane.sync_tabs_visibility(self.state.config.borrow().show_tabs);
+
+        let remaining = [self.panes[0].len(), self.panes[1].len()];
+        match collapse_after_close(pane_index, remaining) {
+            PaneCollapse::CloseWindow => self.window.close(),
+            PaneCollapse::HideSecond => {
                 self.dual.set(false);
-                self.notebook2.set_visible(false);
+                self.active_second.set(false);
+                self.panes[1].notebook.set_visible(false);
+                self.on_page_switch_pane(false);
             }
-        } else {
-            self.pages.borrow_mut().remove(index);
-            self.notebook.remove_page(Some(index as u32));
-            self.notebook.set_show_tabs(
-                self.state.config.borrow().show_tabs || self.pages.borrow().len() > 1,
-            );
-        }
-        if self.pages.borrow().is_empty() && self.pages2.borrow().is_empty() {
-            self.window.close();
-        } else {
-            self.on_page_switch_pane(self.active_second.get());
+            PaneCollapse::PromoteSecond => self.promote_second_pane_tabs(),
+            PaneCollapse::None => self.on_page_switch_pane(self.active_second.get()),
         }
     }
 
+    /// Move every second-pane tab into the main pane (used when the last
+    /// main-pane tab closes) so the window never shows a blank pane.
+    /// Tab order and the second pane's current tab are preserved.
+    fn promote_second_pane_tabs(&self) {
+        let (source, target) = (self.panes[1].clone(), self.panes[0].clone());
+        let current = source.notebook.current_page().unwrap_or(0) as usize;
+        let pages = source.snapshot();
+        let labels: Vec<Option<gtk::Widget>> = pages
+            .iter()
+            .map(|page| source.notebook.tab_label(&page.root))
+            .collect();
+        for index in (0..pages.len()).rev() {
+            source.notebook.remove_page(Some(index as u32));
+        }
+        source.pages.borrow_mut().clear();
+        for (page, label) in pages.iter().zip(labels.iter()) {
+            target.notebook.append_page(&page.root, label.as_ref());
+            target.pages.borrow_mut().push(page.clone());
+            target.notebook.set_tab_reorderable(&page.root, true);
+            // show() not show_all(): the page was already shown in the
+            // other notebook, and show_all() would resurrect descendants
+            // that are deliberately hidden (the empty-folder overlay,
+            // hidden views). Nothing re-hides them after a move.
+            page.root.show();
+            page.empty_box.set_visible(page.entries.borrow().is_empty());
+        }
+        target.sync_tabs_visibility(self.state.config.borrow().show_tabs);
+        source.sync_tabs_visibility(self.state.config.borrow().show_tabs);
+        self.dual.set(false);
+        self.active_second.set(false);
+        source.notebook.set_visible(false);
+        if current < target.len() {
+            target.notebook.set_current_page(Some(current as u32));
+        }
+        self.on_page_switch_pane(false);
+    }
+
     pub(crate) fn on_page_switch_pane(&self, second: bool) {
-        let second = second && self.dual.get() && !self.pages2.borrow().is_empty();
+        let second = second && self.dual.get() && !self.panes[1].is_empty();
         self.active_second.set(second);
-        let (current, pages, pages2) = if second {
-            (
-                self.notebook2.current_page().unwrap_or(0) as usize,
-                self.pages.borrow(),
-                self.pages2.borrow(),
-            )
-        } else {
-            (
-                self.notebook.current_page().unwrap_or(0) as usize,
-                self.pages.borrow(),
-                self.pages2.borrow(),
-            )
-        };
-        for (index, page) in pages.iter().enumerate() {
-            page.is_active.set(!second && index == current);
-        }
-        for (index, page) in pages2.iter().enumerate() {
-            page.is_active.set(second && index == current);
-            if second && index == current {
-                page.sync_location();
-                page.show_status();
-                page.update_title();
+        let active_index = usize::from(second);
+        for (pane_index, pane) in self.panes.iter().enumerate() {
+            let current = pane.notebook.current_page().unwrap_or(0) as usize;
+            for (index, page) in pane.pages.borrow().iter().enumerate() {
+                let is_current = pane_index == active_index && index == current;
+                page.is_active.set(is_current);
+                if is_current {
+                    page.sync_location();
+                    page.show_status();
+                    page.update_title();
+                }
             }
         }
-        if !second {
-            if let Some(page) = pages.get(current) {
-                page.sync_location();
-                page.show_status();
-                page.update_title();
-            }
-        }
-        drop(pages);
-        drop(pages2);
         self.sync_sidebar_selection();
         self.update_navigation_buttons();
         self.apply_config_visibility();
@@ -580,6 +615,34 @@ mod tests {
         );
         // At the root nothing is available.
         assert_eq!(nav_sensitivity(0, 1, Path::new("/")), (false, false, false));
+    }
+
+    #[test]
+    fn clamp_split_ratio_bounds_panes() {
+        assert_eq!(clamp_split_ratio(0.5), 0.5);
+        assert_eq!(clamp_split_ratio(0.0), 0.15);
+        assert_eq!(clamp_split_ratio(1.0), 0.85);
+        assert_eq!(clamp_split_ratio(-3.0), 0.15);
+        assert_eq!(clamp_split_ratio(f64::NAN), 0.5);
+    }
+
+    #[test]
+    fn collapse_after_close_covers_every_case() {
+        // Nothing left anywhere: close the window.
+        assert_eq!(collapse_after_close(0, [0, 0]), PaneCollapse::CloseWindow);
+        assert_eq!(collapse_after_close(1, [0, 0]), PaneCollapse::CloseWindow);
+        // Last main-pane tabs gone but the split pane has tabs: promote
+        // them instead of leaving a blank main pane behind.
+        assert_eq!(collapse_after_close(0, [0, 2]), PaneCollapse::PromoteSecond);
+        assert_eq!(collapse_after_close(0, [0, 1]), PaneCollapse::PromoteSecond);
+        // Last split-pane tab gone: collapse back to one pane.
+        assert_eq!(collapse_after_close(1, [2, 0]), PaneCollapse::HideSecond);
+        assert_eq!(collapse_after_close(1, [1, 0]), PaneCollapse::HideSecond);
+        // The closed pane still has tabs: nothing special.
+        assert_eq!(collapse_after_close(0, [1, 1]), PaneCollapse::None);
+        assert_eq!(collapse_after_close(0, [1, 0]), PaneCollapse::None);
+        assert_eq!(collapse_after_close(1, [1, 1]), PaneCollapse::None);
+        assert_eq!(collapse_after_close(1, [0, 1]), PaneCollapse::None);
     }
 
     #[test]

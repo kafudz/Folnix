@@ -17,9 +17,6 @@ pub(super) struct DropHover {
 
 #[derive(Clone)]
 pub(super) struct BrowserPage {
-    /// True for pages living in the second (split) pane. Shared so the
-    /// signal handlers cloned during construction see the final value.
-    pub(super) pane2: Rc<Cell<bool>>,
     pub(super) state: AppState,
     pub(super) window: ApplicationWindow,
     pub(super) root: GtkBox,
@@ -205,7 +202,6 @@ impl BrowserPage {
         drop(config);
 
         let page = Self {
-            pane2: Rc::new(Cell::new(false)),
             state,
             window,
             root,
@@ -298,6 +294,17 @@ impl BrowserPage {
             .cloned()
     }
 
+    /// Which pane (0 = main, 1 = split) this page lives in, derived from
+    /// the pane's page list so it can never disagree with the notebook.
+    pub(super) fn pane_index(&self) -> Option<usize> {
+        self.main_window()
+            .and_then(|main| main.pane_index_of(&self.root))
+    }
+
+    pub(super) fn in_second_pane(&self) -> bool {
+        self.pane_index() == Some(1)
+    }
+
     /// Context menu for the folder itself, shown when the right-click does not
     /// land on an item.
     pub(super) fn show_empty_space_menu(&self, event: &gdk::EventButton) {
@@ -336,7 +343,7 @@ impl BrowserPage {
             let open_pane = menu_item("Open in New Pane", "");
             let this_pane = self.clone();
             let pane_target = folder.clone();
-            let from_second = self.pane2.get();
+            let from_second = self.in_second_pane();
             open_pane.connect_activate(move |_| {
                 if let Some(main) = this_pane.main_window() {
                     main.open_in_new_pane(&pane_target, from_second);
@@ -344,7 +351,7 @@ impl BrowserPage {
             });
             menu.append(&open_pane);
 
-            if self.pane2.get() {
+            if self.in_second_pane() {
                 let close_pane = menu_item("Close Pane", "");
                 let this_close = self.clone();
                 close_pane.connect_activate(move |_| {
@@ -528,7 +535,7 @@ impl BrowserPage {
                 .as_ref()
                 .map(|entry| entry.path.clone())
                 .unwrap_or_default();
-            let from_second = self.pane2.get();
+            let from_second = self.in_second_pane();
             open_pane.connect_activate(move |_| {
                 if let Some(main) = this_pane.main_window() {
                     main.open_in_new_pane(&pane_target, from_second);
@@ -576,6 +583,29 @@ impl BrowserPage {
                 }
             });
             menu.append(&paste);
+
+            // Dual-pane transfers act on the current selection; the
+            // clicked item was marked selected above.
+            let dual_open = self.main_window().is_some_and(|main| main.dual.get());
+            if dual_open && !self.selected_paths().is_empty() {
+                let copy_other = menu_item("Copy to Other Pane", "");
+                let this = self.clone();
+                copy_other.connect_activate(move |_| {
+                    if let Some(main) = this.main_window() {
+                        main.copy_move_to_other_pane(this.clone(), false);
+                    }
+                });
+                menu.append(&copy_other);
+
+                let move_other = menu_item("Move to Other Pane", "");
+                let this = self.clone();
+                move_other.connect_activate(move |_| {
+                    if let Some(main) = this.main_window() {
+                        main.copy_move_to_other_pane(this.clone(), true);
+                    }
+                });
+                menu.append(&move_other);
+            }
         }
 
         let rename = menu_item("Rename…", "F2");

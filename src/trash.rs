@@ -51,6 +51,15 @@ impl Default for TrashContext {
     }
 }
 
+/// The set of paths one empty operation may delete, captured before
+/// any deletion (see [`TrashContext::snapshot`]).
+#[derive(Debug, Clone)]
+pub struct TrashSnapshot {
+    pub entries: Vec<TrashEntry>,
+    /// Orphan payloads/infos present when the snapshot was taken.
+    pub orphans: Vec<PathBuf>,
+}
+
 impl TrashContext {
     pub fn new(data_home: impl Into<PathBuf>) -> Self {
         Self {
@@ -294,45 +303,72 @@ impl TrashContext {
         }
     }
 
-    pub fn empty(&self) -> io::Result<()> {
-        // Attempt every entry; report the first failure afterwards instead
-        // of leaving the remaining entries behind.
-        let mut first_error: Option<io::Error> = None;
-        for entry in self.list()? {
-            if let Err(error) = self.remove_permanently(&entry) {
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
-            }
-        }
-        // Orphan sweep: payloads without info files (and vice versa) are
-        // invisible to list(), so remove whatever remains under every
-        // covered trash root's files/ and info/ directories.
+    /// Capture everything `empty_snapshot` may delete: the listed
+    /// entries plus the orphan payloads/infos (invisible to `list()`)
+    /// present right now. Anything trashed after this point is not in
+    /// the snapshot and survives the empty, even if it reuses a name
+    /// freed by a deletion earlier in the same empty operation.
+    pub fn snapshot(&self) -> io::Result<TrashSnapshot> {
+        let entries = self.list()?;
+        let known: std::collections::HashSet<PathBuf> = entries
+            .iter()
+            .flat_map(|entry| [entry.trash_path.clone(), entry.info_path.clone()])
+            .collect();
+        let mut orphans = Vec::new();
         for (root, _) in self.trash_roots() {
             for sub in ["files", "info"] {
                 let dir = root.join(sub);
                 if let Ok(read_dir) = fs::read_dir(&dir) {
                     for item in read_dir.flatten() {
                         let path = item.path();
-                        if let Ok(meta) = fs::symlink_metadata(&path) {
-                            let result =
-                                if meta.file_type().is_dir() && !meta.file_type().is_symlink() {
-                                    fs::remove_dir_all(&path)
-                                } else {
-                                    fs::remove_file(&path)
-                                };
-                            if first_error.is_none() {
-                                first_error = result.err();
-                            }
+                        if !known.contains(&path) {
+                            orphans.push(path);
                         }
                     }
                 }
+            }
+        }
+        Ok(TrashSnapshot { entries, orphans })
+    }
+
+    /// Permanently delete exactly the snapshot's entries and orphans.
+    /// Attempt every path; report the first failure afterwards instead
+    /// of leaving the remaining paths behind.
+    pub fn empty_snapshot(&self, snapshot: &TrashSnapshot) -> io::Result<()> {
+        let mut first_error: Option<io::Error> = None;
+        let mut note = |result: io::Result<()>| {
+            if first_error.is_none() {
+                first_error = result.err();
+            }
+        };
+        for entry in &snapshot.entries {
+            note(self.remove_permanently(entry));
+        }
+        for path in &snapshot.orphans {
+            match fs::symlink_metadata(path) {
+                Ok(meta) => {
+                    let result = if meta.file_type().is_dir() && !meta.file_type().is_symlink() {
+                        fs::remove_dir_all(path)
+                    } else {
+                        fs::remove_file(path)
+                    };
+                    note(result);
+                }
+                // Already gone (restored or removed concurrently): the
+                // goal state is reached, so that is not an error.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => note(Err(error)),
             }
         }
         match first_error {
             Some(error) => Err(error),
             None => Ok(()),
         }
+    }
+
+    pub fn empty(&self) -> io::Result<()> {
+        let snapshot = self.snapshot()?;
+        self.empty_snapshot(&snapshot)
     }
 
     fn destination_dirs(
@@ -953,6 +989,31 @@ mod tests {
         assert!(context.list().unwrap().is_empty());
         assert_eq!(fs::read_dir(context.files_dir()).unwrap().count(), 0);
         assert_eq!(fs::read_dir(context.info_dir()).unwrap().count(), 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn empty_snapshot_spares_items_trashed_after_the_snapshot() {
+        let root = temp_dir();
+        let context = TrashContext::new(root.join("data"));
+        let first = root.join("first.txt");
+        fs::write(&first, b"1").unwrap();
+        context.trash(&first).unwrap();
+        let snapshot = context.snapshot().unwrap();
+
+        // Trashed after the snapshot (e.g. while the confirm dialog was
+        // up): must survive the empty that uses the snapshot.
+        let second = root.join("second.txt");
+        fs::write(&second, b"2").unwrap();
+        context.trash(&second).unwrap();
+        // An orphan created after the snapshot must survive too.
+        fs::write(context.files_dir().join("late-orphan"), b"o").unwrap();
+
+        context.empty_snapshot(&snapshot).unwrap();
+        let remaining = context.list().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].original, second);
+        assert!(context.files_dir().join("late-orphan").exists());
         fs::remove_dir_all(root).unwrap();
     }
 

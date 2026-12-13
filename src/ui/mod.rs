@@ -466,12 +466,69 @@ impl AppState {
     }
 }
 
+/// Clamp a remembered split ratio so neither pane can vanish; a NaN
+/// ratio (never expected, but cheap to survive) falls back to halves.
+pub(super) fn clamp_split_ratio(ratio: f64) -> f64 {
+    if ratio.is_nan() {
+        0.5
+    } else {
+        ratio.clamp(0.15, 0.85)
+    }
+}
+
+/// One side of the window: a tabbed notebook plus the pages in it.
+/// Both panes share this type so tab operations are written once and
+/// cannot accidentally apply to only the first pane.
+#[derive(Clone)]
+struct Pane {
+    notebook: Notebook,
+    pages: Rc<RefCell<Vec<BrowserPage>>>,
+}
+
+impl Pane {
+    fn new(notebook: Notebook) -> Self {
+        Self {
+            notebook,
+            pages: Rc::new(RefCell::new(Vec::new())),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.pages.borrow().is_empty()
+    }
+
+    fn len(&self) -> usize {
+        self.pages.borrow().len()
+    }
+
+    /// Snapshot of the pages, safe to iterate while handlers mutate the list.
+    fn snapshot(&self) -> Vec<BrowserPage> {
+        self.pages.borrow().clone()
+    }
+
+    fn current_page(&self) -> Option<BrowserPage> {
+        let index = self.notebook.current_page()? as usize;
+        self.pages.borrow().get(index).cloned()
+    }
+
+    fn index_of(&self, root: &GtkBox) -> Option<usize> {
+        self.pages
+            .borrow()
+            .iter()
+            .position(|page| &page.root == root)
+    }
+
+    fn sync_tabs_visibility(&self, show_tabs: bool) {
+        self.notebook.set_show_tabs(show_tabs || self.len() > 1);
+    }
+}
+
 #[derive(Clone)]
 struct MainWindow {
     state: AppState,
     window: ApplicationWindow,
-    notebook: Notebook,
-    notebook2: Notebook,
+    /// Both panes: index 0 is the main pane, index 1 the split pane.
+    panes: [Pane; 2],
     split_pane: gtk::Paned,
     /// Whether the dual-pane view is logically open. Cannot rely on
     /// `notebook2.is_visible()` because `show_all()` un-hides descendants.
@@ -482,8 +539,6 @@ struct MainWindow {
     split_dragging: Rc<Cell<bool>>,
     close_pane: Button,
     active_second: Rc<Cell<bool>>,
-    pages: Rc<RefCell<Vec<BrowserPage>>>,
-    pages2: Rc<RefCell<Vec<BrowserPage>>>,
     status: Label,
     back: Button,
     forward: Button,
@@ -546,6 +601,23 @@ impl MainWindow {
         monitor.connect_volume_changed(r);
     }
 
+    /// The pane for `second == false` (main) or `true` (split).
+    fn pane(&self, second: bool) -> &Pane {
+        &self.panes[usize::from(second)]
+    }
+
+    /// Which pane (0 or 1) currently holds the page rooted at `root`.
+    fn pane_index_of(&self, root: &GtkBox) -> Option<usize> {
+        self.panes
+            .iter()
+            .position(|pane| pane.index_of(root).is_some())
+    }
+
+    /// Every page in every pane, in pane order.
+    fn all_pages(&self) -> Vec<BrowserPage> {
+        self.panes.iter().flat_map(Pane::snapshot).collect()
+    }
+
     fn apply_config_visibility(&self) {
         let config = self.state.config.borrow();
         let show_side_pane = config.show_side_pane && config.side_pane_mode != SidePaneMode::None;
@@ -563,15 +635,11 @@ impl MainWindow {
         if !config.show_toolbar {
             self.search_popover.popdown();
         }
-        self.notebook
-            .set_show_tabs(config.show_tabs || self.pages.borrow().len() > 1);
-        self.notebook2
-            .set_show_tabs(config.show_tabs || self.pages2.borrow().len() > 1);
-        for page in self.pages.borrow().iter() {
-            page.apply_config_visibility();
-        }
-        for page in self.pages2.borrow().iter() {
-            page.apply_config_visibility();
+        for pane in &self.panes {
+            pane.sync_tabs_visibility(config.show_tabs);
+            for page in pane.snapshot() {
+                page.apply_config_visibility();
+            }
         }
     }
 

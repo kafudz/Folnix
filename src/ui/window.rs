@@ -191,16 +191,13 @@ impl MainWindow {
         let main_window = Self {
             state,
             window,
-            notebook,
-            notebook2,
+            panes: [Pane::new(notebook), Pane::new(notebook2)],
             split_pane,
             dual: Rc::new(Cell::new(false)),
             split_ratio: Rc::new(Cell::new(0.5)),
             split_dragging: Rc::new(Cell::new(false)),
             close_pane,
             active_second: Rc::new(Cell::new(false)),
-            pages: Rc::new(RefCell::new(Vec::new())),
-            pages2: Rc::new(RefCell::new(Vec::new())),
             status,
             back,
             forward,
@@ -230,7 +227,7 @@ impl MainWindow {
         // show_all() unhides every descendant; the transfer bar and the
         // second pane must start (and stay) hidden until requested.
         main_window.transfer_card.set_visible(false);
-        main_window.notebook2.set_visible(false);
+        main_window.panes[1].notebook.set_visible(false);
         main_window.apply_config_visibility();
         main_window
     }
@@ -291,15 +288,13 @@ impl MainWindow {
 
     /// Notebook tab switching and side-pane resizing.
     fn connect_notebook_signals(&self) {
-        let this = self.clone();
-        self.notebook.connect_switch_page(move |_, _, _| {
-            this.on_page_switch_pane(false);
-        });
-
-        let this = self.clone();
-        self.notebook2.connect_switch_page(move |_, _, _| {
-            this.on_page_switch_pane(true);
-        });
+        for (index, pane) in self.panes.iter().enumerate() {
+            let second = index == 1;
+            let this = self.clone();
+            pane.notebook.connect_switch_page(move |_, _, _| {
+                this.on_page_switch_pane(second);
+            });
+        }
 
         let this = self.clone();
         self.pane.connect_button_release_event(move |pane, _| {
@@ -347,7 +342,7 @@ impl MainWindow {
                 if width <= 0 {
                     return;
                 }
-                let ratio = this.split_ratio.get().clamp(0.15, 0.85);
+                let ratio = clamp_split_ratio(this.split_ratio.get());
                 let target = (f64::from(width) * ratio).round() as i32;
                 if (pane.position() - target).abs() > 1 {
                     pane.set_position(target);
@@ -485,12 +480,7 @@ impl MainWindow {
 
         let this = self.clone();
         self.window.connect_destroy(move |window| {
-            for page in this
-                .pages
-                .borrow()
-                .iter()
-                .chain(this.pages2.borrow().iter())
-            {
+            for page in this.all_pages().iter() {
                 page.stop_directory_watch();
                 page.cancel_scan();
                 page.generation.set(page.generation.get().wrapping_add(1));

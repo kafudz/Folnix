@@ -20,17 +20,26 @@ pub(super) fn menu_item(label: &str, accelerator: &str) -> gtk::MenuItem {
     item
 }
 
-/// "Copy Path" submenu: plain paths for a terminal, or URIs. With `fixed`
-/// set the given path is copied; otherwise the page's current selection is.
-/// "Open With" submenu for a file: the default application first, then
-/// every shown app that supports the file's MIME type, then the system
-/// application chooser.
 /// Mount operation that answers GVFS credential prompts with a dialog
 /// (passwords, and host-key/confirmation questions via ask-question).
-pub(super) fn remote_mount_operation(parent: &ApplicationWindow) -> gio::MountOperation {
+/// When `preset` carries credentials typed into the Connect dialog they
+/// answer the first prompt without a dialog; a later prompt (rejected
+/// credentials) falls back to asking interactively.
+pub(super) fn remote_mount_operation(
+    parent: &ApplicationWindow,
+    preset: Option<(String, String)>,
+) -> gio::MountOperation {
     let op = gio::MountOperation::new();
     let window = parent.clone();
+    let preset = std::rc::Rc::new(std::cell::RefCell::new(preset));
     op.connect_ask_password(move |op, message, default_user, default_domain, _flags| {
+        if let Some((user, password)) = preset.borrow_mut().take() {
+            op.set_username(Some(&user));
+            op.set_password(Some(&password));
+            op.set_password_save(gio::PasswordSave::ForSession);
+            op.reply(gio::MountOperationResult::Handled);
+            return;
+        }
         // Host-key verification (SSH) also arrives here with no usable
         // credentials: show the message and let the user confirm/abort
         // rather than a username/password form.
@@ -104,8 +113,19 @@ pub(super) fn remote_mount_operation(parent: &ApplicationWindow) -> gio::MountOp
 /// Mount a remote location URI through GVFS (SFTP/FTP/SMB/WebDAV/NFS).
 /// On success the mount appears in the sidebar via VolumeMonitor signals.
 pub(super) fn mount_remote_uri(uri: &str, window: &ApplicationWindow) {
+    mount_remote_uri_with_credentials(uri, window, None);
+}
+
+/// Like [`mount_remote_uri`], but credentials already collected by the
+/// Connect dialog are handed to the mount operation instead of being
+/// asked for a second time.
+pub(super) fn mount_remote_uri_with_credentials(
+    uri: &str,
+    window: &ApplicationWindow,
+    credentials: Option<(String, String)>,
+) {
     let file = gio::File::for_uri(uri);
-    let op = remote_mount_operation(window);
+    let op = remote_mount_operation(window, credentials);
     let error_window = window.clone();
     file.mount_enclosing_volume(
         gio::MountMountFlags::NONE,
@@ -170,14 +190,11 @@ pub(super) fn show_connect_remote(parent: &ApplicationWindow) {
     password.set_activates_default(true);
     let anonymous = gtk::CheckButton::with_label("Connect anonymously");
     let this_combo_port = port.clone();
-    let this_combo_index = combo.clone();
     combo.connect_changed(move |combo| {
         let index = combo.active().unwrap_or(0) as usize;
         if let Some((_, _, default_port)) = protocols.get(index) {
             this_combo_port.set_text(&default_port.to_string());
         }
-        let _ = index;
-        let _ = &this_combo_index;
     });
     port.set_text("22");
 
@@ -190,44 +207,74 @@ pub(super) fn show_connect_remote(parent: &ApplicationWindow) {
     dialog.show_all();
     dialog.set_default_response(ResponseType::Ok);
     let accepted = dialog.run() == ResponseType::Ok;
+    let mut credentials: Option<(String, String)> = None;
     let uri = if accepted {
         let index = combo.active().unwrap_or(0) as usize;
         let (_, scheme, _) = protocols[index];
         let host = server.text().trim().to_owned();
-        let port_text = port.text().trim().to_owned();
-        let folder_text = folder.text().trim().to_owned();
+        let pass: String = password.text().to_string();
         let user = username.text().trim().to_owned();
-        let pass = password.text().to_owned();
         let anonymous = anonymous.is_active();
         if host.is_empty() {
             None
         } else {
-            let mut authority = String::new();
-            if !anonymous && !user.is_empty() {
-                authority.push_str(&format!("{}@", percent_encode_userinfo(&user)));
+            if !anonymous && !user.is_empty() && !pass.is_empty() {
+                credentials = Some((user.clone(), pass.clone()));
             }
-            authority.push_str(&host);
-            if !port_text.is_empty() {
-                authority.push_str(&format!(":{port_text}"));
-            }
-            let mut uri = format!("{scheme}://{authority}");
-            if !folder_text.is_empty() {
-                let folder_text = folder_text.trim_start_matches('/');
-                uri.push('/');
-                uri.push_str(folder_text);
-            }
-            let _ = pass; // password is collected by the mount operation
-            Some(uri)
+            Some(build_remote_uri(
+                scheme,
+                &host,
+                port.text().trim(),
+                folder.text().trim(),
+                &user,
+                &pass,
+                anonymous,
+            ))
         }
     } else {
         None
     };
     dialog.close();
     if let Some(uri) = uri {
-        mount_remote_uri(&uri, parent);
+        mount_remote_uri_with_credentials(&uri, parent, credentials);
     } else if accepted {
         crate::dialogs::show_error(Some(parent), "Please enter a server name.");
     }
+}
+
+/// Build the remote URI for the Connect dialog. The username and (when
+/// given) password go into the userinfo percent-encoded, so passwords
+/// containing `@`, `:` or `/` cannot corrupt the authority; the mount
+/// operation additionally receives them as preset credentials.
+pub(super) fn build_remote_uri(
+    scheme: &str,
+    host: &str,
+    port: &str,
+    folder: &str,
+    user: &str,
+    password: &str,
+    anonymous: bool,
+) -> String {
+    let mut authority = String::new();
+    if !anonymous && !user.is_empty() {
+        authority.push_str(&percent_encode_userinfo(user));
+        if !password.is_empty() {
+            authority.push(':');
+            authority.push_str(&percent_encode_userinfo(password));
+        }
+        authority.push('@');
+    }
+    authority.push_str(host);
+    if !port.is_empty() {
+        authority.push_str(&format!(":{port}"));
+    }
+    let mut uri = format!("{scheme}://{authority}");
+    let folder = folder.trim_start_matches('/');
+    if !folder.is_empty() {
+        uri.push('/');
+        uri.push_str(folder);
+    }
+    uri
 }
 
 /// Percent-encode userinfo (keep unreserved + sub-delims, encode the rest).
@@ -244,6 +291,9 @@ pub(super) fn percent_encode_userinfo(value: &str) -> String {
     out
 }
 
+/// "Open With" submenu for a file: the default application first, then
+/// every shown app that supports the file's MIME type, then the system
+/// application chooser.
 pub(super) fn open_with_menu_item(
     window: &ApplicationWindow,
     path: &Path,
@@ -319,6 +369,9 @@ pub(super) fn open_with_menu_item(
     item
 }
 
+/// "Copy Path" submenu: plain paths for a terminal, or URIs. With
+/// `fixed` set the given path is copied; otherwise the page's current
+/// selection is.
 pub(super) fn copy_path_submenu(page: BrowserPage, fixed: Option<PathBuf>) -> gtk::MenuItem {
     let item = gtk::MenuItem::with_label("Copy Path");
     let submenu = gtk::Menu::new();
@@ -595,7 +648,9 @@ pub(super) fn editor_argv(commandline: &str, path: &Path, uri: &str) -> Vec<OsSt
 pub(super) fn spawn_reaping(command: &mut std::process::Command) -> std::io::Result<()> {
     let mut child = command.spawn()?;
     thread::spawn(move || {
-        let _ = child.wait();
+        if let Err(error) = child.wait() {
+            eprintln!("pcmanfm-rs: waiting for the spawned process failed: {error}");
+        }
     });
     Ok(())
 }
@@ -724,7 +779,7 @@ pub(super) fn set_clipboard_text(text: &str) {
     clipboard.set_text(text);
 }
 
-pub(super) fn set_clipboard_paths(window: &ApplicationWindow, paths: &[PathBuf]) {
+pub(super) fn set_clipboard_paths(paths: &[PathBuf]) {
     let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
     let text = paths
         .iter()
@@ -732,12 +787,48 @@ pub(super) fn set_clipboard_paths(window: &ApplicationWindow, paths: &[PathBuf])
         .collect::<Vec<_>>()
         .join("\n");
     clipboard.set_text(&text);
-    let _ = window;
 }
 
 pub(super) fn launch_path(parent: Option<&ApplicationWindow>, path: &Path) {
     let uri = bookmarks::path_to_uri(path);
     if let Err(error) = gtk::show_uri_on_window(parent, &uri, gtk::current_event_time()) {
         crate::dialogs::show_error(parent, &format!("Cannot open {}: {error}", path.display()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_uri_encodes_credentials_and_skips_anonymous() {
+        // Password characters that would corrupt the authority are encoded.
+        assert_eq!(
+            build_remote_uri(
+                "ftp",
+                "example.com",
+                "21",
+                "pub",
+                "user",
+                "p@ss:word/x",
+                false
+            ),
+            "ftp://user:p%40ss%3Aword%2Fx@example.com:21/pub"
+        );
+        // No password: bare userinfo, no stray colon.
+        assert_eq!(
+            build_remote_uri("sftp", "host", "", "", "anna", "", false),
+            "sftp://anna@host"
+        );
+        // Anonymous drops both user and password.
+        assert_eq!(
+            build_remote_uri("smb", "nas", "445", "share", "anna", "secret", true),
+            "smb://nas:445/share"
+        );
+        // No credentials and a folder with a leading slash.
+        assert_eq!(
+            build_remote_uri("davs", "cloud.example", "", "/dav", "", "", false),
+            "davs://cloud.example/dav"
+        );
     }
 }

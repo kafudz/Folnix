@@ -78,7 +78,25 @@ impl BrowserPage {
         });
     }
 
+    /// Drag-and-drop drop: a cross-device drop copies instead of moving,
+    /// matching other file managers.
     pub(crate) fn drop_paths(&self, destination: PathBuf, paths: Vec<PathBuf>, copy: bool) {
+        self.transfer_paths_inner(destination, paths, copy, false);
+    }
+
+    /// Explicit copy/move (the other-pane context actions): a cross-device
+    /// move really moves (copy-then-delete), it does not silently copy.
+    pub(crate) fn transfer_paths_to(&self, destination: PathBuf, paths: Vec<PathBuf>, copy: bool) {
+        self.transfer_paths_inner(destination, paths, copy, true);
+    }
+
+    fn transfer_paths_inner(
+        &self,
+        destination: PathBuf,
+        paths: Vec<PathBuf>,
+        copy: bool,
+        explicit: bool,
+    ) {
         if paths.is_empty() {
             return;
         }
@@ -105,11 +123,13 @@ impl BrowserPage {
 
         // Between different devices (local disk vs USB drive, PC vs phone)
         // a drag copies instead of moving: the source stays put, matching
-        // other file managers. Same-device drops keep move semantics.
+        // other file managers. Same-device drops keep move semantics. An
+        // explicit Move action keeps move semantics across devices.
         let copy = copy
-            || paths
-                .iter()
-                .any(|source| crate::transfer::cross_device(source, &destination));
+            || (!explicit
+                && paths
+                    .iter()
+                    .any(|source| crate::transfer::cross_device(source, &destination)));
 
         // Plan on the UI thread so the conflict prompt can run before any
         // worker starts touching the filesystem. The worker only receives the
