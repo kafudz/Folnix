@@ -109,7 +109,19 @@ impl MainWindow {
         notebook2.set_scrollable(true);
         notebook2.set_show_border(false);
         notebook2.set_widget_name("pcmanfm-rs-notebook2");
+        // `no_show_all` keeps the window's show_all() from making the
+        // second pane visible before it is requested; explicit
+        // set_visible(true) still works.
+        notebook2.set_no_show_all(true);
         notebook2.set_visible(false);
+
+        let close_pane = Button::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
+        close_pane.set_relief(ReliefStyle::None);
+        close_pane.set_focus_on_click(false);
+        close_pane.set_tooltip_text(Some("Close pane"));
+        close_pane.style_context().add_class("flat");
+        notebook2.set_action_widget(&close_pane, gtk::PackType::End);
+        close_pane.show_all();
 
         let split_pane = gtk::Paned::new(Orientation::Horizontal);
         split_pane.set_wide_handle(true);
@@ -182,6 +194,10 @@ impl MainWindow {
             notebook,
             notebook2,
             split_pane,
+            dual: Rc::new(Cell::new(false)),
+            split_ratio: Rc::new(Cell::new(0.5)),
+            split_dragging: Rc::new(Cell::new(false)),
+            close_pane,
             active_second: Rc::new(Cell::new(false)),
             pages: Rc::new(RefCell::new(Vec::new())),
             pages2: Rc::new(RefCell::new(Vec::new())),
@@ -211,9 +227,10 @@ impl MainWindow {
         main_window.connect_signals();
         main_window.load_sidebar();
         main_window.window.show_all();
-        // show_all() unhides every descendant; the transfer bar must start
-        // (and stay) hidden until an operation actually runs.
+        // show_all() unhides every descendant; the transfer bar and the
+        // second pane must start (and stay) hidden until requested.
         main_window.transfer_card.set_visible(false);
+        main_window.notebook2.set_visible(false);
         main_window.apply_config_visibility();
         main_window
     }
@@ -293,6 +310,52 @@ impl MainWindow {
             }
             glib::Propagation::Proceed
         });
+
+        let this = self.clone();
+        self.close_pane
+            .connect_clicked(move |_| this.close_second_pane());
+
+        // Remember the divider ratio while the user drags it, and re-apply
+        // it when the window is resized so both panes keep their share.
+        // Only an explicit drag updates the ratio; GTK may also clamp the
+        // divider during layout, which must not be remembered.
+        let this = self.clone();
+        self.split_pane.connect_button_press_event(move |_, _| {
+            this.split_dragging.set(true);
+            glib::Propagation::Proceed
+        });
+
+        let this = self.clone();
+        self.split_pane
+            .connect_button_release_event(move |pane, _| {
+                this.split_dragging.set(false);
+                let width = pane.allocated_width();
+                if width > 0 {
+                    this.split_ratio
+                        .set(f64::from(pane.position()) / f64::from(width));
+                }
+                glib::Propagation::Proceed
+            });
+
+        let this = self.clone();
+        self.split_pane
+            .connect_size_allocate(move |pane, allocation| {
+                if !this.dual.get() || this.split_dragging.get() {
+                    return;
+                }
+                let width = allocation.width();
+                if width <= 0 {
+                    return;
+                }
+                let ratio = this.split_ratio.get().clamp(0.15, 0.85);
+                let target = (f64::from(width) * ratio).round() as i32;
+                if (pane.position() - target).abs() > 1 {
+                    pane.set_position(target);
+                }
+                // Repaint both children where the handle used to sit; the
+                // wide handle is painted by the paned itself on X11.
+                pane.queue_draw();
+            });
     }
 
     /// Sidebar activation and its context menu.
@@ -482,12 +545,19 @@ impl MainWindow {
         menu.append(&side_pane);
 
         let dual_pane = gtk::CheckMenuItem::with_label("Dual Pane");
-        dual_pane.set_active(self.notebook2.is_visible());
+        dual_pane.set_active(self.dual.get());
         let this = self.clone();
         dual_pane.connect_activate(move |_| {
             this.toggle_second_pane();
         });
         menu.append(&dual_pane);
+
+        if self.dual.get() {
+            let close_pane = menu_item("Close Pane", "");
+            let this = self.clone();
+            close_pane.connect_activate(move |_| this.close_second_pane());
+            menu.append(&close_pane);
+        }
         menu.append(&gtk::SeparatorMenuItem::new());
 
         let bookmark = menu_item("Add Bookmark", "");

@@ -473,6 +473,14 @@ struct MainWindow {
     notebook: Notebook,
     notebook2: Notebook,
     split_pane: gtk::Paned,
+    /// Whether the dual-pane view is logically open. Cannot rely on
+    /// `notebook2.is_visible()` because `show_all()` un-hides descendants.
+    dual: Rc<Cell<bool>>,
+    /// Divider position as a fraction of the split pane width so the two
+    /// panes keep their proportions when the window is resized.
+    split_ratio: Rc<Cell<f64>>,
+    split_dragging: Rc<Cell<bool>>,
+    close_pane: Button,
     active_second: Rc<Cell<bool>>,
     pages: Rc<RefCell<Vec<BrowserPage>>>,
     pages2: Rc<RefCell<Vec<BrowserPage>>>,

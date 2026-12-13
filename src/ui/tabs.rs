@@ -17,8 +17,9 @@ pub(super) struct DropHover {
 
 #[derive(Clone)]
 pub(super) struct BrowserPage {
-    /// True for pages living in the second (split) pane.
-    pub(super) pane2: bool,
+    /// True for pages living in the second (split) pane. Shared so the
+    /// signal handlers cloned during construction see the final value.
+    pub(super) pane2: Rc<Cell<bool>>,
     pub(super) state: AppState,
     pub(super) window: ApplicationWindow,
     pub(super) root: GtkBox,
@@ -204,7 +205,7 @@ impl BrowserPage {
         drop(config);
 
         let page = Self {
-            pane2: false,
+            pane2: Rc::new(Cell::new(false)),
             state,
             window,
             root,
@@ -335,13 +336,24 @@ impl BrowserPage {
             let open_pane = menu_item("Open in New Pane", "");
             let this_pane = self.clone();
             let pane_target = folder.clone();
-            let from_second = self.pane2;
+            let from_second = self.pane2.get();
             open_pane.connect_activate(move |_| {
                 if let Some(main) = this_pane.main_window() {
                     main.open_in_new_pane(&pane_target, from_second);
                 }
             });
             menu.append(&open_pane);
+
+            if self.pane2.get() {
+                let close_pane = menu_item("Close Pane", "");
+                let this_close = self.clone();
+                close_pane.connect_activate(move |_| {
+                    if let Some(main) = this_close.main_window() {
+                        main.close_second_pane();
+                    }
+                });
+                menu.append(&close_pane);
+            }
             menu.append(&gtk::SeparatorMenuItem::new());
         }
 
@@ -516,7 +528,7 @@ impl BrowserPage {
                 .as_ref()
                 .map(|entry| entry.path.clone())
                 .unwrap_or_default();
-            let from_second = self.pane2;
+            let from_second = self.pane2.get();
             open_pane.connect_activate(move |_| {
                 if let Some(main) = this_pane.main_window() {
                     main.open_in_new_pane(&pane_target, from_second);

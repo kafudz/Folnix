@@ -270,43 +270,78 @@ impl MainWindow {
     /// Open `path` in the other pane, enabling the dual-pane view if it
     /// was hidden. Called from the "Open in New Pane" context menus.
     pub(crate) fn open_in_new_pane(&self, path: &Path, from_second: bool) {
-        if !self.notebook2.is_visible() {
+        if !self.dual.get() {
             self.show_second_pane();
         }
         self.add_tab_to(path.to_path_buf(), !from_second);
     }
 
-    /// Show the second pane (positioning the divider at the middle).
+    /// Show the second pane (positioning the divider at the remembered
+    /// ratio, or the middle on first use).
     pub(crate) fn show_second_pane(&self) {
+        self.dual.set(true);
         self.notebook2.set_visible(true);
-        let half = (self.split_pane.allocated_width() / 2).max(240);
-        self.split_pane.set_position(half);
-        // Re-centre after layout allocates the now-visible second pane
+        self.apply_split_position();
+        // Re-apply after layout allocates the now-visible second pane
         // (the first measurement only saw the hidden pane's width).
-        let pane = self.split_pane.clone();
-        glib::idle_add_local_once(move || {
-            let half = (pane.allocated_width() / 2).max(240);
-            pane.set_position(half);
-        });
+        let this = self.clone();
+        glib::idle_add_local_once(move || this.apply_split_position());
+        if !self.pages2.borrow().is_empty() {
+            self.on_page_switch_pane(true);
+        }
+    }
+
+    /// Set the divider from the remembered ratio, clamped so neither pane
+    /// can collapse entirely.
+    fn apply_split_position(&self) {
+        let width = self.split_pane.allocated_width();
+        if width <= 0 {
+            return;
+        }
+        let ratio = self.split_ratio.get().clamp(0.15, 0.85);
+        let target = (f64::from(width) * ratio).round() as i32;
+        if self.split_pane.position() != target {
+            self.split_pane.set_position(target);
+        }
+    }
+
+    /// Collapse the second pane without discarding its tabs.
+    pub(crate) fn hide_second_pane(&self) {
+        self.dual.set(false);
+        self.notebook2.set_visible(false);
+        self.active_second.set(false);
+        self.on_page_switch_pane(false);
+    }
+
+    /// Close the second pane and all of its tabs, returning to a single
+    /// pane. Exposed by the pane close button and context menu.
+    pub(crate) fn close_second_pane(&self) {
+        loop {
+            let page = self.pages2.borrow().last().cloned();
+            let Some(page) = page else { break };
+            self.close_page(&page);
+        }
+        if self.dual.get() {
+            self.hide_second_pane();
+        }
     }
 
     /// Toggle dual-pane visibility from the main menu. Opening the
     /// second pane seeds it with a tab on the active folder.
     pub(crate) fn toggle_second_pane(&self) {
-        if self.notebook2.is_visible() {
-            self.notebook2.set_visible(false);
-            self.on_page_switch_pane(false);
+        if self.dual.get() {
+            self.hide_second_pane();
+            return;
+        }
+        let start = self
+            .active_page()
+            .map(|page| page.path.borrow().clone())
+            .unwrap_or_else(home_dir);
+        self.show_second_pane();
+        if self.pages2.borrow().is_empty() {
+            self.add_tab_to(start, true);
         } else {
-            self.show_second_pane();
-            if self.pages2.borrow().is_empty() {
-                let start = self
-                    .active_page()
-                    .map(|page| page.path.borrow().clone())
-                    .unwrap_or_else(home_dir);
-                self.add_tab_to(start, true);
-            } else {
-                self.on_page_switch_pane(true);
-            }
+            self.on_page_switch_pane(true);
         }
     }
 
@@ -333,7 +368,7 @@ impl MainWindow {
     }
 
     pub(crate) fn add_tab_to(&self, path: PathBuf, second: bool) {
-        let mut page = BrowserPage::new(
+        let page = BrowserPage::new(
             self.state.clone(),
             self.window.clone(),
             self.status.clone(),
@@ -345,7 +380,7 @@ impl MainWindow {
             self.location.clone(),
             path.clone(),
         );
-        page.pane2 = second;
+        page.pane2.set(second);
         let index = if second {
             self.pages2.borrow().len()
         } else {
@@ -400,7 +435,7 @@ impl MainWindow {
     }
 
     pub(crate) fn close_page(&self, page: &BrowserPage) {
-        let second = page.pane2;
+        let second = page.pane2.get();
         let index = if second {
             self.pages2
                 .borrow()
@@ -423,6 +458,7 @@ impl MainWindow {
             );
             if self.pages2.borrow().is_empty() {
                 // Last second-pane tab closed: collapse back to one pane.
+                self.dual.set(false);
                 self.notebook2.set_visible(false);
             }
         } else {
@@ -440,7 +476,7 @@ impl MainWindow {
     }
 
     pub(crate) fn on_page_switch_pane(&self, second: bool) {
-        let second = second && !self.pages2.borrow().is_empty();
+        let second = second && self.dual.get() && !self.pages2.borrow().is_empty();
         self.active_second.set(second);
         let (current, pages, pages2) = if second {
             (
