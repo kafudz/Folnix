@@ -4,10 +4,13 @@ A fast, memory-safe file manager for Linux, written in Rust with GTK 3.
 Safe Rust throughout (`#![forbid(unsafe_code)]`); no C components of its
 own and no shelling out to a shell for file operations.
 
-pcmanfm-rs is an independent project with its own codebase and design.
-It is not a port, fork, or drop-in replacement for any other file
-manager, and it does not track another project's behaviour — features
-land when they make sense here.
+pcmanfm-rs uses [PCManFM](https://github.com/lxde/pcmanfm) as its
+role model: upstream's feature set and user-visible behaviour are
+the reference we track, reimplemented independently in safe Rust
+(no upstream code is copied). Our current parity status and the
+roadmap toward upstream are recorded in
+[`docs/PARITY.md`](docs/PARITY.md); deliberate divergences are
+listed there too.
 
 ## Features
 
@@ -75,15 +78,19 @@ Configuration lives in `$XDG_CONFIG_HOME/pcmanfm/<profile>/pcmanfm.conf`
 pane/toolbar visibility, delete confirmation, wallpaper, and the
 terminal command are persisted.
 
-## Limitations
+## Limitations (parity gaps vs. PCManFM)
 
-- Local paths only, plus devices exposed as local FUSE mounts
-  (e.g. Android MTP via `gvfs-mtp`, iPhone AFC via `gvfs-afc`; mounts
-  without a local path are not shown)
-- No native remote-filesystem browsing beyond those mounts
-- Desktop mode has no saved icon positions or multi-monitor support
-- MIME handling goes through the desktop's registered applications;
-  translation coverage is menu/toolbar strings, not every dialog
+Tracked in detail in [`docs/PARITY.md`](docs/PARITY.md). The main
+ones today:
+
+- Remote filesystems are mounted via GIO and then browsed through
+  their local FUSE path (e.g. Android MTP via `gvfs-mtp`, iPhone AFC
+  via `gvfs-afc`); seamless `sftp://`/`smb://` browsing and remote
+  trash are not there yet
+- No custom context-menu actions, no `computer://`/`trash://`/
+  `applications://` virtual places, no folder-tree sidebar
+- Desktop mode has no saved icon positions or per-monitor wallpapers
+- Translation coverage is menu/toolbar strings, not every dialog
 
 ## Development
 
