@@ -46,6 +46,18 @@ pub fn copy_path_with_progress(
     policy: ExistingTarget,
     progress: &mut dyn FnMut(u64),
 ) -> io::Result<()> {
+    copy_path_with_progress_and_cancel(source, destination, policy, progress, None)
+}
+
+/// Like [`copy_path_with_progress`], but aborts with `Interrupted`
+/// when `cancel` is set (checked between chunks).
+pub fn copy_path_with_progress_and_cancel(
+    source: &Path,
+    destination: &Path,
+    policy: ExistingTarget,
+    progress: &mut dyn FnMut(u64),
+    cancel: Option<&crate::scheduler::CancellationToken>,
+) -> io::Result<()> {
     let source_meta = fs::symlink_metadata(source)?;
     ensure_not_nested_copy(source, destination, &source_meta)?;
 
@@ -64,7 +76,7 @@ pub fn copy_path_with_progress(
                 // copy never destroys the existing file.
                 let temp = unique_sibling_path(destination, "pcmanfm-rs-partial")?;
                 let result = (|| {
-                    copy_entry_with_progress(source, &temp, &source_meta, progress)?;
+                    copy_entry_with_progress(source, &temp, &source_meta, progress, cancel)?;
                     rename_replace(&temp, destination)
                 })();
                 if result.is_err() {
@@ -75,7 +87,7 @@ pub fn copy_path_with_progress(
         }
     }
 
-    copy_entry_with_progress(source, destination, &source_meta, progress)
+    copy_entry_with_progress(source, destination, &source_meta, progress, cancel)
 }
 
 /// Reject when both paths resolve to the same entry. Broken symlinks are
@@ -139,11 +151,81 @@ fn rename_replace(temp: &Path, destination: &Path) -> io::Result<()> {
     }
 }
 
+/// Effective uid from /proc/self ownership (no FFI/unsafe), or None when
+/// /proc is unavailable. Callers must fail closed on None; there is
+/// deliberately no environment-variable fallback ($UID is supplied by
+/// whoever launched the process and cannot be trusted for ownership).
+pub(crate) fn current_uid() -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata("/proc/self").ok().map(|meta| meta.uid())
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// Process umask parsed from /proc/self/status (no FFI), defaulting to
+/// 022 when unavailable. Cached: the umask cannot change under us
+/// through any safe std API we use.
+pub(crate) fn current_umask() -> u32 {
+    static UMASK: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *UMASK.get_or_init(|| {
+        #[cfg(unix)]
+        {
+            if let Ok(status) = fs::read_to_string("/proc/self/status") {
+                for line in status.lines() {
+                    if let Some(rest) = line.strip_prefix("Umask:") {
+                        if let Ok(value) = u32::from_str_radix(rest.trim(), 8) {
+                            return value;
+                        }
+                    }
+                }
+            }
+        }
+        0o022
+    })
+}
+
+/// Permissions for a copied entry: source mode with setuid/setgid/sticky
+/// bits stripped and the process umask applied, so copies neither gain
+/// privileges nor ignore the user's umask.
+pub(crate) fn sanitized_permissions(metadata: &fs::Metadata) -> fs::Permissions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::Permissions::from_mode(metadata.permissions().mode() & 0o777 & !current_umask())
+    }
+    #[cfg(not(unix))]
+    {
+        metadata.permissions()
+    }
+}
+
+/// Best-effort copy of access/modification times (cross-device moves
+/// otherwise lose both). Failures are ignored: timestamps are metadata,
+/// not worth failing a completed copy over.
+pub(crate) fn apply_metadata_times(path: &Path, metadata: &fs::Metadata) {
+    if let Ok(file) = fs::File::open(path) {
+        let mut times = fs::FileTimes::new();
+        if let Ok(modified) = metadata.modified() {
+            times = times.set_modified(modified);
+        }
+        if let Ok(accessed) = metadata.accessed() {
+            times = times.set_accessed(accessed);
+        }
+        let _ = file.set_times(times);
+    }
+}
+
 fn copy_entry_with_progress(
     source: &Path,
     destination: &Path,
     metadata: &fs::Metadata,
     progress: &mut dyn FnMut(u64),
+    cancel: Option<&crate::scheduler::CancellationToken>,
 ) -> io::Result<()> {
     let file_type = metadata.file_type();
 
@@ -156,13 +238,22 @@ fn copy_entry_with_progress(
             let child = child?;
             let child_destination = destination.join(child.file_name());
             let child_meta = fs::symlink_metadata(child.path())?;
-            copy_entry_with_progress(&child.path(), &child_destination, &child_meta, progress)?;
+            copy_entry_with_progress(
+                &child.path(),
+                &child_destination,
+                &child_meta,
+                progress,
+                cancel,
+            )?;
         }
-        fs::set_permissions(destination, metadata.permissions())?;
+        fs::set_permissions(destination, sanitized_permissions(metadata))?;
+        apply_metadata_times(destination, metadata);
         Ok(())
     } else if file_type.is_file() {
-        copy_file_counted(source, destination, progress)?;
-        fs::set_permissions(destination, metadata.permissions())
+        copy_file_counted(source, destination, progress, cancel)?;
+        fs::set_permissions(destination, sanitized_permissions(metadata))?;
+        apply_metadata_times(destination, metadata);
+        Ok(())
     } else {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -176,6 +267,7 @@ fn copy_file_counted(
     source: &Path,
     destination: &Path,
     progress: &mut dyn FnMut(u64),
+    cancel: Option<&crate::scheduler::CancellationToken>,
 ) -> io::Result<()> {
     let mut reader = fs::File::open(source)?;
     // create_new: never follow a symlink planted at the destination, and
@@ -186,6 +278,11 @@ fn copy_file_counted(
         .open(destination)?;
     let mut buffer = vec![0u8; 128 * 1024];
     loop {
+        if cancel.is_some_and(|token| token.is_cancelled()) {
+            drop(writer);
+            let _ = fs::remove_file(destination);
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "copy cancelled"));
+        }
         let read = reader.read(&mut buffer)?;
         if read == 0 {
             break;
@@ -232,7 +329,7 @@ fn create_symlink(_target: &Path, _destination: &Path) -> io::Result<()> {
     ))
 }
 
-fn path_exists(path: &Path) -> io::Result<bool> {
+pub(crate) fn path_exists(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -284,6 +381,18 @@ pub fn move_path_with_progress(
     policy: ExistingTarget,
     progress: &mut dyn FnMut(u64),
 ) -> io::Result<()> {
+    move_path_with_progress_and_cancel(source, destination, policy, progress, None)
+}
+
+/// Like [`move_path_with_progress`], but the copy fallback (cross-device)
+/// honours `cancel`.
+pub fn move_path_with_progress_and_cancel(
+    source: &Path,
+    destination: &Path,
+    policy: ExistingTarget,
+    progress: &mut dyn FnMut(u64),
+    cancel: Option<&crate::scheduler::CancellationToken>,
+) -> io::Result<()> {
     if path_exists(destination)? {
         match policy {
             ExistingTarget::Refuse => {
@@ -309,7 +418,13 @@ pub fn move_path_with_progress(
             Ok(())
         }
         Err(error) if is_exdev(&error) => {
-            copy_path_with_progress(source, destination, ExistingTarget::Replace, progress)?;
+            copy_path_with_progress_and_cancel(
+                source,
+                destination,
+                ExistingTarget::Replace,
+                progress,
+                cancel,
+            )?;
             remove_path(source)
         }
         Err(error) => {
@@ -317,7 +432,13 @@ pub fn move_path_with_progress(
             // a file source) is refused by the OS; fall back to the atomic
             // temp-copy replace so the destination survives failures.
             if path_exists(destination)? {
-                copy_path_with_progress(source, destination, ExistingTarget::Replace, progress)?;
+                copy_path_with_progress_and_cancel(
+                    source,
+                    destination,
+                    ExistingTarget::Replace,
+                    progress,
+                    cancel,
+                )?;
                 remove_path(source)
             } else {
                 Err(error)
@@ -519,6 +640,56 @@ mod tests {
             assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
         }
 
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn copy_preserves_times_strips_setuid_and_applies_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir();
+        let source = dir.join("tool.sh");
+        fs::write(&source, b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o4755)).unwrap();
+        // Pin a known mtime in the past.
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(past))
+            .unwrap();
+        let destination = dir.join("copy.sh");
+        copy_path(&source, &destination, ExistingTarget::Refuse).unwrap();
+        let mode = fs::metadata(&destination).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7000, 0, "setuid stripped: {mode:o}");
+        assert_eq!(
+            mode & 0o777,
+            0o755 & !current_umask(),
+            "umask applied: {mode:o}"
+        );
+        let modified = fs::metadata(&destination).unwrap().modified().unwrap();
+        assert_eq!(modified, past, "mtime preserved");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cancelled_copy_aborts_and_removes_partial_file() {
+        let dir = temp_dir();
+        let source = dir.join("big.bin");
+        fs::write(&source, vec![7u8; 300_000]).unwrap();
+        let destination = dir.join("big-copy.bin");
+        let token = crate::scheduler::CancellationToken::new();
+        token.cancel();
+        let err = copy_path_with_progress_and_cancel(
+            &source,
+            &destination,
+            ExistingTarget::Refuse,
+            &mut |_| {},
+            Some(&token),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(!destination.exists(), "partial destination removed");
         fs::remove_dir_all(dir).unwrap();
     }
 

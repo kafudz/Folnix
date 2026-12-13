@@ -192,6 +192,97 @@ fn tar_hardlink_counts_inode_once() {
 }
 
 #[test]
+fn tar_with_pax_global_header_extracts() {
+    // GitHub/git-archive tarballs start with a 'g' pax global header
+    // entry; the tar crate surfaces it from entries(), and it must
+    // be skipped rather than rejected as an unsupported type.
+    let root = temp_dir("tar-pax-global");
+    let archive_path = root.join("gh.tar");
+    {
+        let file = fs::File::create(&archive_path).unwrap();
+        let mut builder = ::tar::Builder::new(file);
+        let mut global = ::tar::Header::new_gnu();
+        let payload = b"52 comment=0123abc\n";
+        global.set_size(payload.len() as u64);
+        global.set_mode(0o644);
+        global.set_entry_type(::tar::EntryType::XGlobalHeader);
+        builder
+            .append_data(&mut global, "pax_global_header", payload.as_slice())
+            .unwrap();
+        let mut header = ::tar::Header::new_gnu();
+        header.set_size(5);
+        header.set_mode(0o644);
+        header.set_entry_type(::tar::EntryType::Regular);
+        builder
+            .append_data(&mut header, "repo-abc/file.txt", b"hello".as_slice())
+            .unwrap();
+        builder.finish().unwrap();
+    }
+    let out = temp_dir("tar-pax-global-out");
+    let extracted = extract(&archive_path, &out).unwrap();
+    assert_eq!(fs::read(extracted.join("file.txt")).unwrap(), b"hello");
+    let _ = fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(out);
+}
+
+#[test]
+fn staging_dir_is_private() {
+    let root = temp_dir("staging-mode");
+    let staging = super::create_staging_dir(&root, "x").unwrap();
+    let mode = fs::metadata(&staging).unwrap().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tar_duplicate_entries_last_wins() {
+    let root = temp_dir("tar-dup");
+    let archive_path = root.join("dup.tar");
+    {
+        let file = fs::File::create(&archive_path).unwrap();
+        let mut builder = ::tar::Builder::new(file);
+        for payload in [b"first".as_slice(), b"second!".as_slice()] {
+            let mut header = ::tar::Header::new_gnu();
+            header.set_size(payload.len() as u64);
+            header.set_mode(0o644);
+            header.set_entry_type(::tar::EntryType::Regular);
+            builder
+                .append_data(&mut header, "dir/a.txt", payload)
+                .unwrap();
+        }
+        builder.finish().unwrap();
+    }
+    let out = temp_dir("tar-dup-out");
+    let extracted = extract(&archive_path, &out).unwrap();
+    assert_eq!(fs::read(extracted.join("a.txt")).unwrap(), b"second!");
+    let _ = fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(out);
+}
+
+#[test]
+fn cancelled_extraction_aborts_and_leaves_no_output() {
+    let root = temp_dir("cancel-extract");
+    let project = sample_tree(&root);
+    let archive = root.join("project.zip");
+    compress(std::slice::from_ref(&project), &archive, ArchiveFormat::Zip).unwrap();
+    let out = temp_dir("cancel-extract-out");
+    let token = crate::scheduler::CancellationToken::new();
+    token.cancel();
+    let err = extract_with_limits_and_cancel(
+        &archive,
+        &out,
+        &ExtractLimits::default(),
+        &token,
+        &mut |_, _, _| {},
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0, "staging cleaned up");
+    let _ = fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(out);
+}
+
+#[test]
 fn tar_roundtrip() {
     roundtrip(ArchiveFormat::Tar);
 }

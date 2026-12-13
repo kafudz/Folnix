@@ -13,9 +13,11 @@ pub(super) fn extract_7z(
     staging: &Path,
     compressed_bytes: u64,
     limits: &ExtractLimits,
+    cancel: Option<&crate::scheduler::CancellationToken>,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<()> {
     let mut budget = ExtractBudget::with_compressed(compressed_bytes, *limits);
+    budget.cancel = cancel.cloned();
     let mut done = 0u64;
     sevenz_rust::decompress_file_with_extract_fn(archive, staging, |entry, reader, _dest| {
         budget.count_entry().map_err(sevenz_rust::Error::io)?;
@@ -33,6 +35,9 @@ pub(super) fn extract_7z(
         }
         if let Some(parent) = output.parent() {
             fs::create_dir_all(parent).map_err(sevenz_rust::Error::io)?;
+        }
+        if let Some(removed) = clear_for_file(&output)? {
+            budget.sub_bytes(removed);
         }
         let mut file = OpenOptions::new()
             .write(true)

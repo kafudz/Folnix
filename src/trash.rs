@@ -168,12 +168,12 @@ impl TrashContext {
             // One bad entry must not abort the whole listing: skip it.
             let Ok(item) = item else { continue };
             let name = item.file_name();
-            let Some(name_str) = name.to_str() else {
+            // Byte-based suffix check so non-UTF-8 trash names are listed
+            // instead of being silently skipped.
+            let Some(base_bytes) = name.as_bytes().strip_suffix(b".trashinfo") else {
                 continue;
             };
-            let Some(base_name) = name_str.strip_suffix(".trashinfo") else {
-                continue;
-            };
+            let base_name = OsString::from_vec(base_bytes.to_vec());
             let info_path = item.path();
             let Ok(Some((original, deletion_date))) = parse_trashinfo(&info_path) else {
                 continue;
@@ -187,15 +187,16 @@ impl TrashContext {
             } else {
                 absolute_path(&original)
             };
-            let trash_path = files_dir.join(base_name);
+            let trash_path = files_dir.join(&base_name);
             let Ok(metadata) = fs::symlink_metadata(&trash_path) else {
-                // The information file outlived its payload. Removing it keeps
-                // the trash listing useful instead of showing ghost rows.
-                let _ = fs::remove_file(&info_path);
+                // Payload missing: skip the row, but NEVER delete the info
+                // file here. trash() writes the info file before moving
+                // the payload, so a listing racing an in-flight trash
+                // would delete live bookkeeping and orphan the item.
                 continue;
             };
             entries.push(TrashEntry {
-                name: OsString::from(base_name),
+                name: base_name,
                 original,
                 info_path,
                 trash_path,
@@ -221,7 +222,9 @@ impl TrashContext {
             &info_dir,
             path.file_name().unwrap_or(OsStr::new("item")),
         )?;
-        let info_path = info_dir.join(format!("{}.trashinfo", name.to_string_lossy()));
+        let mut info_name = name.clone();
+        info_name.push(".trashinfo");
+        let info_path = info_dir.join(info_name);
         let trash_path = files_dir.join(&name);
         let deletion_date = format_deletion_date(SystemTime::now());
 
@@ -232,16 +235,20 @@ impl TrashContext {
         );
         write_new(&info_path, info.as_bytes())?;
 
-        if let Err(error) = fs::rename(path, &trash_path) {
-            let _ = fs::remove_file(&info_path);
-            // A cross-device rename can still happen if the filesystem id was
-            // misleading. Fall back to a conservative copy-then-delete.
-            if crate::ops::is_exdev(&error) {
+        match fs::rename(path, &trash_path) {
+            Ok(()) => {}
+            Err(error) if crate::ops::is_exdev(&error) => {
+                // Cross-device rename can still happen if the filesystem
+                // id was misleading. Fall back to copy-then-delete, and
+                // keep the info file on success: it is the only record
+                // linking the payload back to its original location.
                 if let Err(copy_error) = copy_then_remove(path, &trash_path, &metadata) {
                     let _ = fs::remove_file(&info_path);
                     return Err(copy_error);
                 }
-            } else {
+            }
+            Err(error) => {
+                let _ = fs::remove_file(&info_path);
                 return Err(error);
             }
         }
@@ -258,7 +265,7 @@ impl TrashContext {
     }
 
     pub fn restore(&self, entry: &TrashEntry) -> io::Result<PathBuf> {
-        let destination = if path_exists(&entry.original)? {
+        let destination = if crate::ops::path_exists(&entry.original)? {
             unique_path(&entry.original)?
         } else {
             entry.original.clone()
@@ -279,7 +286,7 @@ impl TrashContext {
     }
 
     pub fn remove_permanently(&self, entry: &TrashEntry) -> io::Result<()> {
-        remove_path(&entry.trash_path)?;
+        crate::ops::remove_path(&entry.trash_path)?;
         match fs::remove_file(&entry.info_path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -295,6 +302,30 @@ impl TrashContext {
             if let Err(error) = self.remove_permanently(&entry) {
                 if first_error.is_none() {
                     first_error = Some(error);
+                }
+            }
+        }
+        // Orphan sweep: payloads without info files (and vice versa) are
+        // invisible to list(), so remove whatever remains under every
+        // covered trash root's files/ and info/ directories.
+        for (root, _) in self.trash_roots() {
+            for sub in ["files", "info"] {
+                let dir = root.join(sub);
+                if let Ok(read_dir) = fs::read_dir(&dir) {
+                    for item in read_dir.flatten() {
+                        let path = item.path();
+                        if let Ok(meta) = fs::symlink_metadata(&path) {
+                            let result =
+                                if meta.file_type().is_dir() && !meta.file_type().is_symlink() {
+                                    fs::remove_dir_all(&path)
+                                } else {
+                                    fs::remove_file(&path)
+                                };
+                            if first_error.is_none() {
+                                first_error = result.err();
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -368,29 +399,18 @@ fn default_data_home() -> PathBuf {
 }
 
 fn current_uid() -> u32 {
-    // Metadata is a safe way to obtain the effective uid without unsafe code.
-    fs::metadata("/proc/self")
-        .map(|metadata| metadata.uid())
-        .or_else(|_| {
-            std::env::var("HOME")
-                .ok()
-                .and_then(|home| fs::metadata(home).ok())
-                .map(|metadata| metadata.uid())
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::NotFound, "home directory unavailable")
-                })
-        })
-        .unwrap_or_else(|_| {
-            // Falling back to uid 0 (root) would make per-volume trash
-            // paths wrong, but silently. Warn once so it is visible.
-            static WARNED: std::sync::Once = std::sync::Once::new();
-            WARNED.call_once(|| {
-                eprintln!(
-                    "pcmanfm-rs: warning: could not determine current uid (no /proc/self or home metadata); trash paths may be wrong"
-                );
-            });
-            0
-        })
+    // Single shared implementation in ops (no unsafe, no env fallback).
+    // Trash needs a concrete uid for `.Trash-$uid` paths, so on the
+    // (already warned) fallback we use 0 and say so once, loudly.
+    crate::ops::current_uid().unwrap_or_else(|| {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            eprintln!(
+                "pcmanfm-rs: warning: could not determine current uid (no /proc/self); trash paths may be wrong"
+            );
+        });
+        0
+    })
 }
 
 fn find_topdir(path: &Path) -> io::Result<PathBuf> {
@@ -535,8 +555,11 @@ fn allocate_name(files_dir: &Path, info_dir: &Path, original: &OsStr) -> io::Res
         if index > 0 {
             name.push(format!(".{index}"));
         }
-        let info_name = format!("{}.trashinfo", name.to_string_lossy());
-        if !path_exists(&files_dir.join(&name))? && !path_exists(&info_dir.join(info_name))? {
+        let mut info_name = name.clone();
+        info_name.push(".trashinfo");
+        if !crate::ops::path_exists(&files_dir.join(&name))?
+            && !crate::ops::path_exists(&info_dir.join(info_name))?
+        {
             return Ok(name);
         }
     }
@@ -553,7 +576,7 @@ fn unique_path(path: &Path) -> io::Result<PathBuf> {
         let mut candidate = name.to_os_string();
         candidate.push(format!(".{index}"));
         let candidate = parent.join(candidate);
-        if !path_exists(&candidate)? {
+        if !crate::ops::path_exists(&candidate)? {
             return Ok(candidate);
         }
     }
@@ -571,7 +594,7 @@ fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
 
 fn copy_then_remove(source: &Path, destination: &Path, metadata: &fs::Metadata) -> io::Result<()> {
     copy_entry(source, destination, metadata)?;
-    remove_path(source)
+    crate::ops::remove_path(source)
 }
 
 fn copy_entry(source: &Path, destination: &Path, metadata: &fs::Metadata) -> io::Result<()> {
@@ -588,27 +611,14 @@ fn copy_entry(source: &Path, destination: &Path, metadata: &fs::Metadata) -> io:
             let child_metadata = fs::symlink_metadata(&child_source)?;
             copy_entry(&child_source, &child_destination, &child_metadata)?;
         }
-        fs::set_permissions(destination, metadata.permissions())
+        fs::set_permissions(destination, crate::ops::sanitized_permissions(metadata))?;
+        crate::ops::apply_metadata_times(destination, metadata);
+        Ok(())
     } else {
         fs::copy(source, destination)?;
-        fs::set_permissions(destination, metadata.permissions())
-    }
-}
-
-fn remove_path(path: &Path) -> io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
-    }
-}
-
-fn path_exists(path: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
+        fs::set_permissions(destination, crate::ops::sanitized_permissions(metadata))?;
+        crate::ops::apply_metadata_times(destination, metadata);
+        Ok(())
     }
 }
 
@@ -885,6 +895,64 @@ mod tests {
         std::env::set_current_dir(previous).unwrap();
         assert_eq!(result, root.join("file.txt"));
         assert!(topdir.is_some());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ghost_info_file_is_not_deleted_by_listing() {
+        let root = temp_dir();
+        let context = TrashContext::new(root.join("data"));
+        fs::create_dir_all(context.info_dir()).unwrap();
+        fs::create_dir_all(context.files_dir()).unwrap();
+        let info = context.info_dir().join("ghost.trashinfo");
+        fs::write(
+            &info,
+            "[Trash Info]\nPath=/x/ghost.txt\nDeletionDate=2026-01-01T00:00:00\n",
+        )
+        .unwrap();
+        assert!(context.list().unwrap().is_empty());
+        // A racing trash() writes info before moving the payload; listing
+        // must not delete that bookkeeping.
+        assert!(info.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn non_utf8_names_round_trip() {
+        let root = temp_dir();
+        let context = TrashContext::new(root.join("data"));
+        let source = root.join(OsString::from_vec(vec![b'a', 0xff, b'.', b't', b'x', b't']));
+        fs::write(&source, b"bytes").unwrap();
+        let entry = context.trash(&source).unwrap();
+        assert_eq!(
+            entry.name.as_bytes(),
+            vec![b'a', 0xff, b'.', b't', b'x', b't']
+        );
+        let listed = context.list().unwrap();
+        assert_eq!(listed.len(), 1);
+        let restored = context.restore(&listed[0]).unwrap();
+        assert_eq!(fs::read(&restored).unwrap(), b"bytes");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn empty_removes_orphaned_payloads_and_infos() {
+        let root = temp_dir();
+        let context = TrashContext::new(root.join("data"));
+        let source = root.join("normal.txt");
+        fs::write(&source, b"n").unwrap();
+        context.trash(&source).unwrap();
+        // Orphans: a payload with no info and an info with no payload.
+        fs::write(context.files_dir().join("orphan-payload"), b"o").unwrap();
+        fs::write(
+            context.info_dir().join("orphan-info.trashinfo"),
+            "[Trash Info]\nPath=/x/o\n",
+        )
+        .unwrap();
+        context.empty().unwrap();
+        assert!(context.list().unwrap().is_empty());
+        assert_eq!(fs::read_dir(context.files_dir()).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(context.info_dir()).unwrap().count(), 0);
         fs::remove_dir_all(root).unwrap();
     }
 

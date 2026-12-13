@@ -14,6 +14,7 @@ pub(super) fn extract_zip(
     staging: &Path,
     compressed_bytes: u64,
     limits: &ExtractLimits,
+    cancel: Option<&crate::scheduler::CancellationToken>,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<()> {
     let mut zip =
@@ -42,6 +43,7 @@ pub(super) fn extract_zip(
     }
     check_compression_ratios(total, compressed_bytes, limits)?;
     let mut budget = ExtractBudget::with_compressed(compressed_bytes, *limits);
+    budget.cancel = cancel.cloned();
     let mut done = 0u64;
     for (index, &declared_size) in declared_sizes.iter().enumerate() {
         let mut entry = zip.by_index(index).map_err(io::Error::from)?;
@@ -59,6 +61,9 @@ pub(super) fn extract_zip(
         let output = staging.join(&relative);
 
         if entry.is_dir() {
+            if let Some(removed) = clear_for_dir(&output)? {
+                budget.sub_bytes(removed);
+            }
             fs::create_dir_all(&output)?;
             progress(done, Some(total), &raw_name);
             continue;
@@ -70,8 +75,14 @@ pub(super) fn extract_zip(
         if mode.is_some_and(|mode| mode & 0o170_000 == 0o120_000) {
             let target = read_zip_symlink_target(&mut entry)?;
             validate_symlink_target(&relative, &target)?;
+            if let Some(removed) = clear_for_file(&output)? {
+                budget.sub_bytes(removed);
+            }
             symlink(target, &output)?;
             continue;
+        }
+        if let Some(removed) = clear_for_file(&output)? {
+            budget.sub_bytes(removed);
         }
         let mut file = OpenOptions::new()
             .write(true)

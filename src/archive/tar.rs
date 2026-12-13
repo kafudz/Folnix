@@ -14,12 +14,14 @@ pub(super) fn extract_tar<R: Read>(
     staging: &Path,
     compressed_bytes: u64,
     limits: &ExtractLimits,
+    cancel: Option<&crate::scheduler::CancellationToken>,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<Vec<(PathBuf, u32)>> {
     let mut archive = tar::Archive::new(reader);
     archive.set_preserve_permissions(false);
     archive.set_unpack_xattrs(false);
     let mut budget = ExtractBudget::with_compressed(compressed_bytes, *limits);
+    budget.cancel = cancel.cloned();
     let mut done = 0u64;
     // Directory modes are deferred until after the staged tree is
     // renamed into place: applying a 0o555 mode immediately would block
@@ -37,7 +39,18 @@ pub(super) fn extract_tar<R: Read>(
         ensure_no_symlink_ancestors(staging, &relative)?;
         let output = staging.join(&relative);
         match entry.header().entry_type() {
+            // PAX metadata headers: 'g' (global, e.g. GitHub/git archive
+            // tarballs carry a pax_global_header entry) and 'x' (per-file
+            // extended attributes). The tar crate applies them to the
+            // following entries itself; there is nothing to write here.
+            tar::EntryType::XGlobalHeader
+            | tar::EntryType::XHeader
+            | tar::EntryType::GNULongName
+            | tar::EntryType::GNULongLink => {}
             tar::EntryType::Directory => {
+                if let Some(removed) = clear_for_dir(&output)? {
+                    budget.sub_bytes(removed);
+                }
                 fs::create_dir_all(&output)?;
                 if let Ok(mode) = entry.header().mode() {
                     deferred_dir_modes.push((relative.clone(), mode & 0o777));
@@ -46,6 +59,9 @@ pub(super) fn extract_tar<R: Read>(
             tar::EntryType::Regular | tar::EntryType::Continuous => {
                 if let Some(parent) = output.parent() {
                     fs::create_dir_all(parent)?;
+                }
+                if let Some(removed) = clear_for_file(&output)? {
+                    budget.sub_bytes(removed);
                 }
                 let mut file = OpenOptions::new()
                     .write(true)
@@ -86,6 +102,9 @@ pub(super) fn extract_tar<R: Read>(
                 if let Some(parent) = output.parent() {
                     fs::create_dir_all(parent)?;
                 }
+                if let Some(removed) = clear_for_file(&output)? {
+                    budget.sub_bytes(removed);
+                }
                 symlink(target, &output)?;
             }
             tar::EntryType::Link => {
@@ -106,6 +125,9 @@ pub(super) fn extract_tar<R: Read>(
                         "hard-link target is not a regular extracted file: {}",
                         target_name.display()
                     )));
+                }
+                if let Some(removed) = clear_for_file(&output)? {
+                    budget.sub_bytes(removed);
                 }
                 fs::hard_link(&target_path, &output)?;
                 // A hard link shares the target's inode: it adds no new

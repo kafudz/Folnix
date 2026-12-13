@@ -167,7 +167,7 @@ fn ensure_private_dir(path: &Path) -> io::Result<()> {
                     format!("{} exists but is not a directory", path.display()),
                 ));
             }
-            if Some(metadata.uid()) != current_uid() {
+            if Some(metadata.uid()) != crate::ops::current_uid() {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     format!("{} is not owned by the current user", path.display()),
@@ -180,18 +180,6 @@ fn ensure_private_dir(path: &Path) -> io::Result<()> {
         }
         Err(error) => Err(error),
     }
-}
-
-#[cfg(unix)]
-fn current_uid() -> Option<u32> {
-    use std::os::unix::fs::MetadataExt;
-    // Owner of our own /proc entry is our real UID (no FFI needed; the
-    // crate forbids unsafe code, so SO_PEERCRED is unavailable -- the
-    // 0700 directory + 0600 socket ownership checks below provide the
-    // equivalent local-user boundary). No environment fallback: $UID is
-    // supplied by whoever launched us and must not be trusted for an
-    // ownership decision. `None` (no /proc) fails closed at callers.
-    fs::metadata("/proc/self").ok().map(|meta| meta.uid())
 }
 
 /// Stable per-display socket path, matching the reference naming convention.
@@ -341,7 +329,7 @@ impl IpcServer {
         }
         if let Ok(metadata) = fs::symlink_metadata(&path) {
             use std::os::unix::fs::MetadataExt;
-            if Some(metadata.uid()) != current_uid() {
+            if Some(metadata.uid()) != crate::ops::current_uid() {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     format!("IPC socket {} is owned by another user", path.display()),
@@ -366,6 +354,7 @@ impl IpcServer {
         for _ in 0..MAX_IPC_WORKERS {
             let queue = Arc::clone(&job_receiver);
             let callback = Arc::clone(&callback);
+            let accepted = Arc::clone(&accepted);
             workers.push(
                 thread::Builder::new()
                     .name("pcmanfm-rs-ipc-client".into())
@@ -378,6 +367,9 @@ impl IpcServer {
                         };
                         let Ok(stream) = job else { break };
                         handle_client(stream, Arc::clone(&callback));
+                        // Release the in-flight slot: `accepted` bounds
+                        // queued + running jobs, not lifetime connections.
+                        accepted.fetch_sub(1, Ordering::Relaxed);
                     })
                     .ok(),
             );
@@ -392,6 +384,9 @@ impl IpcServer {
                     match incoming {
                         Ok(stream) => {
                             if accepted.fetch_add(1, Ordering::Relaxed) >= MAX_IPC_QUEUE {
+                                // Over capacity: drop this connection
+                                // without consuming a slot forever.
+                                accepted.fetch_sub(1, Ordering::Relaxed);
                                 continue;
                             }
                             if job_sender.send(stream).is_err() {
@@ -518,6 +513,43 @@ mod tests {
         let encoded = request.encode().unwrap();
         let records = decode_arguments(&encoded).unwrap();
         assert_eq!(IpcRequest::decode(&records).unwrap(), request);
+    }
+
+    #[test]
+    fn connections_over_lifetime_do_not_exhaust_accept_budget() {
+        // Regression: the accepted counter was never decremented, so
+        // after MAX_IPC_QUEUE lifetime connections (probes included)
+        // every later connection was dropped.
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "pcmanfm-rs-ipc-test-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("test-socket");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let server = IpcServer::bind(socket.clone(), move |request| {
+            let _ = tx.send(request);
+        })
+        .unwrap();
+        for _ in 0..(MAX_IPC_QUEUE + 16) {
+            assert!(instance_responsive(&socket), "probe should be answered");
+        }
+        let request = IpcRequest {
+            cwd: PathBuf::from("/tmp"),
+            screen: 0,
+            arguments: vec!["--new-win".to_owned(), "/tmp".to_owned()],
+        };
+        send_request(&socket, &request).unwrap();
+        let received = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("forwarded request after many probes");
+        assert_eq!(received, request);
+        drop(server);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

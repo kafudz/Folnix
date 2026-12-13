@@ -573,6 +573,7 @@ pub fn extract_with_progress(
         archive,
         destination_dir,
         &ExtractLimits::from_env(),
+        None,
         progress,
     )
 }
@@ -585,13 +586,50 @@ pub fn extract_with_limits(
     limits: &ExtractLimits,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<PathBuf> {
-    extract_inner(archive, destination_dir, limits, progress)
+    extract_inner(archive, destination_dir, limits, None, progress)
+}
+
+/// Like [`extract_with_limits`], but aborts with `Interrupted` when
+/// `cancel` is set (checked between chunks; external-tool RAR
+/// extraction can only honour this between phases).
+pub fn extract_with_limits_and_cancel(
+    archive: &Path,
+    destination_dir: &Path,
+    limits: &ExtractLimits,
+    cancel: &crate::scheduler::CancellationToken,
+    progress: &mut dyn FnMut(u64, Option<u64>, &str),
+) -> io::Result<PathBuf> {
+    extract_inner(archive, destination_dir, limits, Some(cancel), progress)
+}
+
+/// Create a private (0700) staging directory for an extraction.
+fn create_staging_dir(destination_dir: &Path, stem: &str) -> io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    for index in 0..1_000u32 {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let candidate = destination_dir.join(format!(
+            ".{stem}.extracting-{}-{stamp}-{index}",
+            std::process::id()
+        ));
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        match builder.create(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::other("unable to create staging directory"))
 }
 
 fn extract_inner(
     archive: &Path,
     destination_dir: &Path,
     limits: &ExtractLimits,
+    cancel: Option<&crate::scheduler::CancellationToken>,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<PathBuf> {
     let format = ArchiveFormat::detect(archive)?
@@ -614,36 +652,16 @@ fn extract_inner(
     .to_owned();
 
     // Private staging directory next to the final location (same filesystem,
-    // so the final step is an atomic rename).
-    let staging = {
-        let mut chosen = None;
-        for index in 0..1_000u32 {
-            let stamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(0);
-            let candidate = destination_dir.join(format!(
-                ".{stem}.extracting-{}-{stamp}-{index}",
-                std::process::id()
-            ));
-            match fs::create_dir(&candidate) {
-                Ok(()) => {
-                    chosen = Some(candidate);
-                    break;
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
-            }
-        }
-        chosen.ok_or_else(|| io::Error::other("unable to create staging directory"))?
-    };
+    // so the final step is an atomic rename), created mode 0700 so other
+    // local users cannot inspect or tamper with in-progress extractions.
+    let staging = create_staging_dir(destination_dir, &stem)?;
 
     let result = (|| -> io::Result<PathBuf> {
         let mut deferred_dir_modes: Vec<(PathBuf, u32)> = Vec::new();
         match format {
             ArchiveFormat::Zip => {
                 let size = fs::metadata(archive)?.len();
-                zip::extract_zip(archive, &staging, size, limits, progress)?;
+                zip::extract_zip(archive, &staging, size, limits, cancel, progress)?;
             }
             ArchiveFormat::Tar => {
                 let size = fs::metadata(archive)?.len();
@@ -652,6 +670,7 @@ fn extract_inner(
                     &staging,
                     size,
                     limits,
+                    cancel,
                     progress,
                 )?;
             }
@@ -662,12 +681,13 @@ fn extract_inner(
                     &staging,
                     size,
                     limits,
+                    cancel,
                     progress,
                 )?;
             }
             ArchiveFormat::SevenZ => {
                 let size = fs::metadata(archive)?.len();
-                sevenz::extract_7z(archive, &staging, size, limits, progress)?;
+                sevenz::extract_7z(archive, &staging, size, limits, cancel, progress)?;
             }
             ArchiveFormat::Rar => {
                 rar::extract_rar(archive, &staging, limits, progress)?;

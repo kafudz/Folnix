@@ -28,7 +28,7 @@ impl BrowserPage {
             .iter()
             .map(|source| crate::format::transfer_source_bytes(source))
             .sum();
-        self.spawn_operation_with_progress("Compressing", move |progress| {
+        self.spawn_operation_with_progress("Compressing", move |progress, _cancel| {
             archive::compress_with_progress(
                 &sources,
                 &destination,
@@ -65,10 +65,12 @@ impl BrowserPage {
                 None => return,
             }
         }
-        self.spawn_operation_with_progress("Extracting", move |progress| {
-            archive::extract_with_progress(
+        self.spawn_operation_with_progress("Extracting", move |progress, cancel| {
+            archive::extract_with_limits_and_cancel(
                 &archive_path,
                 &destination,
+                &archive::ExtractLimits::from_env(),
+                cancel,
                 &mut |done, total, entry| progress(done, total, entry),
             )
             .map(|path| format!("Extracted to {}", path.display()))
@@ -151,7 +153,7 @@ impl BrowserPage {
             .sum();
         self.spawn_operation_with_progress(
             if copy { "Copying" } else { "Moving" },
-            move |progress| {
+            move |progress, cancel| {
                 let mut done = 0u64;
                 let mut count = 0usize;
                 for transfer in transfers {
@@ -167,7 +169,7 @@ impl BrowserPage {
                         .unwrap_or_else(|| transfer.target.to_string_lossy().into_owned());
                     progress(done, Some(total_bytes), &display);
                     if copy {
-                        ops::copy_path_with_progress(
+                        ops::copy_path_with_progress_and_cancel(
                             &transfer.source,
                             &transfer.target,
                             policy,
@@ -175,10 +177,11 @@ impl BrowserPage {
                                 done += bytes;
                                 progress(done, Some(total_bytes), &display);
                             },
+                            Some(cancel),
                         )
                         .map_err(|error| error.to_string())?;
                     } else {
-                        ops::move_path_with_progress(
+                        ops::move_path_with_progress_and_cancel(
                             &transfer.source,
                             &transfer.target,
                             policy,
@@ -186,6 +189,7 @@ impl BrowserPage {
                                 done += bytes;
                                 progress(done, Some(total_bytes), &display);
                             },
+                            Some(cancel),
                         )
                         .map_err(|error| error.to_string())?;
                     }
@@ -234,13 +238,26 @@ impl BrowserPage {
     /// (cumulative done bytes + current item name) so the status bar can
     /// show a live transfer percentage. Reports are throttled to at most
     /// one per MiB (plus one per item change).
+    /// Cancel the running transfer (copy/extract) for this page, if any.
+    pub(crate) fn cancel_transfer(&self) {
+        if let Some(token) = self.transfer_cancel.borrow().clone() {
+            token.cancel();
+            self.set_status("Cancelling…");
+        }
+    }
+
     pub(crate) fn spawn_operation_with_progress<F>(&self, label: &str, operation: F)
     where
-        F: FnOnce(&(dyn Fn(u64, Option<u64>, &str) + Send + Sync)) -> Result<String, String>
+        F: FnOnce(
+                &(dyn Fn(u64, Option<u64>, &str) + Send + Sync),
+                &crate::scheduler::CancellationToken,
+            ) -> Result<String, String>
             + Send
             + 'static,
     {
         self.show_transfer(label, "", Some(0.0));
+        let token = crate::scheduler::CancellationToken::new();
+        *self.transfer_cancel.borrow_mut() = Some(token.clone());
         let page = self.clone();
         let label = label.to_owned();
         let (sender, receiver) = async_channel::unbounded();
@@ -266,6 +283,7 @@ impl BrowserPage {
                     true
                 }
                 crate::transfer::TransferEvent::Done(result) => {
+                    page.transfer_cancel.borrow_mut().take();
                     page.hide_transfer();
                     match result {
                         Ok(message) => {
@@ -303,7 +321,7 @@ impl BrowserPage {
                     }
                 }
             };
-            let result = operation(&progress);
+            let result = operation(&progress, &token);
             let _ = sender.send_blocking(crate::transfer::TransferEvent::Done(result));
         });
     }

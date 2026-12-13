@@ -10,34 +10,37 @@ use std::{
 use gtk::gdk_pixbuf;
 
 /// Private per-process directory for converter scratch files:
-/// `$TMPDIR/.pcmanfm-rs-thumbs-<pid>-<stamp>` created with mode 0700.
-/// Scratch files in the shared temp dir under guessable names would let
-/// another local user pre-plant a symlink at the output path and trick a
-/// converter (or the pixbuf loader) into following it; a 0700 directory
-/// only we can enter removes that whole class.
+/// `$TMPDIR/.pcmanfm-rs-thumbs-<pid>` created with mode 0700 and reused
+/// for the life of the process (one directory, removed by the OS temp
+/// cleaner eventually). Scratch files in the shared temp dir under
+/// guessable names would let another local user pre-plant a symlink at
+/// the output path and trick a converter (or the pixbuf loader) into
+/// following it; a 0700 directory only we can enter removes that class.
 fn private_thumb_dir() -> io::Result<PathBuf> {
-    for attempt in 0..100u32 {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            ".pcmanfm-rs-thumbs-{}-{stamp}-{attempt}",
-            std::process::id()
-        ));
-        let mut builder = fs::DirBuilder::new();
-        builder.mode(0o700);
-        match builder.create(&dir) {
-            Ok(()) => return Ok(dir),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                let metadata = fs::symlink_metadata(&dir)?;
+    let dir = std::env::temp_dir().join(format!(".pcmanfm-rs-thumbs-{}", std::process::id()));
+    for _ in 0..3 {
+        match fs::symlink_metadata(&dir) {
+            Ok(metadata) => {
                 if !metadata.file_type().is_symlink()
                     && metadata.is_dir()
                     && metadata.mode() & 0o777 == 0o700
                 {
                     return Ok(dir);
                 }
-                continue;
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "thumbnail directory exists but is not a private directory",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let mut builder = fs::DirBuilder::new();
+                builder.mode(0o700);
+                match builder.create(&dir) {
+                    Ok(()) => return Ok(dir),
+                    // Lost a creation race with another thread: re-check.
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(error),
+                }
             }
             Err(error) => return Err(error),
         }
@@ -45,6 +48,24 @@ fn private_thumb_dir() -> io::Result<PathBuf> {
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
         "could not allocate a private thumbnail directory",
+    ))
+}
+
+/// A not-yet-existing scratch path inside the private directory.
+fn unique_thumb_path(dir: &Path) -> io::Result<PathBuf> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    for attempt in 0..100u32 {
+        let candidate = dir.join(format!("thumb-{stamp}-{attempt}.png"));
+        if fs::symlink_metadata(&candidate).is_err() {
+            return Ok(candidate);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate a thumbnail scratch file",
     ))
 }
 
@@ -56,8 +77,8 @@ pub fn convert_thumbnail(path: &Path, px: i32) -> Option<gdk_pixbuf::Pixbuf> {
         .and_then(|ext| ext.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let tmp = match private_thumb_dir() {
-        Ok(dir) => dir.join("thumb.png"),
+    let tmp = match private_thumb_dir().and_then(|dir| unique_thumb_path(&dir)) {
+        Ok(path) => path,
         Err(_) => return None,
     };
 
@@ -168,6 +189,11 @@ mod tests {
     #[test]
     fn thumbnail_dir_is_private() {
         let dir = private_thumb_dir().unwrap();
+        assert_eq!(
+            private_thumb_dir().unwrap(),
+            dir,
+            "one directory is reused per process"
+        );
         let metadata = fs::symlink_metadata(&dir).unwrap();
         assert!(metadata.is_dir());
         assert!(!metadata.file_type().is_symlink());

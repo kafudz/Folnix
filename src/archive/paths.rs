@@ -49,6 +49,44 @@ pub(crate) fn ensure_no_symlink_ancestors(root: &Path, relative: &Path) -> io::R
     Ok(())
 }
 
+/// Prepare `output` for a file/symlink entry: a previous entry at the
+/// same path (duplicate names in one archive) is removed first so the
+/// later entry wins, as in standard tar extraction, instead of
+/// aborting the whole extraction with EEXIST. An existing directory
+/// is an error (the entry types genuinely conflict).
+pub(crate) fn clear_for_file(output: &Path) -> io::Result<Option<u64>> {
+    match fs::symlink_metadata(output) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            Err(invalid(format!(
+                "duplicate archive entry conflicts with directory: {}",
+                output.display()
+            )))
+        }
+        Ok(metadata) => {
+            let len = metadata.len();
+            fs::remove_file(output)?;
+            Ok(Some(len))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Prepare `output` for a directory entry: keep an existing directory,
+/// remove an existing file/symlink from an earlier entry.
+pub(crate) fn clear_for_dir(output: &Path) -> io::Result<Option<u64>> {
+    match fs::symlink_metadata(output) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(None),
+        Ok(metadata) => {
+            let len = metadata.len();
+            fs::remove_file(output)?;
+            Ok(Some(len))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Reject symlink targets that are absolute or escape the extraction
 /// root when resolved against the link's own directory. Relative targets
 /// that stay inside (including `../sibling` within the tree) are fine.

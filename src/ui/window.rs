@@ -143,6 +143,9 @@ impl MainWindow {
         transfer_card.pack_start(&transfer_title, false, false, 0);
         transfer_card.pack_start(&transfer_detail, false, false, 0);
         transfer_card.pack_start(&transfer_bar, false, false, 0);
+        let transfer_cancel_button = Button::with_label("Cancel");
+        transfer_cancel_button.set_halign(Align::End);
+        transfer_card.pack_start(&transfer_cancel_button, false, false, 0);
         transfer_card.set_visible(false);
 
         let overlay = gtk::Overlay::new();
@@ -183,6 +186,7 @@ impl MainWindow {
             volume_monitor: gio::VolumeMonitor::get(),
             transfer_bar,
             transfer_card,
+            transfer_cancel_button,
             transfer_title,
             transfer_detail,
         };
@@ -379,6 +383,13 @@ impl MainWindow {
         let this = self.clone();
         self.menu_button
             .connect_clicked(move |button| this.show_main_menu(button));
+
+        let this = self.clone();
+        self.transfer_cancel_button.connect_clicked(move |_| {
+            if let Some(page) = this.active_page() {
+                page.cancel_transfer();
+            }
+        });
 
         let this = self.clone();
         self.window.connect_delete_event(move |window, _| {

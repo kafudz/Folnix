@@ -1,7 +1,40 @@
 //! Scheduling policy contracts: avoid polling loops. GUI integration should use
 //! toolkit event sources and bounded worker pools, with cancellation tokens.
 
-use std::time::Duration;
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
+/// Cooperative cancellation token shared between the UI thread (which
+/// sets it, e.g. from a Cancel button) and long-running copy/extract
+/// workers (which poll it between chunks and abort with
+/// `ErrorKind::Interrupted`).
+#[derive(Debug, Clone, Default)]
+pub struct CancellationToken {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl CancellationToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    pub fn reset(&self) {
+        self.cancelled.store(false, Ordering::Relaxed);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkBudget {
@@ -53,6 +86,17 @@ impl WorkBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_token_signals_and_clones_share_state() {
+        let token = CancellationToken::new();
+        assert!(!token.is_cancelled());
+        let cloned = token.clone();
+        cloned.cancel();
+        assert!(token.is_cancelled());
+        token.reset();
+        assert!(!token.is_cancelled());
+    }
 
     #[test]
     fn default_budget_is_bounded() {

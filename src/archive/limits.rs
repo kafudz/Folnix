@@ -92,6 +92,7 @@ pub(crate) struct ExtractBudget {
     /// compressed size is known up front. Checked on every chunk so a
     /// bomb is aborted during extraction, not after it filled the disk.
     ratio_limit_bytes: Option<u64>,
+    pub(crate) cancel: Option<crate::scheduler::CancellationToken>,
 }
 
 impl ExtractBudget {
@@ -114,6 +115,12 @@ impl ExtractBudget {
             limits,
             ..Self::default()
         }
+    }
+
+    /// Credit back bytes of an earlier duplicate entry that a later
+    /// entry overwrites in the staging tree.
+    pub(crate) fn sub_bytes(&mut self, bytes: u64) {
+        self.total_bytes = self.total_bytes.saturating_sub(bytes);
     }
 
     pub(crate) fn add_bytes(&mut self, bytes: u64) -> io::Result<()> {
@@ -178,6 +185,16 @@ pub(crate) fn copy_entry_capped<R: Read, W: Write>(
     let mut buffer = vec![0u8; 128 * 1024];
     let mut written = 0u64;
     loop {
+        if budget
+            .cancel
+            .as_ref()
+            .is_some_and(|token| token.is_cancelled())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "extraction cancelled",
+            ));
+        }
         let read = reader.read(&mut buffer)?;
         if read == 0 {
             break;
