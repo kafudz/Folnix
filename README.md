@@ -1,34 +1,52 @@
-# PCManFM Rs
+# pcmanfm-rs
 
-A memory-safe Rust file manager (GTK 3) aiming for behavioral compatibility
-with [`kafudz/pcmanfm`](https://github.com/kafudz/pcmanfm), a hardened fork of
-PCManFM 1.4. Safe Rust only (`unsafe_code` forbidden; GTK via `gtk-rs`).
+A fast, memory-safe file manager for Linux, written in Rust with GTK 3.
+Safe Rust throughout (`#![forbid(unsafe_code)]`); no C components of its
+own and no shelling out to a shell for file operations.
 
-Usable for everyday local browsing. Remote VFS, translations, and a full
-desktop manager are not there yet.
+pcmanfm-rs is an independent project with its own codebase and design.
+It is not a port, fork, or drop-in replacement for any other file
+manager, and it does not track another project's behaviour — features
+land when they make sense here.
 
-Features:
+## Features
 
-- Tabs, history, editable location bar, single-instance forwarding
-  (`--new-win` over a Unix socket)
-- Icon / Compact / Detailed / Thumbnail views; HEIF/AVIF/TIFF thumbnails via
-  `heif-convert` / ImageMagick / `ffmpeg` when gdk-pixbuf lacks a loader
-- Places sidebar: XDG dirs, Trash (distinct full icon), GTK bookmarks, and
-  volumes (mount on click, unmount / safely remove, live updates)
-- Live folder watching: external creates/deletes/renames/edits update just
-  the affected entries, preserving selection and scroll
-- Context menus and shortcuts: open, open with, copy/cut/paste (incl. copy
-  path/URI), rename, new file/folder, Trash/permanent delete, properties
-  (folder size/count, executable toggle, drive free space), configurable
-  default terminal
-- Drag & drop incl. XDS direct-save (`XdndDirectSave0`), cross-device copy
-  semantics, Replace/Skip/Cancel conflicts, and a floating progress card for
-  transfers, compress, and extract
-- Archives: compress `.zip` / `.7z` / `.tar.gz` / `.tar`; extract those plus
-  `.tgz` and `.rar` (RAR via installed `unrar`/`7z`/`bsdtar`); traversal-safe
-- freedesktop Trash (home and per-volume `.Trash-`/`.Trash/`, `.trashinfo`, restore, empty)
+- Tabs with Back/Forward/Up history, editable location bar, and
+  single-instance forwarding (`--new-win` over a Unix socket)
+- Icon / Compact / Detailed / Thumbnail views, zoom, remembered
+  per-folder view modes, and HEIF/AVIF/TIFF/WebP thumbnails
+  (external converters used only when gdk-pixbuf has no loader)
+- Places sidebar: XDG directories, Trash (empty/full icon), GTK
+  bookmarks, and mounted volumes (mount on click, unmount / safely
+  remove, live updates)
+- Live folder watching: external creates, deletes, renames, and edits
+  update just the affected entries, preserving selection and scroll
+- Full keyboard and context-menu operations: open / Open With
+  (terminal-aware), copy/cut/paste, Copy Path / Copy Path as URI,
+  rename (extension-preserving), new file/folder, Trash and permanent
+  delete, and Properties (folder size/count, executable toggle,
+  filesystem free space)
+- Drag & drop, including XDS direct-save (`XdndDirectSave0`),
+  cross-device copy semantics, conflict prompts, and a floating
+  transfer card with progress and **Cancel** for copy, paste,
+  compress, and extract
+- Archives: compress `.zip` / `.7z` / `.tar` / `.tar.gz`; extract
+  those plus `.tgz` and `.rar` (via installed `unrar`/`7z`/`bsdtar`).
+  Extraction is traversal-safe with entry, total-size, and
+  compression-ratio limits enforced **during** extraction
+  (overridable with `PCMANFM_RS_EXTRACT_*` environment variables)
+- freedesktop Trash covering the home trash and per-volume
+  `.Trash-$uid` / `.Trash/$uid` directories, with restore and empty
+  (including orphaned items)
+- Desktop mode with sorted Desktop icons and a right-click menu
+  (Open in Terminal, Reload, Change Wallpaper, Preferences)
+- Localisation for menu/toolbar strings via the standard locale
+  environment (`LANG`/`LC_ALL`); Indonesian and German catalogs ship
+  in-tree — unknown locales fall back to English
 
-Build:
+## Build and install
+
+Requires Rust 1.88+ and GTK 3.24+ on an X11 or Wayland session.
 
 ```sh
 cargo build --release
@@ -36,26 +54,49 @@ cargo build --release
 cargo test --all-targets
 ```
 
-Arch Linux: `makepkg -si` (runtime dep: `gtk3`). Requires GTK 3.24+ and an
-X11 or Wayland session.
+Arch Linux (builds the current tagged release):
 
-Command line follows PCManFM's manual: `--profile`, `--new-win`, `--desktop`,
-`--desktop-off`, `--desktop-pref`, `--one-screen`, `--set-wallpaper`,
-`--wallpaper-mode`, `--show-pref`, `--find-files`, plus directory arguments.
-`--role` and `--daemon-mode` are parsed for compatibility.
+```sh
+makepkg -si
+```
+
+Runtime dependencies: `gtk3`. Optional external helpers, used only
+when present: `heif-convert`, ImageMagick or `ffmpeg` (thumbnails),
+`unrar` / `7z` / `bsdtar` (RAR extraction).
+
+## Usage notes
+
+Run `pcmanfm-rs --help` for options. Common ones: `--new-win`,
+`--new-instance`, `--desktop` / `--desktop-off`, `--profile <name>`,
+`--set-wallpaper <file>`, `--show-pref`, and directory arguments.
 
 Configuration lives in `$XDG_CONFIG_HOME/pcmanfm/<profile>/pcmanfm.conf`
-(upstream-compatible layout; unknown keys preserved). View mode, sort, window
-geometry, pane/toolbar visibility, delete confirmation, Trash usage,
-wallpaper, and the terminal command are persisted; `show_hidden` resets at
-startup.
+(unknown keys are preserved). View mode, sort order, window geometry,
+pane/toolbar visibility, delete confirmation, wallpaper, and the
+terminal command are persisted.
 
-Limitations:
+## Limitations
 
-- Local paths only, plus devices exposed by GVFS as FUSE mounts (Android MTP
-  via `gvfs-mtp`, iPhone AFC via `gvfs-afc`; phone must be unlocked/trusted,
-  mounts without a local path aren't shown)
-- Desktop mode is minimal (no icon positions, multi-monitor, or desktop ops)
-- MIME handling via `Gtk::show_uri`; no translations or GSettings schemas
+- Local paths only, plus devices exposed as local FUSE mounts
+  (e.g. Android MTP via `gvfs-mtp`, iPhone AFC via `gvfs-afc`; mounts
+  without a local path are not shown)
+- No native remote-filesystem browsing beyond those mounts
+- Desktop mode has no saved icon positions or multi-monitor support
+- MIME handling goes through the desktop's registered applications;
+  translation coverage is menu/toolbar strings, not every dialog
+
+## Development
+
+```sh
+cargo test --all-targets
+cargo clippy --all-targets -- -D warnings
+cargo deny check          # advisories, licences, bans
+cargo fuzz run extract_zip # fuzz targets need nightly + cargo-fuzz
+```
+
+CI (Codeberg/Woodpecker and GitHub) runs formatting, tests, Clippy,
+the window smoke test under Xvfb, `cargo deny`, a fuzz-target build,
+and an MSRV (1.88) job. Releases are git tags; the PKGBUILD tracks
+the latest tag.
 
 License: GPL-2.0-or-later (see `COPYING`).
