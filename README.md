@@ -31,6 +31,8 @@ listed there too.
   remove, live updates)
 - Live folder watching: external creates, deletes, renames, and edits
   update just the affected entries, preserving selection and scroll
+- Status bar with a disk-usage slider for the current folder's
+  filesystem next to the free-space readout
 - Full keyboard and context-menu operations: open / Open With
   (terminal-aware), copy/cut/paste, Copy Path / Copy Path as URI,
   rename (extension-preserving), new file/folder, Trash and permanent

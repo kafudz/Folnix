@@ -425,6 +425,7 @@ impl MainWindow {
             self.window.clone(),
             self.status.clone(),
             self.disk_status.clone(),
+            self.disk_bar.clone(),
             self.transfer_bar.clone(),
             self.transfer_card.clone(),
             self.transfer_title.clone(),
@@ -627,6 +628,38 @@ mod tests {
     }
 
     #[test]
+    fn clamped_menu_origin_keeps_popup_inside_window() {
+        // Right-aligned under the button, inside a roomy window.
+        assert_eq!(
+            clamped_menu_origin(1200, 40, 260, 300, 1300, 800),
+            (940, 40)
+        );
+        // Window narrower than the menu: pin to the left edge.
+        assert_eq!(clamped_menu_origin(190, 40, 260, 300, 200, 800), (0, 40));
+        // Button hard against the right edge.
+        assert_eq!(
+            clamped_menu_origin(1300, 40, 260, 300, 1300, 800),
+            (1040, 40)
+        );
+        // Menu taller than the remaining space: pull up to fit.
+        assert_eq!(
+            clamped_menu_origin(1200, 600, 260, 300, 1300, 800),
+            (940, 500)
+        );
+        // Menu taller than the whole window: pin to the top.
+        assert_eq!(clamped_menu_origin(1200, 40, 260, 900, 1300, 800), (940, 0));
+    }
+
+    #[test]
+    fn disk_used_fraction_clamps() {
+        assert_eq!(crate::format::disk_used_fraction(0, 100), 1.0);
+        assert_eq!(crate::format::disk_used_fraction(100, 100), 0.0);
+        assert_eq!(crate::format::disk_used_fraction(25, 100), 0.75);
+        assert_eq!(crate::format::disk_used_fraction(0, 0), 0.0);
+        assert_eq!(crate::format::disk_used_fraction(200, 100), 0.0);
+    }
+
+    #[test]
     fn collapse_after_close_covers_every_case() {
         // Nothing left anywhere: close the window.
         assert_eq!(collapse_after_close(0, [0, 0]), PaneCollapse::CloseWindow);
@@ -773,6 +806,10 @@ mod tests {
             // Copy alpha.txt from pane 1 into pane 2's folder.
             let source = window.panes[0].snapshot()[0].clone();
             select_named(&source, "alpha.txt");
+            // The scan updated the disk slider for this folder's device.
+            assert!((0.0..=1.0).contains(&window.disk_bar.value()));
+            assert!(window.disk_bar.tooltip_text().is_some());
+
             window.copy_move_to_other_pane(source.clone(), false);
             pump_until(&|| subdir.join("alpha.txt").exists());
             assert!(work.join("alpha.txt").exists(), "copy keeps the source");

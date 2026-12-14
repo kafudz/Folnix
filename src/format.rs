@@ -133,6 +133,16 @@ pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
     Some((free, total))
 }
 
+/// Fraction of a filesystem in use, for the disk-usage slider.
+/// Clamped to 0..=1; a zero total (unknown) reads as empty.
+pub fn disk_used_fraction(free: u64, total: u64) -> f64 {
+    if total == 0 {
+        return 0.0;
+    }
+    let used = total.saturating_sub(free);
+    (used as f64 / total as f64).clamp(0.0, 1.0)
+}
+
 pub fn format_time(time: SystemTime) -> String {
     let seconds = time
         .duration_since(UNIX_EPOCH)

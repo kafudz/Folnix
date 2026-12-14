@@ -447,15 +447,23 @@ impl BrowserPage {
             Some((free, total)) => {
                 self.disk_status
                     .set_text(&format!("{} free", crate::format::format_gb(free)));
-                self.disk_status.set_tooltip_text(Some(&format!(
+                let tooltip = format!(
                     "{} free of {}",
                     crate::format::format_gb(free),
                     crate::format::format_gb(total)
-                )));
+                );
+                self.disk_status.set_tooltip_text(Some(&tooltip));
+                self.disk_bar.set_tooltip_text(Some(&tooltip));
+                self.disk_bar
+                    .set_value(crate::format::disk_used_fraction(free, total));
+                self.disk_bar.set_visible(true);
             }
             None => {
                 self.disk_status.set_text("");
                 self.disk_status.set_tooltip_text(None);
+                self.disk_bar.set_tooltip_text(None);
+                self.disk_bar.set_value(0.0);
+                self.disk_bar.set_visible(false);
             }
         }
     }

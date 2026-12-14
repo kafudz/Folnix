@@ -97,6 +97,14 @@ headerbar button {
 #pcmanfm-rs-statusbar {
     border-top: 1px solid alpha(@theme_fg_color, 0.18);
 }
+#pcmanfm-rs-disk-slider {
+    min-width: 90px;
+    min-height: 6px;
+}
+#pcmanfm-rs-disk-slider trough {
+    min-height: 6px;
+    border-radius: 3px;
+}
 #pcmanfm-rs-transfer {
     background-color: @theme_bg_color;
     border: 1px solid alpha(@theme_fg_color, 0.22);
@@ -476,6 +484,24 @@ pub(super) fn clamp_split_ratio(ratio: f64) -> f64 {
     }
 }
 
+/// Top-left origin (in window coordinates) for a popup menu that
+/// must stay inside the window: right-aligned under the hamburger
+/// button, clamped so the whole menu fits the window where it can.
+pub(super) fn clamped_menu_origin(
+    button_right: i32,
+    button_bottom: i32,
+    menu_w: i32,
+    menu_h: i32,
+    window_w: i32,
+    window_h: i32,
+) -> (i32, i32) {
+    let max_x = (window_w - menu_w).max(0);
+    let x = (button_right - menu_w).clamp(0, max_x);
+    let max_y = (window_h - menu_h).max(0);
+    let y = button_bottom.clamp(0, max_y);
+    (x, y)
+}
+
 /// One side of the window: a tabbed notebook plus the pages in it.
 /// Both panes share this type so tab operations are written once and
 /// cannot accidentally apply to only the first pane.
@@ -549,6 +575,7 @@ struct MainWindow {
     search_entry: SearchEntry,
     search_popover: gtk::Popover,
     disk_status: Label,
+    disk_bar: gtk::LevelBar,
     sidebar: TreeView,
     sidebar_box: GtkBox,
     sidebar_store: ListStore,

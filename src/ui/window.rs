@@ -145,6 +145,16 @@ impl MainWindow {
         disk_status.set_ellipsize(pango::EllipsizeMode::End);
         disk_status.set_widget_name("pcmanfm-rs-disk-status");
         disk_status.style_context().add_class("dim-label");
+        // Disk-usage slider beside the "N free" label: filled in
+        // proportion to space used on the current folder's device.
+        let disk_bar = gtk::LevelBar::new();
+        disk_bar.set_min_value(0.0);
+        disk_bar.set_max_value(1.0);
+        disk_bar.set_value(0.0);
+        disk_bar.set_widget_name("pcmanfm-rs-disk-slider");
+        disk_bar.set_size_request(100, -1);
+        disk_bar.set_valign(Align::Center);
+        disk_bar.set_visible(false);
         // Floating transfer indicator: a compact card overlaid at the
         // bottom-right of the main pane while copy/paste/compress/extract
         // operations run.
@@ -181,6 +191,7 @@ impl MainWindow {
         status_bar.set_widget_name("pcmanfm-rs-statusbar");
         status_bar.pack_start(&status, true, true, 0);
         status_bar.pack_end(&disk_status, false, false, 0);
+        status_bar.pack_end(&disk_bar, false, false, 6);
 
         let content = GtkBox::new(Orientation::Vertical, 0);
         content.pack_start(&overlay, true, true, 0);
@@ -208,6 +219,7 @@ impl MainWindow {
             search_entry,
             search_popover,
             disk_status,
+            disk_bar,
             sidebar,
             sidebar_box,
             sidebar_store,
@@ -617,15 +629,40 @@ impl MainWindow {
         menu.append(&quit);
 
         menu.show_all();
-        // Anchor the menu's right edge to the button's right edge so the
-        // popup tucks neatly under the hamburger instead of hanging left.
-        menu.popup_at_widget(
-            button,
-            gdk::Gravity::SouthEast,
-            gdk::Gravity::NorthEast,
-            None,
+        // Keep the popup inside the window: right-align it under the
+        // hamburger, clamped to the window rectangle (a plain
+        // popup_at_widget can spill past the window's edges when the
+        // window is small or parked at a screen corner).
+        let (_, natural) = menu.preferred_size();
+        let alloc = button.allocation();
+        let (bx, by) = button
+            .translate_coordinates(&self.window, alloc.x(), alloc.y())
+            .unwrap_or((alloc.x(), alloc.y()));
+        let (mx, my) = clamped_menu_origin(
+            bx + alloc.width(),
+            by + alloc.height(),
+            natural.width,
+            natural.height,
+            self.window.allocated_width(),
+            self.window.allocated_height(),
         );
-        let _ = button;
+        if let Some(gdk_window) = self.window.window() {
+            let rect = gdk::Rectangle::new(mx, my, alloc.width(), alloc.height());
+            menu.popup_at_rect(
+                &gdk_window,
+                &rect,
+                gdk::Gravity::NorthWest,
+                gdk::Gravity::NorthWest,
+                None,
+            );
+        } else {
+            menu.popup_at_widget(
+                button,
+                gdk::Gravity::SouthEast,
+                gdk::Gravity::NorthEast,
+                None,
+            );
+        }
     }
 
     pub(crate) fn on_key_press(&self, event: &gdk::EventKey) -> glib::Propagation {
