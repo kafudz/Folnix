@@ -457,12 +457,88 @@ pub fn rename_path(source: &Path, destination: &Path) -> io::Result<()> {
     fs::rename(source, destination)
 }
 
+/// Best-effort: give the owner rwx on a directory so its entries can
+/// be listed and unlinked. Read-only trees (0555/0500 dirs, e.g. from
+/// extracted archives) otherwise fail deletion with EACCES even
+/// though the caller owns them. Never called on symlinks: chmod
+/// follows links, and a link's target must not be modified.
+fn make_owner_writable(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+}
+
+fn remove_file_retry(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            // The parent directory may be read-only; make it writable
+            // and retry once.
+            if let Some(parent) = path.parent() {
+                make_owner_writable(parent);
+            }
+            fs::remove_file(path)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Delete a file, symlink, or directory tree. Directories are made
+/// owner-writable as the walk descends, so read-only trees delete
+/// instead of failing with EACCES (os error 13); symlinks are
+/// unlinked, never followed. Deletion is best-effort across the
+/// tree: every entry is attempted and the first failure is returned.
 pub fn remove_path(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
+    if !metadata.file_type().is_dir() {
+        return remove_file_retry(path);
+    }
+    let mut first_error: Option<io::Error> = None;
+    let mut note = |result: io::Result<()>| {
+        if first_error.is_none() {
+            first_error = result.err();
+        }
+    };
+    // Iterative post-order walk (deep trees must not overflow the
+    // stack): collect directories parent-first, remove in reverse.
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        make_owner_writable(&dir);
+        dirs.push(dir.clone());
+        match fs::read_dir(&dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(error) => {
+                            note(Err(error));
+                            continue;
+                        }
+                    };
+                    let child = entry.path();
+                    match fs::symlink_metadata(&child) {
+                        Ok(meta) if meta.file_type().is_dir() => stack.push(child),
+                        Ok(_) => note(fs::remove_file(&child)),
+                        Err(error) => note(Err(error)),
+                    }
+                }
+            }
+            Err(error) => note(Err(error)),
+        }
+    }
+    for dir in dirs.iter().rev() {
+        note(fs::remove_dir(dir));
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
     }
 }
 
@@ -714,5 +790,26 @@ mod tests {
             PathBuf::from("missing-target")
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn remove_path_deletes_readonly_tree() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_dir();
+        // Build the tree writable, then lock it down: a 0555
+        // directory cannot have its entries unlinked (EACCES), and
+        // a 0500 subdirectory cannot even be listed for deletion
+        // without first making it writable.
+        let tree = root.join("readonly-tree");
+        let sub = tree.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("data.txt"), b"x").unwrap();
+        fs::write(tree.join("top.txt"), b"y").unwrap();
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o500)).unwrap();
+        fs::set_permissions(&tree, fs::Permissions::from_mode(0o555)).unwrap();
+
+        remove_path(&tree).unwrap();
+        assert!(!tree.exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }

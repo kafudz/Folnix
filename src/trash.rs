@@ -244,7 +244,7 @@ impl TrashContext {
         );
         write_new(&info_path, info.as_bytes())?;
 
-        match fs::rename(path, &trash_path) {
+        match rename_with_retry(path, &trash_path) {
             Ok(()) => {}
             Err(error) if crate::ops::is_exdev(&error) => {
                 // Cross-device rename can still happen if the filesystem
@@ -282,7 +282,7 @@ impl TrashContext {
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent)?;
         }
-        match fs::rename(&entry.trash_path, &destination) {
+        match rename_with_retry(&entry.trash_path, &destination) {
             Ok(()) => {}
             Err(error) if crate::ops::is_exdev(&error) => {
                 let metadata = fs::symlink_metadata(&entry.trash_path)?;
@@ -345,15 +345,10 @@ impl TrashContext {
             note(self.remove_permanently(entry));
         }
         for path in &snapshot.orphans {
-            match fs::symlink_metadata(path) {
-                Ok(meta) => {
-                    let result = if meta.file_type().is_dir() && !meta.file_type().is_symlink() {
-                        fs::remove_dir_all(path)
-                    } else {
-                        fs::remove_file(path)
-                    };
-                    note(result);
-                }
+            // Shared removal handles read-only trees (chmods dirs as
+            // it descends) instead of dying with EACCES on them.
+            match crate::ops::remove_path(path) {
+                Ok(()) => {}
                 // Already gone (restored or removed concurrently): the
                 // goal state is reached, so that is not an error.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -561,6 +556,27 @@ fn absolute_path(path: &Path) -> PathBuf {
         std::env::current_dir()
             .map(|cwd| cwd.join(path))
             .unwrap_or_else(|_| path.to_path_buf())
+    }
+}
+
+/// Rename, retrying once after making a read-only directory
+/// owner-writable: renaming a directory rewrites its `..` entry,
+/// which the kernel requires write permission on the directory
+/// itself for, so a 0555 directory otherwise fails with EACCES
+/// (os error 13) even though both parents are writable.
+fn rename_with_retry(source: &Path, destination: &Path) -> io::Result<()> {
+    match fs::rename(source, destination) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            let is_dir = fs::symlink_metadata(source)
+                .map(|meta| meta.file_type().is_dir())
+                .unwrap_or(false);
+            if !is_dir {
+                return Err(error);
+            }
+            let _ = fs::set_permissions(source, fs::Permissions::from_mode(0o700));
+            fs::rename(source, destination)
+        }
+        result => result,
     }
 }
 
@@ -1041,6 +1057,32 @@ mod tests {
         // Percent-encoded NUL decodes to the same poisoned path.
         fs::write(&info, b"[Trash Info]\nPath=/tmp/a%00b.txt\n").unwrap();
         assert!(parse_trashinfo(&info).unwrap().is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn empty_removes_readonly_trees() {
+        let root = temp_dir();
+        let context = TrashContext::new(root.join("data"));
+        // A trashed read-only tree (e.g. extracted archive content
+        // with 0555/0500 dirs): unlinking its entries needs write
+        // permission on the directories, which empty must grant.
+        let source = root.join("readonly-tree");
+        let sub = source.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("data.txt"), b"x").unwrap();
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o500)).unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o555)).unwrap();
+        context.trash(&source).unwrap();
+        // Orphan read-only payload with no info file.
+        let orphan = context.files_dir().join("orphan-ro");
+        fs::create_dir(&orphan).unwrap();
+        fs::write(orphan.join("junk.txt"), b"j").unwrap();
+        fs::set_permissions(&orphan, fs::Permissions::from_mode(0o555)).unwrap();
+
+        context.empty().unwrap();
+        assert!(context.list().unwrap().is_empty());
+        assert_eq!(fs::read_dir(context.files_dir()).unwrap().count(), 0);
         let _ = fs::remove_dir_all(root);
     }
 
