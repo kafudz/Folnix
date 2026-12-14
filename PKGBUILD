@@ -10,7 +10,7 @@ depends=('glibc' 'gtk3')
 makedepends=('rust' 'cargo' 'pkgconf')
 conflicts=('pcmanfm-rust' 'pcmanfm-rust-git')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/${pkgver}.tar.gz")
-sha256sums=('54dd7f97cc8762e21a96563a8ddadd60b9a842c07ae93fa7f66d038f81d5e351')
+sha256sums=('2489fba1cd14a636e40612493088a816be6fe255ec23a9df8c2936aeae9d1147')
 
 # Codeberg's archive endpoint names the downloaded file as requested, but
 # the tarball's top-level directory is the repository name with no version
