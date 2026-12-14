@@ -564,6 +564,13 @@ fn absolute_path(path: &Path) -> PathBuf {
     }
 }
 
+/// Fuzz-harness surface: parse a `.trashinfo` file's contents,
+/// returning the parsed entry or `None` for malformed input.
+#[doc(hidden)]
+pub fn fuzz_parse_trashinfo_file(path: &Path) -> Option<(PathBuf, Option<String>)> {
+    parse_trashinfo(path).ok().flatten()
+}
+
 fn parse_trashinfo(path: &Path) -> io::Result<Option<(PathBuf, Option<String>)>> {
     let text = fs::read_to_string(path)?;
     let mut original = None;
@@ -574,9 +581,13 @@ fn parse_trashinfo(path: &Path) -> io::Result<Option<(PathBuf, Option<String>)>>
         };
         match key.trim() {
             "Path" => {
-                original = Some(PathBuf::from(OsString::from_vec(percent_decode(
-                    value.trim(),
-                ))))
+                // A NUL in the decoded path can never name a real
+                // file; treat it as malformed rather than handing a
+                // poisoned path to restore/display callers.
+                let decoded = percent_decode(value.trim());
+                if !decoded.contains(&0) {
+                    original = Some(PathBuf::from(OsString::from_vec(decoded)));
+                }
             }
             "DeletionDate" => date = Some(value.trim().to_owned()),
             _ => {}
@@ -1015,6 +1026,22 @@ mod tests {
         assert_eq!(remaining[0].original, second);
         assert!(context.files_dir().join("late-orphan").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn trashinfo_with_nul_in_path_is_rejected() {
+        let root = temp_dir();
+        let info = root.join("nul.trashinfo");
+        fs::write(
+            &info,
+            b"[Trash Info]\nPath=/tmp/a\x00b.txt\nDeletionDate=2026-01-01T00:00:00\n",
+        )
+        .unwrap();
+        assert!(parse_trashinfo(&info).unwrap().is_none());
+        // Percent-encoded NUL decodes to the same poisoned path.
+        fs::write(&info, b"[Trash Info]\nPath=/tmp/a%00b.txt\n").unwrap();
+        assert!(parse_trashinfo(&info).unwrap().is_none());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

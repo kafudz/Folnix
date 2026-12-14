@@ -20,6 +20,7 @@ jobs:
       - run: cargo test --all-targets
       - run: cargo clippy --all-targets -- -D warnings
       - run: xvfb-run -a cargo test --test window_smoke
+      - run: xvfb-run -a cargo test --lib dual_pane_open
       - name: Install cargo-deny
         uses: taiki-e/install-action@cargo-deny
       - run: cargo deny check
@@ -47,3 +48,6 @@ jobs:
       - name: Install cargo-fuzz
         uses: taiki-e/install-action@cargo-fuzz
       - run: cargo fuzz build
+      - run: cargo fuzz run parse_7z_listing -- -max_total_time=30
+      - run: cargo fuzz run parse_trashinfo -- -max_total_time=30
+      - run: cargo fuzz run symlink_target -- -max_total_time=30

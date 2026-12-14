@@ -117,7 +117,13 @@ mod tests {
     fn uri_targets_have_no_conjunctive_flag_restriction() {
         // Headless CI has no display: GTK cannot initialise and
         // TargetEntry::new asserts initialisation, so skip there.
-        if gtk::init().is_err() {
+        // Serialized with the other GTK-touching test (see
+        // crate::GTK_TEST_LOCK): gtk-rs panics on init from a
+        // second thread, so if GTK is already up, skip.
+        let _guard = crate::GTK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !crate::gtk_test_claim() || gtk::init().is_err() {
             return;
         }
         // Regression: SAME_APP|OTHER_APP together are conjunctive in

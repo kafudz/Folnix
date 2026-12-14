@@ -1,4 +1,8 @@
 /target/
 /fuzz/target/
-/fuzz/corpus/
 /fuzz/artifacts/
+# Fuzz corpus: ignore generated files, keep the committed seeds.
+fuzz/corpus/*
+!fuzz/corpus/*/
+fuzz/corpus/*/*
+!fuzz/corpus/*/seed-*

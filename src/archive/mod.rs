@@ -118,6 +118,19 @@ impl ArchiveFormat {
     }
 }
 
+/// Fuzz-harness surface: parse external `7z l -slt` output. The
+/// parser is a pure function over untrusted tool output.
+#[doc(hidden)]
+pub fn fuzz_parse_7z_listing(data: &[u8]) -> Vec<(String, Option<u64>, Option<String>)> {
+    rar::fuzz_parse_7z_listing(data)
+}
+
+/// Fuzz-harness surface: symlink-target validation.
+#[doc(hidden)]
+pub fn fuzz_validate_symlink_target(link: &Path, target: &Path) -> bool {
+    paths::validate_symlink_target(link, target).is_ok()
+}
+
 /// Cheap, name-based check used when building menus.
 pub fn looks_like_archive(path: &Path) -> bool {
     ArchiveFormat::from_name(path).is_some()

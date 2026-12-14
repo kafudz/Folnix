@@ -8,6 +8,7 @@ steps:
       - cargo test --all-targets
       - cargo clippy --all-targets -- -D warnings
       - xvfb-run -a cargo test --test window_smoke
+      - xvfb-run -a cargo test --lib dual_pane_open
       - cargo deny check
   - name: fuzz
     image: archlinux:latest
@@ -16,6 +17,9 @@ steps:
       - rustup toolchain install nightly --profile minimal
       - cargo install --locked cargo-fuzz
       - cargo +nightly fuzz build
+      - cargo +nightly fuzz run parse_7z_listing -- -max_total_time=30
+      - cargo +nightly fuzz run parse_trashinfo -- -max_total_time=30
+      - cargo +nightly fuzz run symlink_target -- -max_total_time=30
   - name: msrv
     image: rust:1.88-bookworm
     commands:

@@ -20,6 +20,18 @@ path = "fuzz_targets/extract_zip.rs"
 name = "extract_tar"
 path = "fuzz_targets/extract_tar.rs"
 
+[[bin]]
+name = "parse_7z_listing"
+path = "fuzz_targets/parse_7z_listing.rs"
+
+[[bin]]
+name = "parse_trashinfo"
+path = "fuzz_targets/parse_trashinfo.rs"
+
+[[bin]]
+name = "symlink_target"
+path = "fuzz_targets/symlink_target.rs"
+
 [profile.dev]
 opt-level = 1
 

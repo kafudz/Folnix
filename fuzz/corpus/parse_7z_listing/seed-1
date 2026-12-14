@@ -1,0 +1,23 @@
+7z Archive
+
+--
+Path = probe.rar
+Type = Rar
+Physical Size = 99
+
+----------
+Path = badlink
+Folder = -
+Size = 11
+Packed Size = 0
+Modified = 2026-12-14 04:11:59
+Mode = lrwxrwxrwx
+Symbolic Link = /etc/passwd
+
+Path = real.txt
+Folder = -
+Size = 2
+Packed Size = 512
+Modified = 2026-12-14 04:11:59
+Mode = -rw-r--r--
+Symbolic Link = 

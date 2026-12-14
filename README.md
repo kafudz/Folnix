@@ -109,8 +109,13 @@ cargo fuzz run extract_zip # fuzz targets need nightly + cargo-fuzz
 ```
 
 CI (Codeberg/Woodpecker and GitHub) runs formatting, tests, Clippy,
-the window smoke test under Xvfb, `cargo deny`, a fuzz-target build,
+the window smoke and dual-pane tests under Xvfb, `cargo deny`, a fuzz-target build,
 and an MSRV (1.88) job. Releases are git tags; the PKGBUILD tracks
 the latest tag.
+
+Version numbers restart at 0.1.0: this is a new version line for a
+new codebase, so 0.1.x is *not* older than the 2.5.1 used by an
+earlier, unrelated line of development — the numbers simply start
+over and increase from here.
 
 License: GPL-2.0-or-later (see `COPYING`).
