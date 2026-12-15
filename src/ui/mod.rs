@@ -95,7 +95,7 @@ headerbar button {
     min-height: 28px;
     margin: 6px 6px 4px 6px;
     border-radius: 3px;
-    padding-left: 26px;
+    -GtkEntry-primary-icon-spacing: 14;
 }
 #pcmanfm-rs-sidebar {
     background-color: @theme_bg_color;

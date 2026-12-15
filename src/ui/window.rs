@@ -37,7 +37,9 @@ impl MainWindow {
         header.set_custom_title(Some(&location));
 
         let menu_button = toolbar_button("open-menu-symbolic", "Menu");
-        header.pack_start(&menu_button);
+        // Hamburger lives at the right end of the header bar, past
+        // the address bar (pack_end, not the left button cluster).
+        header.pack_end(&menu_button);
 
         let back = toolbar_button("go-previous-symbolic", "Back (Alt+Left)");
         let forward = toolbar_button("go-next-symbolic", "Forward (Alt+Right)");
