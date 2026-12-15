@@ -784,6 +784,12 @@ mod tests {
             assert_eq!(window.panes[1].len(), 0);
             assert!(!window.dual.get());
             assert_eq!(window.all_pages().len(), 1);
+            // The rectangular search bar lives in the sidebar,
+            // above the places list (no popover/button any more).
+            assert_eq!(
+                window.search_entry.parent(),
+                Some(window.sidebar_box.clone().upcast::<gtk::Widget>())
+            );
 
             // Open subdir in the second pane.
             window.open_in_new_pane(&subdir, false);

@@ -91,6 +91,11 @@ headerbar button {
     min-height: 28px;
     margin: 2px 6px;
 }
+#pcmanfm-rs-search {
+    min-height: 28px;
+    margin: 6px 6px 4px 6px;
+    border-radius: 3px;
+}
 #pcmanfm-rs-sidebar {
     background-color: @theme_bg_color;
 }
@@ -571,9 +576,7 @@ struct MainWindow {
     up: Button,
     location: Entry,
     menu_button: Button,
-    search_button: Button,
     search_entry: SearchEntry,
-    search_popover: gtk::Popover,
     disk_status: Label,
     disk_bar: gtk::LevelBar,
     sidebar: TreeView,
@@ -656,11 +659,8 @@ impl MainWindow {
         }
         self.location.set_visible(config.show_location_bar);
         self.status_bar.set_visible(config.show_statusbar);
-        for button in [&self.back, &self.forward, &self.up, &self.search_button] {
+        for button in [&self.back, &self.forward, &self.up] {
             button.set_visible(config.show_toolbar);
-        }
-        if !config.show_toolbar {
-            self.search_popover.popdown();
         }
         for pane in &self.panes {
             pane.sync_tabs_visibility(config.show_tabs);
@@ -671,13 +671,18 @@ impl MainWindow {
     }
 
     fn show_search(&self) {
-        self.search_popover.popup();
+        // The search field lives in the sidebar; if the side pane is
+        // hidden, bring it back so Ctrl+F always lands somewhere.
+        if !self.sidebar_box.is_visible() {
+            self.state.config.borrow_mut().show_side_pane = true;
+            self.state.save_config();
+            self.apply_config_visibility();
+        }
         self.search_entry.grab_focus();
         self.search_entry.select_region(0, -1);
     }
 
     fn hide_search(&self) {
-        self.search_popover.popdown();
         if let Some(page) = self.active_page() {
             page.search_mode.set(false);
             page.search_pattern.borrow_mut().take();

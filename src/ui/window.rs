@@ -46,18 +46,13 @@ impl MainWindow {
         header.pack_start(&forward);
         header.pack_start(&up);
 
-        let search_button = toolbar_button("edit-find-symbolic", "Find files (Ctrl+F)");
+        // Rectangular search bar at the top of the sidebar, above
+        // the places list (Home first); packed into sidebar_box below.
         let search_entry = SearchEntry::new();
         search_entry.set_widget_name("pcmanfm-rs-search");
         search_entry.set_placeholder_text(Some("Search…"));
-        search_entry.set_width_chars(32);
-        let search_popover = gtk::Popover::new(Some(&search_button));
-        search_popover.set_position(gtk::PositionType::Bottom);
-        search_popover.add(&search_entry);
-        search_entry.show_all();
-        // Find Files sits with the navigation buttons, left of the
-        // address bar (instead of at the far right of the header).
-        header.pack_start(&search_button);
+        search_entry.set_hexpand(true);
+        search_entry.set_tooltip_text(Some("Find files (Ctrl+F)"));
 
         let sidebar_store = ListStore::new(&[
             gdk_pixbuf::Pixbuf::static_type(),
@@ -96,6 +91,7 @@ impl MainWindow {
         // Name the box (not the treeview) so the background spans the full
         // height even when the treeview is shorter than the pane.
         sidebar_box.set_widget_name("pcmanfm-rs-sidebar");
+        sidebar_box.pack_start(&search_entry, false, false, 0);
         sidebar_box.pack_start(&sidebar_scroll, true, true, 0);
 
         let notebook = Notebook::new();
@@ -215,9 +211,7 @@ impl MainWindow {
             up,
             location,
             menu_button,
-            search_button,
             search_entry,
-            search_popover,
             disk_status,
             disk_bar,
             sidebar,
@@ -438,27 +432,25 @@ impl MainWindow {
         });
     }
 
-    /// Search button and entry.
+    /// Inline sidebar search entry (activate = search, Esc = clear).
     fn connect_search_signals(&self) {
-        let this = self.clone();
-        self.search_button.connect_clicked(move |_| {
-            if this.search_popover.is_visible() {
-                this.search_popover.popdown();
-            } else {
-                this.show_search();
-            }
-        });
-
         let this = self.clone();
         self.search_entry.connect_activate(move |entry| {
             if let Some(page) = this.active_page() {
                 page.start_search(entry.text().to_string());
+                // Return keyboard focus to the file view so results
+                // can be browsed immediately.
+                if page.stack.visible_child_name().as_deref() == Some("list") {
+                    page.list_view.grab_focus();
+                } else {
+                    page.icon_view.grab_focus();
+                }
             }
-            this.search_popover.popdown();
         });
 
         let this = self.clone();
-        self.search_entry.connect_stop_search(move |_| {
+        self.search_entry.connect_stop_search(move |entry| {
+            entry.set_text("");
             this.hide_search();
             if let Some(page) = this.active_page() {
                 page.reload();
@@ -536,16 +528,7 @@ impl MainWindow {
             menu.append(&gtk::SeparatorMenuItem::new());
         }
 
-        let side_pane = gtk::CheckMenuItem::with_label("Show Side Pane");
-        side_pane.set_active(self.state.config.borrow().show_side_pane);
-        let this = self.clone();
-        side_pane.connect_activate(move |item| {
-            this.state.config.borrow_mut().show_side_pane = item.is_active();
-            this.state.save_config();
-            this.apply_config_visibility();
-        });
-        menu.append(&side_pane);
-
+        // "Show Side Pane" lives in Preferences, not here.
         let dual_pane = gtk::CheckMenuItem::with_label("Dual Pane");
         dual_pane.set_active(self.dual.get());
         let this = self.clone();
