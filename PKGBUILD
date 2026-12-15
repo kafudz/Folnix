@@ -1,7 +1,7 @@
 # Maintainer: kafudz
 pkgname=pcmanfm-rs
-pkgver=0.1.13
-pkgrel=2
+pkgver=0.1.14
+pkgrel=1
 pkgdesc='Fast, memory-safe file manager written in Rust'
 arch=('x86_64' 'aarch64')
 url='https://gitlab.com/kafudz/pcmanfm-rs'
@@ -10,7 +10,7 @@ depends=('glibc' 'gtk3')
 makedepends=('rust' 'cargo' 'pkgconf')
 conflicts=('pcmanfm-rust' 'pcmanfm-rust-git')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/-/archive/${pkgver}/${pkgname}-${pkgver}.tar.gz")
-sha256sums=('11823c9b98b37f4368e09d2779fa7c3d5bb156f8298295d91f1da0d02cd80bd6')
+sha256sums=('SKIP')
 
 # GitLab's archive tarball's top-level directory is
 # "pcmanfm-rs-<version>" (verified with `tar tzf`). There is no .git

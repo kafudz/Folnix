@@ -100,6 +100,21 @@ headerbar button {
 #pcmanfm-rs-sidebar {
     background-color: @theme_bg_color;
 }
+paned {
+    -GtkPaned-handle-size: 2;
+}
+#pcmanfm-rs-notebook scrolledwindow,
+#pcmanfm-rs-notebook2 scrolledwindow {
+    border-left: none;
+    border-right: none;
+}
+paned > separator {
+    min-width: 2px;
+    background-color: shade(@theme_bg_color, 0.8);
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
 #pcmanfm-rs-statusbar {
     border-top: 1px solid alpha(@theme_fg_color, 0.18);
 }
@@ -120,6 +135,8 @@ headerbar button {
 }
 #pcmanfm-rs-sidebar treeview {
     padding: 2px 4px;
+    border: none;
+    box-shadow: none;
 }
 #pcmanfm-rs-sidebar treeview:hover {
     background-color: alpha(@theme_fg_color, 0.06);

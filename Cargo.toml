@@ -1,6 +1,6 @@
 [package]
 name = "pcmanfm-rs"
-version = "0.1.13"
+version = "0.1.14"
 edition = "2021"
 rust-version = "1.88"
 description = "Fast, memory-safe file manager written in Rust"

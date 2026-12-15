@@ -144,14 +144,13 @@ impl MainWindow {
         close_pane.show_all();
 
         let split_pane = gtk::Paned::new(Orientation::Horizontal);
-        split_pane.set_wide_handle(true);
+        // Handle is a single 2px line (see APP_CSS), not wide.
         split_pane.pack1(&notebook, true, false);
         split_pane.pack2(&notebook2, true, false);
 
         let pane = Paned::new(Orientation::Horizontal);
-        // The wide handle is the only visible divider: a themed separator
-        // spanning the full height, with a generous grab area.
-        pane.set_wide_handle(true);
+        // The handle is the only visible divider: a single 2px line
+        // spanning the full height (see APP_CSS paned rules).
         pane.pack1(&sidebar_box, false, false);
         pane.pack2(&split_pane, true, false);
         pane.set_position(config.side_pane_width);
