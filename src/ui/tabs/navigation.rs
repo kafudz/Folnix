@@ -395,6 +395,14 @@ impl MainWindow {
         source.transfer_paths_to(destination, paths, !cut);
     }
 
+    /// Idempotent dual-pane setter for the Preferences checkbox,
+    /// which applies one value to every open window.
+    pub(crate) fn set_dual_pane(&self, enabled: bool) {
+        if enabled != self.dual.get() {
+            self.toggle_second_pane();
+        }
+    }
+
     pub(crate) fn open_path(&self, path: &Path, new_tab: bool) {
         let path = resolve_path(path);
         match fs::metadata(&path) {
@@ -784,6 +792,7 @@ mod tests {
             assert_eq!(window.panes[1].len(), 0);
             assert!(!window.dual.get());
             assert_eq!(window.all_pages().len(), 1);
+            assert!(window.reload.is_visible(), "reload toolbar button shown");
             // The rectangular search bar lives in the sidebar,
             // above the places list (no popover/button any more).
             assert_eq!(
@@ -805,7 +814,11 @@ mod tests {
             window.toggle_second_pane();
             assert!(!window.dual.get());
             assert_eq!(window.panes[1].len(), 1);
-            window.toggle_second_pane();
+            // The Preferences checkbox path: setting the state it
+            // already is in is a no-op; setting the other toggles.
+            window.set_dual_pane(false);
+            assert!(!window.dual.get());
+            window.set_dual_pane(true);
             assert!(window.dual.get());
             assert_eq!(window.panes[1].len(), 1);
 

@@ -42,9 +42,11 @@ impl MainWindow {
         let back = toolbar_button("go-previous-symbolic", "Back (Alt+Left)");
         let forward = toolbar_button("go-next-symbolic", "Forward (Alt+Right)");
         let up = toolbar_button("go-up-symbolic", "Up (Alt+Up)");
+        let reload = toolbar_button("view-refresh-symbolic", "Reload (F5)");
         header.pack_start(&back);
         header.pack_start(&forward);
         header.pack_start(&up);
+        header.pack_start(&reload);
 
         // Rectangular search bar at the top of the sidebar, above
         // the places list (Home first); packed into sidebar_box below.
@@ -209,6 +211,7 @@ impl MainWindow {
             back,
             forward,
             up,
+            reload,
             location,
             menu_button,
             search_entry,
@@ -258,6 +261,13 @@ impl MainWindow {
         self.up.connect_clicked(move |_| {
             if let Some(page) = this.active_page() {
                 page.go_up();
+            }
+        });
+
+        let this = self.clone();
+        self.reload.connect_clicked(move |_| {
+            if let Some(page) = this.active_page() {
+                page.reload();
             }
         });
 
@@ -528,15 +538,7 @@ impl MainWindow {
             menu.append(&gtk::SeparatorMenuItem::new());
         }
 
-        // "Show Side Pane" lives in Preferences, not here.
-        let dual_pane = gtk::CheckMenuItem::with_label("Dual Pane");
-        dual_pane.set_active(self.dual.get());
-        let this = self.clone();
-        dual_pane.connect_activate(move |_| {
-            this.toggle_second_pane();
-        });
-        menu.append(&dual_pane);
-
+        // "Show Side Pane" and "Dual Pane" live in Preferences, not here.
         if self.dual.get() {
             let close_pane = menu_item("Close Pane", "");
             let this = self.clone();
@@ -596,15 +598,6 @@ impl MainWindow {
         let this = self.clone();
         find.connect_activate(move |_| this.show_search());
         menu.append(&find);
-
-        let reload = menu_item("Reload", "F5");
-        let this = self.clone();
-        reload.connect_activate(move |_| {
-            if let Some(page) = this.active_page() {
-                page.reload();
-            }
-        });
-        menu.append(&reload);
 
         let quit = menu_item("Quit", "Ctrl+Q");
         let this = self.clone();

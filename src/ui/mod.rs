@@ -574,6 +574,7 @@ struct MainWindow {
     back: Button,
     forward: Button,
     up: Button,
+    reload: Button,
     location: Entry,
     menu_button: Button,
     search_entry: SearchEntry,
@@ -659,7 +660,7 @@ impl MainWindow {
         }
         self.location.set_visible(config.show_location_bar);
         self.status_bar.set_visible(config.show_statusbar);
-        for button in [&self.back, &self.forward, &self.up] {
+        for button in [&self.back, &self.forward, &self.up, &self.reload] {
             button.set_visible(config.show_toolbar);
         }
         for pane in &self.panes {

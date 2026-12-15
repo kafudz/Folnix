@@ -39,6 +39,13 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
     show_location.set_active(config.show_location_bar);
     let show_status = gtk::CheckButton::with_label("Show status bar");
     show_status.set_active(config.show_statusbar);
+    let dual_pane = gtk::CheckButton::with_label("Dual Pane");
+    dual_pane.set_active(
+        state
+            .last_window()
+            .map(|window| window.dual.get())
+            .unwrap_or(false),
+    );
     let show_tabs = gtk::CheckButton::with_label("Always show tab bar");
     show_tabs.set_active(config.show_tabs);
     for button in [
@@ -47,6 +54,7 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
         &confirm_delete,
         &single_click,
         &show_sidebar,
+        &dual_pane,
         &show_toolbar,
         &show_location,
         &show_status,
@@ -174,7 +182,8 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
     dialog.close();
     state.save_config();
 
-    for window in state.windows.borrow().iter() {
+    for window in state.windows.borrow().clone() {
+        window.set_dual_pane(dual_pane.is_active());
         window.apply_config_visibility();
         for page in window.all_pages() {
             page.set_hidden(hidden.is_active());
