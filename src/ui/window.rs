@@ -79,6 +79,11 @@ impl MainWindow {
             glib::Type::STRING,
         ]);
         let sidebar = TreeView::with_model(&sidebar_store);
+        // Inset the places list so its selection rectangle matches
+        // the search field's width above it (measured: search outer
+        // edges sit 6px from the left and ~12px from the pane edge).
+        sidebar.set_margin_start(6);
+        sidebar.set_margin_end(6);
         sidebar.set_headers_visible(false);
         sidebar.set_enable_search(false);
         // TreeView only emits `row-activated` on a double-click by default,
@@ -90,13 +95,13 @@ impl MainWindow {
         let sidebar_column = TreeViewColumn::new();
         let sidebar_icon = CellRendererPixbuf::new();
         glib::object::ObjectExt::set_property(&sidebar_icon, "xpad", 6u32);
-        glib::object::ObjectExt::set_property(&sidebar_icon, "ypad", 5u32);
+        glib::object::ObjectExt::set_property(&sidebar_icon, "ypad", 2u32);
         gtk::prelude::CellLayoutExt::pack_start(&sidebar_column, &sidebar_icon, false);
         gtk::prelude::CellLayoutExt::add_attribute(&sidebar_column, &sidebar_icon, "pixbuf", 0);
         let sidebar_text = CellRendererText::new();
         sidebar_text.set_ellipsize(pango::EllipsizeMode::End);
         glib::object::ObjectExt::set_property(&sidebar_text, "xpad", 4u32);
-        glib::object::ObjectExt::set_property(&sidebar_text, "ypad", 5u32);
+        glib::object::ObjectExt::set_property(&sidebar_text, "ypad", 2u32);
         gtk::prelude::CellLayoutExt::pack_start(&sidebar_column, &sidebar_text, true);
         gtk::prelude::CellLayoutExt::add_attribute(&sidebar_column, &sidebar_text, "text", 1);
         sidebar.append_column(&sidebar_column);
@@ -639,7 +644,7 @@ impl MainWindow {
         let (bx, by) = button
             .translate_coordinates(&self.window, alloc.x(), alloc.y())
             .unwrap_or((alloc.x(), alloc.y()));
-        let (mx, my) = clamped_menu_origin(
+        let (_, my) = clamped_menu_origin(
             bx + alloc.width(),
             by + alloc.height(),
             natural.width,
@@ -648,12 +653,21 @@ impl MainWindow {
             self.window.allocated_height(),
         );
         if let Some(gdk_window) = self.window.window() {
-            let rect = gdk::Rectangle::new(mx, my, alloc.width(), alloc.height());
+            // Anchor by the menu's right edge (NorthEast/NorthEast on
+            // a 1px rect at the clamped right position): the menu then
+            // extends left from inside the window no matter what its
+            // measured width was, instead of spilling past the edge.
+            let right = clamped_menu_right(
+                bx + alloc.width(),
+                natural.width,
+                self.window.allocated_width(),
+            );
+            let rect = gdk::Rectangle::new(right - 1, my, 1, 1);
             menu.popup_at_rect(
                 &gdk_window,
                 &rect,
-                gdk::Gravity::NorthWest,
-                gdk::Gravity::NorthWest,
+                gdk::Gravity::NorthEast,
+                gdk::Gravity::NorthEast,
                 None,
             );
         } else {

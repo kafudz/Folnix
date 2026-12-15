@@ -659,6 +659,20 @@ mod tests {
     }
 
     #[test]
+    fn clamped_menu_right_aligns_inside_window() {
+        // Button at the window's right edge: menu right edge there too.
+        assert_eq!(clamped_menu_right(1290, 265, 1300), 1290);
+        // Button past the window edge (should not happen): clamp in.
+        assert_eq!(clamped_menu_right(1400, 265, 1300), 1300);
+        // Narrow window, button near the left: push right just enough
+        // that a menu_w-wide menu fits starting at x=0.
+        assert_eq!(clamped_menu_right(60, 265, 740), 265);
+        // Menu wider than the window: no placement fits; keep at edge.
+        assert_eq!(clamped_menu_right(60, 900, 740), 60);
+        assert_eq!(clamped_menu_right(-5, 265, 1300), 265);
+    }
+
+    #[test]
     fn disk_used_fraction_clamps() {
         assert_eq!(crate::format::disk_used_fraction(0, 100), 1.0);
         assert_eq!(crate::format::disk_used_fraction(100, 100), 0.0);

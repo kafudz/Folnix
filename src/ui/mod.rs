@@ -119,10 +119,11 @@ headerbar button {
     padding: 10px 14px;
 }
 #pcmanfm-rs-sidebar treeview {
-    padding: 4px 4px;
+    padding: 2px 4px;
 }
 #pcmanfm-rs-sidebar treeview:hover {
     background-color: alpha(@theme_fg_color, 0.06);
+    border-radius: 3px;
 }
 #pcmanfm-rs-status {
     min-height: 24px;
@@ -136,8 +137,10 @@ headerbar button {
 #pcmanfm-rs-sidebar treeview.view:selected:focus,
 #pcmanfm-rs-sidebar treeview:selected,
 #pcmanfm-rs-sidebar treeview:selected:focus {
-    background-color: shade(@theme_bg_color, 0.5);
+    background-color: @theme_base_color;
     color: @theme_fg_color;
+    border: 1px solid alpha(@theme_fg_color, 0.22);
+    border-radius: 3px;
 }
 menu {
     padding: 4px;
@@ -506,6 +509,19 @@ pub(super) fn clamped_menu_origin(
     let max_y = (window_h - menu_h).max(0);
     let y = button_bottom.clamp(0, max_y);
     (x, y)
+}
+
+/// Right edge (window coords) to anchor a popup menu by, so its
+/// right side aligns inside the window regardless of the menu's
+/// measured width: at the button's right edge, clamped to the
+/// window, or just far enough right that the menu fits at x >= 0.
+pub(super) fn clamped_menu_right(button_right: i32, menu_w: i32, window_w: i32) -> i32 {
+    let right = button_right.clamp(0, window_w.max(0));
+    if right < menu_w && window_w >= menu_w {
+        menu_w
+    } else {
+        right
+    }
 }
 
 /// One side of the window: a tabbed notebook plus the pages in it.
