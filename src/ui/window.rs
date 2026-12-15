@@ -48,6 +48,21 @@ impl MainWindow {
         header.pack_start(&up);
         header.pack_start(&reload);
 
+        // Show/hide side pane toggle, kept in sync with the config by
+        // apply_config_visibility (Preferences has the same setting).
+        let side_pane_toggle = gtk::ToggleButton::new();
+        side_pane_toggle.set_image(Some(&gtk::Image::from_icon_name(
+            Some("sidebar-show-symbolic"),
+            IconSize::Button,
+        )));
+        side_pane_toggle.set_relief(ReliefStyle::None);
+        side_pane_toggle.set_focus_on_click(false);
+        side_pane_toggle.set_tooltip_text(Some(crate::i18n::translate("Show Side Pane")));
+        side_pane_toggle.style_context().add_class("flat");
+        side_pane_toggle
+            .set_active(config.show_side_pane && config.side_pane_mode != SidePaneMode::None);
+        header.pack_start(&side_pane_toggle);
+
         // Rectangular search bar at the top of the sidebar, above
         // the places list (Home first); packed into sidebar_box below.
         let search_entry = SearchEntry::new();
@@ -212,6 +227,7 @@ impl MainWindow {
             forward,
             up,
             reload,
+            side_pane_toggle,
             location,
             menu_button,
             search_entry,
@@ -269,6 +285,13 @@ impl MainWindow {
             if let Some(page) = this.active_page() {
                 page.reload();
             }
+        });
+
+        let this = self.clone();
+        self.side_pane_toggle.connect_clicked(move |button| {
+            this.state.config.borrow_mut().show_side_pane = button.is_active();
+            this.state.save_config();
+            this.apply_config_visibility();
         });
 
         let this = self.clone();

@@ -95,6 +95,7 @@ headerbar button {
     min-height: 28px;
     margin: 6px 6px 4px 6px;
     border-radius: 3px;
+    padding-left: 26px;
 }
 #pcmanfm-rs-sidebar {
     background-color: @theme_bg_color;
@@ -575,6 +576,7 @@ struct MainWindow {
     forward: Button,
     up: Button,
     reload: Button,
+    side_pane_toggle: gtk::ToggleButton,
     location: Entry,
     menu_button: Button,
     search_entry: SearchEntry,
@@ -663,6 +665,8 @@ impl MainWindow {
         for button in [&self.back, &self.forward, &self.up, &self.reload] {
             button.set_visible(config.show_toolbar);
         }
+        self.side_pane_toggle.set_visible(config.show_toolbar);
+        self.side_pane_toggle.set_active(show_side_pane);
         for pane in &self.panes {
             pane.sync_tabs_visibility(config.show_tabs);
             for page in pane.snapshot() {

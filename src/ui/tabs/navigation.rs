@@ -793,6 +793,16 @@ mod tests {
             assert!(!window.dual.get());
             assert_eq!(window.all_pages().len(), 1);
             assert!(window.reload.is_visible(), "reload toolbar button shown");
+            // Toolbar side-pane toggle flips the sidebar visibility.
+            assert!(window.side_pane_toggle.is_active());
+            // Emitting "clicked" flips the toggle (its class handler)
+            // before our handler reads is_active(), like a real click.
+            window.side_pane_toggle.emit_by_name::<()>("clicked", &[]);
+            assert!(!window.side_pane_toggle.is_active());
+            assert!(!window.sidebar_box.is_visible());
+            window.side_pane_toggle.emit_by_name::<()>("clicked", &[]);
+            assert!(window.side_pane_toggle.is_active());
+            assert!(window.sidebar_box.is_visible());
             // The rectangular search bar lives in the sidebar,
             // above the places list (no popover/button any more).
             assert_eq!(
