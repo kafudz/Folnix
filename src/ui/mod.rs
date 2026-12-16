@@ -138,6 +138,10 @@ paned > separator {
     border: none;
     box-shadow: none;
 }
+#rustfm-sidebar scrollbar {
+    opacity: 0;
+    min-width: 0;
+}
 #rustfm-sidebar treeview:hover {
     background-color: alpha(@theme_fg_color, 0.06);
     border-radius: 3px;

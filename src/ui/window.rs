@@ -109,6 +109,10 @@ impl MainWindow {
         let sidebar_scroll =
             ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         sidebar_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        // Overlay scrolling: no persistent scrollbar in the side
+        // pane; it appears only while actually scrolling (mouse
+        // wheel / touchpad / arrow keys keep working regardless).
+        sidebar_scroll.set_overlay_scrolling(true);
         sidebar_scroll.set_shadow_type(ShadowType::None);
         sidebar_scroll.add(&sidebar);
         let sidebar_box = GtkBox::new(Orientation::Vertical, 0);

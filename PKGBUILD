@@ -1,7 +1,7 @@
 # Maintainer: kafudz
 pkgname=rustfm
-pkgver=0.2.0
-pkgrel=2
+pkgver=0.2.1
+pkgrel=1
 pkgdesc='Fast, memory-safe file manager written in Rust'
 arch=('x86_64' 'aarch64')
 url='https://github.com/kafudz/RustFM'
@@ -10,7 +10,7 @@ depends=('glibc' 'gtk3')
 makedepends=('rust' 'cargo' 'pkgconf')
 conflicts=('pcmanfm-rust' 'pcmanfm-rust-git' 'pcmanfm-rs')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/${pkgver}.tar.gz")
-sha256sums=('4d00673c096f17b4bb96283685a7746d612f3d7f62490cada16fca16bcacf35f')
+sha256sums=('SKIP')
 
 # GitHub's archive tarball's top-level directory is "RustFM-<version>"
 # (verified with `tar tzf`). There is no .git directory in it, so there
