@@ -803,26 +803,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f38d5652c16fde515bb1ecef450ab0f6a219d619a7274976324d5e377f7dceba"
 
 [[package]]
-name = "pcmanfm-rs"
-version = "0.1.15"
-dependencies = [
- "async-channel",
- "flate2",
- "gtk",
- "sevenz-rust",
- "tar",
- "zip",
-]
-
-[[package]]
-name = "pcmanfm-rs-fuzz"
-version = "0.0.0"
-dependencies = [
- "libfuzzer-sys",
- "pcmanfm-rs",
-]
-
-[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -915,6 +895,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
+]
+
+[[package]]
+name = "rustfm"
+version = "0.2.0"
+dependencies = [
+ "async-channel",
+ "flate2",
+ "gtk",
+ "sevenz-rust",
+ "tar",
+ "zip",
+]
+
+[[package]]
+name = "rustfm-fuzz"
+version = "0.0.0"
+dependencies = [
+ "libfuzzer-sys",
+ "rustfm",
 ]
 
 [[package]]

@@ -1,11 +1,13 @@
 //! INI-style profile configuration with deterministic parsing and atomic writes.
 //!
-//! PCManFM stores settings in profile-scoped INI files. This parser accepts
+//! Settings are stored in profile-scoped INI files. This parser accepts
 //! section headers and comments, preserves unknown keys, and deliberately keeps
 //! `show_hidden` as session state (the default is off at a new launch).
 //!
-//! Profile layout follows the C application: `$XDG_CONFIG_HOME/pcmanfm/<name>/
-//! pcmanfm.conf`.  The legacy flat `<name>.conf` file is accepted as a fallback
+//! Profile layout: `$XDG_CONFIG_HOME/rustfm/<name>/rustfm.conf`
+//! (the path this project used before the RustFM rename,
+//! `$XDG_CONFIG_HOME/pcmanfm/<name>/pcmanfm.conf`, is read as a
+//! fallback).  The legacy flat `<name>.conf` file is also accepted.
 //! so existing installations keep working.
 
 use std::{
@@ -222,6 +224,19 @@ impl AppConfig {
             let text =
                 fs::read_to_string(&path).map_err(|error| ConfigError::Io(error.to_string()))?;
             Self::parse(&text, path.parent().unwrap_or(Path::new(".")).to_path_buf())?
+        } else if legacy_named_profile_config_path(&name).exists() {
+            let legacy_named = legacy_named_profile_config_path(&name);
+            let text = fs::read_to_string(&legacy_named)
+                .map_err(|error| ConfigError::Io(error.to_string()))?;
+            let mut config = Self::parse(
+                &text,
+                legacy_named
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .to_path_buf(),
+            )?;
+            config.config_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+            config
         } else {
             let legacy = legacy_profile_config_path(&name);
             if legacy.exists() {
@@ -379,7 +394,7 @@ impl AppConfig {
         );
         values.insert("ui.terminal".into(), self.terminal_command.clone());
 
-        let mut out = String::from("# PCManFM Rs configuration\n");
+        let mut out = String::from("# RustFM configuration\n");
         let mut current_section: Option<String> = None;
 
         for (full_key, value) in &values {
@@ -580,7 +595,7 @@ fn default_config_root() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .unwrap_or_else(|| PathBuf::from(".config"))
-        .join("pcmanfm")
+        .join("rustfm")
 }
 
 pub fn default_profile_dir(profile: &str) -> PathBuf {
@@ -588,7 +603,23 @@ pub fn default_profile_dir(profile: &str) -> PathBuf {
 }
 
 pub fn profile_config_path(profile: &str) -> PathBuf {
-    default_profile_dir(profile).join("pcmanfm.conf")
+    default_profile_dir(profile).join("rustfm.conf")
+}
+
+/// Pre-rename location, still read as a fallback when the new path
+/// does not exist (existing users' preferences carry over).
+fn legacy_named_profile_config_path(profile: &str) -> PathBuf {
+    default_config_root_legacy()
+        .join(sanitize_profile_name(profile))
+        .join("pcmanfm.conf")
+}
+
+fn default_config_root_legacy() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .unwrap_or_else(|| PathBuf::from(".config"))
+        .join("pcmanfm")
 }
 
 fn legacy_profile_config_path(profile: &str) -> PathBuf {

@@ -6,7 +6,7 @@
 //! display it prints a visible SKIP line instead of passing
 //! silently.
 
-use pcmanfm_rs::dnd::{drop_targets, uri_targets, URI_INFO, URI_TARGET, XDS_INFO, XDS_TARGET};
+use rustfm::dnd::{drop_targets, uri_targets, URI_INFO, URI_TARGET, XDS_INFO, XDS_TARGET};
 
 fn uri_targets_check() {
     // Regression: SAME_APP|OTHER_APP together are conjunctive in
@@ -34,5 +34,5 @@ fn gtk_integration_suite() {
         return;
     }
     uri_targets_check();
-    pcmanfm_rs::ui::gtk_dual_pane_test();
+    rustfm::ui::gtk_dual_pane_test();
 }

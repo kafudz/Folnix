@@ -7,7 +7,7 @@ fn temp_dir(tag: &str) -> PathBuf {
         .unwrap()
         .as_nanos();
     let path = std::env::temp_dir().join(format!(
-        "pcmanfm-rs-archive-{tag}-{}-{stamp}",
+        "rustfm-archive-{tag}-{}-{stamp}",
         std::process::id()
     ));
     fs::create_dir_all(&path).unwrap();
@@ -325,10 +325,10 @@ fn extraction_budgets_enforce_caps() {
 fn extract_limits_env_overrides_and_fallbacks() {
     let get = |name: &str| -> Option<String> {
         match name {
-            "PCMANFM_RS_EXTRACT_MAX_TOTAL_BYTES" => Some("12345".into()),
-            "PCMANFM_RS_EXTRACT_MAX_RATIO" => Some("7".into()),
-            "PCMANFM_RS_EXTRACT_MAX_ENTRIES" => Some("not-a-number".into()),
-            "PCMANFM_RS_EXTRACT_MAX_ENTRY_BYTES" => Some("0".into()),
+            "RUSTFM_EXTRACT_MAX_TOTAL_BYTES" => Some("12345".into()),
+            "RUSTFM_EXTRACT_MAX_RATIO" => Some("7".into()),
+            "RUSTFM_EXTRACT_MAX_ENTRIES" => Some("not-a-number".into()),
+            "RUSTFM_EXTRACT_MAX_ENTRY_BYTES" => Some("0".into()),
             _ => None,
         }
     };

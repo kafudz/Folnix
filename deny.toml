@@ -23,7 +23,7 @@ allow = [
 
 [[licenses.exceptions]]
 allow = ["GPL-2.0-or-later"]
-name = "pcmanfm-rs"
+name = "rustfm"
 
 [bans]
 multiple-versions = "warn"

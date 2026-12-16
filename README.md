@@ -1,10 +1,10 @@
-# pcmanfm-rs
+# rustfm
 
 A fast, memory-safe file manager for Linux, written in Rust with GTK 3.
 Safe Rust throughout (`#![forbid(unsafe_code)]`); no C components of its
 own and no shelling out to a shell for file operations.
 
-pcmanfm-rs uses [PCManFM](https://github.com/lxde/pcmanfm) as its
+rustfm uses [PCManFM](https://github.com/lxde/pcmanfm) as its
 role model: upstream's feature set and user-visible behaviour are
 the reference we track, reimplemented independently in safe Rust
 (no upstream code is copied). Our current parity status and the
@@ -46,7 +46,7 @@ listed there too.
   those plus `.tgz` and `.rar` (via installed `unrar`/`7z`/`bsdtar`).
   Extraction is traversal-safe with entry, total-size, and
   compression-ratio limits enforced **during** extraction
-  (overridable with `PCMANFM_RS_EXTRACT_*` environment variables)
+  (overridable with `RUSTFM_EXTRACT_*` environment variables)
 - freedesktop Trash covering the home trash and per-volume
   `.Trash-$uid` / `.Trash/$uid` directories, with restore and empty
   (including orphaned items)
@@ -62,7 +62,7 @@ Requires Rust 1.88+ and GTK 3.24+ on an X11 or Wayland session.
 
 ```sh
 cargo build --release
-./target/release/pcmanfm-rs .
+./target/release/rustfm .
 cargo test --all-targets
 ```
 
@@ -78,11 +78,11 @@ when present: `heif-convert`, ImageMagick or `ffmpeg` (thumbnails),
 
 ## Usage notes
 
-Run `pcmanfm-rs --help` for options. Common ones: `--new-win`,
+Run `rustfm --help` for options. Common ones: `--new-win`,
 `--new-instance`, `--desktop` / `--desktop-off`, `--profile <name>`,
 `--set-wallpaper <file>`, `--show-pref`, and directory arguments.
 
-Configuration lives in `$XDG_CONFIG_HOME/pcmanfm/<profile>/pcmanfm.conf`
+Configuration lives in `$XDG_CONFIG_HOME/rustfm/<profile>/rustfm.conf`
 (unknown keys are preserved). View mode, sort order, window geometry,
 pane/toolbar visibility, delete confirmation, wallpaper, and the
 terminal command are persisted.

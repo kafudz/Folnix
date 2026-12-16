@@ -10,14 +10,14 @@ use std::{
 use gtk::gdk_pixbuf;
 
 /// Private per-process directory for converter scratch files:
-/// `$TMPDIR/.pcmanfm-rs-thumbs-<pid>` created with mode 0700 and reused
+/// `$TMPDIR/.rustfm-thumbs-<pid>` created with mode 0700 and reused
 /// for the life of the process (one directory, removed by the OS temp
 /// cleaner eventually). Scratch files in the shared temp dir under
 /// guessable names would let another local user pre-plant a symlink at
 /// the output path and trick a converter (or the pixbuf loader) into
 /// following it; a 0700 directory only we can enter removes that class.
 fn private_thumb_dir() -> io::Result<PathBuf> {
-    let dir = std::env::temp_dir().join(format!(".pcmanfm-rs-thumbs-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(".rustfm-thumbs-{}", std::process::id()));
     for _ in 0..3 {
         match fs::symlink_metadata(&dir) {
             Ok(metadata) => {
@@ -202,7 +202,7 @@ mod tests {
             .file_name()
             .unwrap()
             .to_string_lossy()
-            .starts_with(".pcmanfm-rs-thumbs-"));
+            .starts_with(".rustfm-thumbs-"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

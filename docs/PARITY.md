@@ -1,6 +1,6 @@
 # Role model and parity tracking
 
-pcmanfm-rs is an independent, safe-Rust implementation that uses
+rustfm is an independent, safe-Rust implementation that uses
 [PCManFM](https://github.com/lxde/pcmanfm) as its **role model**: the
 upstream file set of features and its user-visible behaviour are the
 reference we track. This is a modelling relationship, not a copy —
@@ -16,7 +16,7 @@ any feature change that moves a row.
 
 Status key: ✅ implemented · ◐ partial · ❌ missing
 
-| Area | Upstream PCManFM | pcmanfm-rs | Notes |
+| Area | Upstream PCManFM | rustfm | Notes |
 |---|---|---|---|
 | Tabs, history, location bar | ✅ | ✅ | Back/Forward/Up sensitivity tracks history |
 | Views: icon, compact, detailed, thumbnail | ✅ | ✅ | Plus per-folder remembered view mode |
@@ -37,7 +37,7 @@ Status key: ✅ implemented · ◐ partial · ❌ missing
 | Translations | ✅ gettext, many languages | ◐ | Dependency-free catalogs (id/de) for menus/toolbar; dialogs/preferences still English |
 | Single instance | ✅ | ✅ | Unix-socket forwarding, `--new-win` |
 | Twin/split pane | ✅ (in some builds) | ✅ | Dual pane via “Open in New Pane” context menus or the Dual Pane main-menu toggle, with “Copy/Move to Other Pane” for cross-pane transfers like drag-and-drop; close it from the second pane’s tab-bar × or the “Close Pane” menu entries; closing the last tab of either pane collapses to the remaining pane (second-pane tabs are promoted into the main pane), and the divider keeps its proportion across window resizes |
-| Preferences storage | GSettings | config file | Deliberate divergence: `pcmanfm/<profile>/pcmanfm.conf`, unknown keys preserved |
+| Preferences storage | GSettings | config file | Deliberate divergence: `rustfm/<profile>/rustfm.conf`, unknown keys preserved |
 | Archive compression/extraction | via external tools | ✅ built in | Deliberate extra: zip/7z/tar/rar with traversal, size, and ratio guards |
 | Transfer cancellation | — | ✅ | Deliberate extra: Cancel button on the transfer card |
 

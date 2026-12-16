@@ -87,24 +87,24 @@ headerbar button {
     min-width: 26px;
     padding: 1px 4px;
 }
-#pcmanfm-rs-location {
+#rustfm-location {
     min-height: 28px;
     margin: 2px 6px;
 }
-#pcmanfm-rs-search {
+#rustfm-search {
     min-height: 28px;
     margin: 6px 6px 4px 6px;
     border-radius: 3px;
     -GtkEntry-primary-icon-spacing: 14;
 }
-#pcmanfm-rs-sidebar {
+#rustfm-sidebar {
     background-color: @theme_bg_color;
 }
 paned {
     -GtkPaned-handle-size: 2;
 }
-#pcmanfm-rs-notebook scrolledwindow,
-#pcmanfm-rs-notebook2 scrolledwindow {
+#rustfm-notebook scrolledwindow,
+#rustfm-notebook2 scrolledwindow {
     border-left: none;
     border-right: none;
 }
@@ -115,34 +115,34 @@ paned > separator {
     border: none;
     box-shadow: none;
 }
-#pcmanfm-rs-statusbar {
+#rustfm-statusbar {
     border-top: 1px solid alpha(@theme_fg_color, 0.18);
 }
-#pcmanfm-rs-disk-slider {
+#rustfm-disk-slider {
     min-width: 90px;
     min-height: 6px;
 }
-#pcmanfm-rs-disk-slider trough {
+#rustfm-disk-slider trough {
     min-height: 6px;
     border-radius: 3px;
 }
-#pcmanfm-rs-transfer {
+#rustfm-transfer {
     background-color: @theme_bg_color;
     border: 1px solid alpha(@theme_fg_color, 0.22);
     border-radius: 10px;
     box-shadow: 0 6px 20px alpha(black, 0.35);
     padding: 10px 14px;
 }
-#pcmanfm-rs-sidebar treeview {
+#rustfm-sidebar treeview {
     padding: 2px 4px;
     border: none;
     box-shadow: none;
 }
-#pcmanfm-rs-sidebar treeview:hover {
+#rustfm-sidebar treeview:hover {
     background-color: alpha(@theme_fg_color, 0.06);
     border-radius: 3px;
 }
-#pcmanfm-rs-status {
+#rustfm-status {
     min-height: 24px;
     padding: 1px 8px;
     color: @theme_fg_color;
@@ -150,10 +150,10 @@ paned > separator {
 .icon-view {
     padding: 8px;
 }
-#pcmanfm-rs-sidebar treeview.view:selected,
-#pcmanfm-rs-sidebar treeview.view:selected:focus,
-#pcmanfm-rs-sidebar treeview:selected,
-#pcmanfm-rs-sidebar treeview:selected:focus {
+#rustfm-sidebar treeview.view:selected,
+#rustfm-sidebar treeview.view:selected:focus,
+#rustfm-sidebar treeview:selected,
+#rustfm-sidebar treeview:selected:focus {
     background-color: @theme_base_color;
     color: @theme_fg_color;
     border: 1px solid alpha(@theme_fg_color, 0.22);
@@ -214,7 +214,7 @@ pub fn run(options: CliOptions) -> Result<(), String> {
     }
 
     let app = gtk::Application::builder()
-        .application_id("org.pcmanfm.Rs")
+        .application_id("org.github.kafudz.RustFM")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.connect_startup(|_| install_css());
@@ -246,7 +246,7 @@ pub fn run(options: CliOptions) -> Result<(), String> {
         }
     });
 
-    let program = env::args().next().unwrap_or_else(|| "pcmanfm-rs".into());
+    let program = env::args().next().unwrap_or_else(|| "rustfm".into());
     let _ = app.run_with_args(&[program.as_str()]);
     Ok(())
 }
@@ -356,7 +356,7 @@ impl AppState {
                 true
             }
             Err(error) => {
-                eprintln!("pcmanfm-rs: cannot start single-instance socket: {error}");
+                eprintln!("rustfm: cannot start single-instance socket: {error}");
                 // A secondary process has its own PID socket, so an IPC
                 // failure there should not prevent its window from opening.
                 !self.ipc_primary
@@ -469,7 +469,7 @@ impl AppState {
     fn save_config(&self) {
         let config = self.config.borrow();
         if let Err(error) = config.save_profile(self.profile.as_deref()) {
-            eprintln!("pcmanfm-rs: cannot save configuration: {error}");
+            eprintln!("rustfm: cannot save configuration: {error}");
         }
     }
 
@@ -889,10 +889,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "pcmanfm-rs-ui-{tag}-{}-{stamp}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("rustfm-ui-{tag}-{}-{stamp}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
         path
     }
@@ -1023,7 +1021,7 @@ mod tests {
 
     #[test]
     fn detects_picture_heavy_folders() {
-        let dir = std::env::temp_dir().join(format!("pcmanfm-rs-thumbs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustfm-thumbs-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         assert!(!folder_prefers_thumbnails(&dir));
 

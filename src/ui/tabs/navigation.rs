@@ -591,7 +591,7 @@ pub(in crate::ui) fn gtk_dual_pane_test_for_tests() {
         .unwrap()
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "pcmanfm-rs-dual-pane-test-{}-{stamp}",
+        "rustfm-dual-pane-test-{}-{stamp}",
         std::process::id()
     ));
     let work = root.join("work");
@@ -619,7 +619,7 @@ pub(in crate::ui) fn gtk_dual_pane_test_for_tests() {
     std::env::set_var("HOME", root.join("home"));
 
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let app_id = format!("org.pcmanfm.RsDualTest{}", std::process::id());
+        let app_id = format!("org.github.kafudz.RustFM.DualTest{}", std::process::id());
         let app = gtk::Application::builder()
             .application_id(&app_id)
             .flags(gio::ApplicationFlags::NON_UNIQUE)

@@ -1,12 +1,12 @@
 [package]
-name = "pcmanfm-rs-fuzz"
+name = "rustfm-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2021"
 
 [dependencies]
 libfuzzer-sys = "0.4"
-pcmanfm-rs = { path = ".." }
+rustfm = { path = ".." }
 
 [[bin]]
 name = "decode_arguments"

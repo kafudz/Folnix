@@ -1,17 +1,17 @@
 [package]
-name = "pcmanfm-rs"
-version = "0.1.15"
+name = "rustfm"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.88"
 description = "Fast, memory-safe file manager written in Rust"
 license = "GPL-2.0-or-later"
 
 [lib]
-name = "pcmanfm_rs"
+name = "rustfm"
 path = "src/lib.rs"
 
 [[bin]]
-name = "pcmanfm-rs"
+name = "rustfm"
 path = "src/main.rs"
 
 # Enables the (hidden) hook used by tests/gtk_tests.rs; off in
@@ -34,4 +34,4 @@ unsafe_code = "forbid"
 all = "warn"
 
 [dev-dependencies]
-pcmanfm-rs = { path = ".", features = ["gtk-tests"] }
+rustfm = { path = ".", features = ["gtk-tests"] }

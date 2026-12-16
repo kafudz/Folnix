@@ -1,4 +1,4 @@
-//! Command-line compatibility model based on the target PCManFM manual page.
+//! Command-line surface, modelled on the upstream PCManFM manual page.
 
 use std::{ffi::OsString, path::PathBuf};
 
@@ -114,9 +114,9 @@ where
         .ok_or_else(|| CliError(format!("{option} requires a value")))
 }
 
-pub const HELP: &str = r#"pcmanfm-rs - Rust PCManFM implementation
+pub const HELP: &str = r#"RustFM - memory-safe file manager
 
-Usage: pcmanfm-rs [OPTIONS] [DIRECTORY...]
+Usage: rustfm [OPTIONS] [DIRECTORY...]
 
 Global options:
   -d, --daemon-mode          Run as a daemon

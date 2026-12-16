@@ -13,5 +13,5 @@ fuzz_target!(|data: &[u8]| {
     };
     let link = Path::new(OsStr::from_bytes(&data[..split]));
     let target = Path::new(OsStr::from_bytes(&data[split + 1..]));
-    let _ = pcmanfm_rs::archive::fuzz_validate_symlink_target(link, target);
+    let _ = rustfm::archive::fuzz_validate_symlink_target(link, target);
 });

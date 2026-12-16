@@ -575,10 +575,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "pcmanfm-rs-rename-dir-{}-{stamp}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("rustfm-rename-dir-{}-{stamp}", std::process::id()));
         fs::create_dir_all(dir.join("my.folder")).unwrap();
         let source = dir.join("my.folder");
         assert_eq!(rename_split(&source), ("my.folder".to_owned(), None));

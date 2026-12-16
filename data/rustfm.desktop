@@ -1,13 +1,13 @@
 [Desktop Entry]
 Type=Application
-Name=PCManFM Rs
+Name=RustFM
 GenericName=File Manager
 Comment=Browse and manage local files
-Exec=pcmanfm-rs %U
+Exec=rustfm %U
 Icon=system-file-manager
 Terminal=false
 Categories=System;FileTools;FileManager;
 MimeType=inode/directory;application/x-directory;
 Keywords=files;manager;folder;browse;
 StartupNotify=true
-StartupWMClass=pcmanfm-rs
+StartupWMClass=rustfm
