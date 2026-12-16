@@ -1,22 +1,22 @@
 # Maintainer: kafudz
 pkgname=pcmanfm-rs
 pkgver=0.1.14
-pkgrel=2
+pkgrel=3
 pkgdesc='Fast, memory-safe file manager written in Rust'
 arch=('x86_64' 'aarch64')
-url='https://gitlab.com/kafudz/pcmanfm-rs'
+url='https://codeberg.org/kafudz/pcmanfm-rs'
 license=('GPL-2.0-or-later')
 depends=('glibc' 'gtk3')
 makedepends=('rust' 'cargo' 'pkgconf')
 conflicts=('pcmanfm-rust' 'pcmanfm-rust-git')
-source=("${pkgname}-${pkgver}.tar.gz::${url}/-/archive/${pkgver}/${pkgname}-${pkgver}.tar.gz")
-sha256sums=('2a2bfb9948a2b62da33826485c01b61debee4200ec9bcfa969b99270a2cfcd98')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/${pkgver}.tar.gz")
+sha256sums=('9ce88768fe1f3cc221cec9d32a9ed1d09caa0fb68a3c6b29a51a44f3bfc52aac')
 
-# GitLab's archive tarball's top-level directory is
-# "pcmanfm-rs-<version>" (verified with `tar tzf`). There is no .git
-# directory in it, so there is intentionally no pkgver(): the
-# version is pinned by the tag.
-_srcdir="${pkgname}-${pkgver}"
+# Codeberg's archive endpoint names the downloaded file as requested, but
+# the tarball's top-level directory is the repository name with no version
+# suffix (verified with `tar tzf`). There is no .git directory in it, so
+# there is intentionally no pkgver(): the version is pinned by the tag.
+_srcdir='pcmanfm-rs'
 
 prepare() {
   cd "$_srcdir"
