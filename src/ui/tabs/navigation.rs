@@ -577,6 +577,193 @@ impl MainWindow {
     }
 }
 
+/// Drive a real MainWindow through the dual-pane lifecycle.
+/// Called from tests/gtk_tests.rs, which owns GTK initialisation
+/// on the test thread (gtk-rs panics on init from two threads).
+#[cfg(any(test, feature = "gtk-tests"))]
+pub(in crate::ui) fn gtk_dual_pane_test_for_tests() {
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    // Redirect config/data/home into a scratch tree: constructing
+    // AppState loads (and writes defaults for) the profile config.
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "pcmanfm-rs-dual-pane-test-{}-{stamp}",
+        std::process::id()
+    ));
+    let work = root.join("work");
+    let subdir = work.join("subdir");
+    fs::create_dir_all(&subdir).unwrap();
+    fs::create_dir_all(root.join("runtime")).unwrap();
+    fs::write(work.join("alpha.txt"), b"a").unwrap();
+    fs::write(work.join("gamma.txt"), b"g").unwrap();
+    fs::write(subdir.join("beta.txt"), b"b").unwrap();
+
+    let saved: Vec<(&str, Option<std::ffi::OsString>)> = [
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_RUNTIME_DIR",
+        "HOME",
+    ]
+    .iter()
+    .map(|key| (*key, std::env::var_os(key)))
+    .collect();
+    // SAFETY of env mutation: no other test reads these variables
+    // concurrently (all other tests use explicit temp paths).
+    std::env::set_var("XDG_CONFIG_HOME", root.join("config"));
+    std::env::set_var("XDG_DATA_HOME", root.join("data"));
+    std::env::set_var("XDG_RUNTIME_DIR", root.join("runtime"));
+    std::env::set_var("HOME", root.join("home"));
+
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let app_id = format!("org.pcmanfm.RsDualTest{}", std::process::id());
+        let app = gtk::Application::builder()
+            .application_id(&app_id)
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        // Emit startup so adding windows is not a GTK critical.
+        let _ = app.register(gio::Cancellable::NONE);
+        let options = crate::cli::CliOptions::default();
+        let state = AppState::new(app, &options);
+        let window = MainWindow::new(state.clone());
+        state.windows.borrow_mut().push(window.clone());
+
+        // Pump the main context (scans and transfer completions
+        // are delivered through it) until `cond` holds.
+        let pump_until = |cond: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !cond() {
+                let context = glib::MainContext::default();
+                while context.pending() {
+                    context.iteration(false);
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for async UI work"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let page_path = |page: &BrowserPage| page.path.borrow().clone();
+        let select_named = |page: &BrowserPage, name: &str| {
+            pump_until(&|| {
+                page.entries
+                    .borrow()
+                    .iter()
+                    .any(|entry| entry.path.file_name().is_some_and(|n| n == name))
+            });
+            let index = page
+                .entries
+                .borrow()
+                .iter()
+                .position(|entry| entry.path.file_name().is_some_and(|n| n == name))
+                .unwrap();
+            let tree_path = gtk::TreePath::from_indicesv(&[index as i32]);
+            page.icon_view.select_path(&tree_path);
+            page.list_view.selection().select_path(&tree_path);
+        };
+
+        // Single pane to start.
+        window.open_path(&work, false);
+        assert_eq!(window.panes[0].len(), 1);
+        assert_eq!(window.panes[1].len(), 0);
+        assert!(!window.dual.get());
+        assert_eq!(window.all_pages().len(), 1);
+        assert!(window.reload.is_visible(), "reload toolbar button shown");
+        // Toolbar side-pane toggle flips the sidebar visibility.
+        assert!(window.side_pane_toggle.is_active());
+        // Emitting "clicked" flips the toggle (its class handler)
+        // before our handler reads is_active(), like a real click.
+        window.side_pane_toggle.emit_by_name::<()>("clicked", &[]);
+        assert!(!window.side_pane_toggle.is_active());
+        assert!(!window.sidebar_box.is_visible());
+        window.side_pane_toggle.emit_by_name::<()>("clicked", &[]);
+        assert!(window.side_pane_toggle.is_active());
+        assert!(window.sidebar_box.is_visible());
+        // The rectangular search bar lives in the sidebar,
+        // above the places list (no popover/button any more).
+        assert_eq!(
+            window.search_entry.parent(),
+            Some(window.sidebar_box.clone().upcast::<gtk::Widget>())
+        );
+
+        // Open subdir in the second pane.
+        window.open_in_new_pane(&subdir, false);
+        assert!(window.dual.get());
+        assert_eq!(window.panes[0].len(), 1);
+        assert_eq!(window.panes[1].len(), 1);
+        assert_eq!(window.all_pages().len(), 2);
+        assert_eq!(page_path(&window.panes[1].snapshot()[0]), subdir);
+        let active = window.active_page().expect("active page in new pane");
+        assert_eq!(page_path(&active), subdir);
+
+        // Toggle hides without discarding tabs, then shows again.
+        window.toggle_second_pane();
+        assert!(!window.dual.get());
+        assert_eq!(window.panes[1].len(), 1);
+        // The Preferences checkbox path: setting the state it
+        // already is in is a no-op; setting the other toggles.
+        window.set_dual_pane(false);
+        assert!(!window.dual.get());
+        window.set_dual_pane(true);
+        assert!(window.dual.get());
+        assert_eq!(window.panes[1].len(), 1);
+
+        // Copy alpha.txt from pane 1 into pane 2's folder.
+        let source = window.panes[0].snapshot()[0].clone();
+        select_named(&source, "alpha.txt");
+        // The scan updated the disk slider for this folder's device.
+        assert!((0.0..=1.0).contains(&window.disk_bar.value()));
+        assert!(window.disk_bar.tooltip_text().is_some());
+
+        window.copy_move_to_other_pane(source.clone(), false);
+        pump_until(&|| subdir.join("alpha.txt").exists());
+        assert!(work.join("alpha.txt").exists(), "copy keeps the source");
+
+        // Move gamma.txt across; the source must be gone.
+        select_named(&source, "gamma.txt");
+        window.copy_move_to_other_pane(source.clone(), true);
+        pump_until(&|| subdir.join("gamma.txt").exists() && !work.join("gamma.txt").exists());
+
+        // Closing the last main-pane tab promotes pane 2's tab
+        // instead of leaving a blank main pane.
+        let first_page = source.clone();
+        window.close_page(&first_page);
+        assert!(!window.dual.get());
+        assert_eq!(window.panes[0].len(), 1);
+        assert_eq!(window.panes[1].len(), 0);
+        assert_eq!(page_path(&window.panes[0].snapshot()[0]), subdir);
+        assert_eq!(
+            page_path(&window.active_page().expect("promoted page active")),
+            subdir
+        );
+
+        // Reopen the second pane (seeded from the active folder),
+        // then close it wholesale.
+        window.toggle_second_pane();
+        assert!(window.dual.get());
+        assert_eq!(window.panes[1].len(), 1);
+        window.close_second_pane();
+        assert!(!window.dual.get());
+        assert_eq!(window.panes[1].len(), 0);
+        assert_eq!(window.panes[0].len(), 1);
+    }));
+
+    for (key, value) in saved {
+        match value {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+    if let Err(payload) = run {
+        std::panic::resume_unwind(payload);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -698,204 +885,6 @@ mod tests {
         assert_eq!(collapse_after_close(0, [1, 0]), PaneCollapse::None);
         assert_eq!(collapse_after_close(1, [1, 1]), PaneCollapse::None);
         assert_eq!(collapse_after_close(1, [0, 1]), PaneCollapse::None);
-    }
-
-    /// Drive a real MainWindow through the dual-pane lifecycle:
-    /// open the second pane, hide/show it, copy and move between
-    /// panes, promote on last-main-tab close, collapse on
-    /// close-second-pane. Skipped without a display (headless CI);
-    /// the xvfb smoke job runs it explicitly.
-    #[test]
-    fn dual_pane_open_transfer_promote_and_collapse() {
-        // Serialized with the dnd GTK test (see crate::GTK_TEST_LOCK):
-        // gtk-rs panics if GTK is initialised from two threads, so
-        // whichever test loses the race skips its GTK assertions.
-        let _guard = crate::GTK_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if !crate::gtk_test_claim() || gtk::init().is_err() {
-            return;
-        }
-        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-        // Redirect config/data/home into a scratch tree: constructing
-        // AppState loads (and writes defaults for) the profile config.
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "pcmanfm-rs-dual-pane-test-{}-{stamp}",
-            std::process::id()
-        ));
-        let work = root.join("work");
-        let subdir = work.join("subdir");
-        fs::create_dir_all(&subdir).unwrap();
-        fs::create_dir_all(root.join("runtime")).unwrap();
-        fs::write(work.join("alpha.txt"), b"a").unwrap();
-        fs::write(work.join("gamma.txt"), b"g").unwrap();
-        fs::write(subdir.join("beta.txt"), b"b").unwrap();
-
-        let saved: Vec<(&str, Option<std::ffi::OsString>)> = [
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
-            "XDG_RUNTIME_DIR",
-            "HOME",
-        ]
-        .iter()
-        .map(|key| (*key, std::env::var_os(key)))
-        .collect();
-        // SAFETY of env mutation: no other test reads these variables
-        // concurrently (all other tests use explicit temp paths).
-        std::env::set_var("XDG_CONFIG_HOME", root.join("config"));
-        std::env::set_var("XDG_DATA_HOME", root.join("data"));
-        std::env::set_var("XDG_RUNTIME_DIR", root.join("runtime"));
-        std::env::set_var("HOME", root.join("home"));
-
-        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let app_id = format!("org.pcmanfm.RsDualTest{}", std::process::id());
-            let app = gtk::Application::builder()
-                .application_id(&app_id)
-                .flags(gio::ApplicationFlags::NON_UNIQUE)
-                .build();
-            // Emit startup so adding windows is not a GTK critical.
-            let _ = app.register(gio::Cancellable::NONE);
-            let options = crate::cli::CliOptions::default();
-            let state = AppState::new(app, &options);
-            let window = MainWindow::new(state.clone());
-            state.windows.borrow_mut().push(window.clone());
-
-            // Pump the main context (scans and transfer completions
-            // are delivered through it) until `cond` holds.
-            let pump_until = |cond: &dyn Fn() -> bool| {
-                let deadline = Instant::now() + Duration::from_secs(10);
-                while !cond() {
-                    let context = glib::MainContext::default();
-                    while context.pending() {
-                        context.iteration(false);
-                    }
-                    assert!(
-                        Instant::now() < deadline,
-                        "timed out waiting for async UI work"
-                    );
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            };
-            let page_path = |page: &BrowserPage| page.path.borrow().clone();
-            let select_named = |page: &BrowserPage, name: &str| {
-                pump_until(&|| {
-                    page.entries
-                        .borrow()
-                        .iter()
-                        .any(|entry| entry.path.file_name().is_some_and(|n| n == name))
-                });
-                let index = page
-                    .entries
-                    .borrow()
-                    .iter()
-                    .position(|entry| entry.path.file_name().is_some_and(|n| n == name))
-                    .unwrap();
-                let tree_path = gtk::TreePath::from_indicesv(&[index as i32]);
-                page.icon_view.select_path(&tree_path);
-                page.list_view.selection().select_path(&tree_path);
-            };
-
-            // Single pane to start.
-            window.open_path(&work, false);
-            assert_eq!(window.panes[0].len(), 1);
-            assert_eq!(window.panes[1].len(), 0);
-            assert!(!window.dual.get());
-            assert_eq!(window.all_pages().len(), 1);
-            assert!(window.reload.is_visible(), "reload toolbar button shown");
-            // Toolbar side-pane toggle flips the sidebar visibility.
-            assert!(window.side_pane_toggle.is_active());
-            // Emitting "clicked" flips the toggle (its class handler)
-            // before our handler reads is_active(), like a real click.
-            window.side_pane_toggle.emit_by_name::<()>("clicked", &[]);
-            assert!(!window.side_pane_toggle.is_active());
-            assert!(!window.sidebar_box.is_visible());
-            window.side_pane_toggle.emit_by_name::<()>("clicked", &[]);
-            assert!(window.side_pane_toggle.is_active());
-            assert!(window.sidebar_box.is_visible());
-            // The rectangular search bar lives in the sidebar,
-            // above the places list (no popover/button any more).
-            assert_eq!(
-                window.search_entry.parent(),
-                Some(window.sidebar_box.clone().upcast::<gtk::Widget>())
-            );
-
-            // Open subdir in the second pane.
-            window.open_in_new_pane(&subdir, false);
-            assert!(window.dual.get());
-            assert_eq!(window.panes[0].len(), 1);
-            assert_eq!(window.panes[1].len(), 1);
-            assert_eq!(window.all_pages().len(), 2);
-            assert_eq!(page_path(&window.panes[1].snapshot()[0]), subdir);
-            let active = window.active_page().expect("active page in new pane");
-            assert_eq!(page_path(&active), subdir);
-
-            // Toggle hides without discarding tabs, then shows again.
-            window.toggle_second_pane();
-            assert!(!window.dual.get());
-            assert_eq!(window.panes[1].len(), 1);
-            // The Preferences checkbox path: setting the state it
-            // already is in is a no-op; setting the other toggles.
-            window.set_dual_pane(false);
-            assert!(!window.dual.get());
-            window.set_dual_pane(true);
-            assert!(window.dual.get());
-            assert_eq!(window.panes[1].len(), 1);
-
-            // Copy alpha.txt from pane 1 into pane 2's folder.
-            let source = window.panes[0].snapshot()[0].clone();
-            select_named(&source, "alpha.txt");
-            // The scan updated the disk slider for this folder's device.
-            assert!((0.0..=1.0).contains(&window.disk_bar.value()));
-            assert!(window.disk_bar.tooltip_text().is_some());
-
-            window.copy_move_to_other_pane(source.clone(), false);
-            pump_until(&|| subdir.join("alpha.txt").exists());
-            assert!(work.join("alpha.txt").exists(), "copy keeps the source");
-
-            // Move gamma.txt across; the source must be gone.
-            select_named(&source, "gamma.txt");
-            window.copy_move_to_other_pane(source.clone(), true);
-            pump_until(&|| subdir.join("gamma.txt").exists() && !work.join("gamma.txt").exists());
-
-            // Closing the last main-pane tab promotes pane 2's tab
-            // instead of leaving a blank main pane.
-            let first_page = source.clone();
-            window.close_page(&first_page);
-            assert!(!window.dual.get());
-            assert_eq!(window.panes[0].len(), 1);
-            assert_eq!(window.panes[1].len(), 0);
-            assert_eq!(page_path(&window.panes[0].snapshot()[0]), subdir);
-            assert_eq!(
-                page_path(&window.active_page().expect("promoted page active")),
-                subdir
-            );
-
-            // Reopen the second pane (seeded from the active folder),
-            // then close it wholesale.
-            window.toggle_second_pane();
-            assert!(window.dual.get());
-            assert_eq!(window.panes[1].len(), 1);
-            window.close_second_pane();
-            assert!(!window.dual.get());
-            assert_eq!(window.panes[1].len(), 0);
-            assert_eq!(window.panes[0].len(), 1);
-        }));
-
-        for (key, value) in saved {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-        let _ = fs::remove_dir_all(&root);
-        if let Err(payload) = run {
-            std::panic::resume_unwind(payload);
-        }
     }
 
     #[test]

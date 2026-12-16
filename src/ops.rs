@@ -457,36 +457,64 @@ pub fn rename_path(source: &Path, destination: &Path) -> io::Result<()> {
     fs::rename(source, destination)
 }
 
-/// Best-effort: give the owner rwx on a directory so its entries can
-/// be listed and unlinked. Read-only trees (0555/0500 dirs, e.g. from
-/// extracted archives) otherwise fail deletion with EACCES even
-/// though the caller owns them. Never called on symlinks: chmod
-/// follows links, and a link's target must not be modified.
-fn make_owner_writable(dir: &Path) {
-    #[cfg(unix)]
+/// Make a directory owner-writable (0700) via a file descriptor, so
+/// the chmod can never land outside the directory even if the path
+/// is swapped for a symlink meanwhile: `OpenOptions::open` with
+/// O_NOFOLLOW refuses symlinks outright, and `File::set_permissions`
+/// is `fchmod` on the descriptor. Returns the directory's original
+/// mode (permission bits including setuid/setgid/sticky) so callers
+/// that keep the directory can restore it -- deleting inside a
+/// directory must not permanently widen or narrow its permissions.
+#[cfg(unix)]
+pub(crate) fn chmod_dir_owner_writable(dir: &Path) -> Option<u32> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut options = fs::OpenOptions::new();
+    options.read(true).custom_flags(libc_flags_o_nofollow());
+    let file = options.open(dir).ok()?;
+    let original = file.metadata().ok()?.permissions().mode() & 0o7777;
+    let _ = file.set_permissions(fs::Permissions::from_mode(0o700));
+    Some(original)
+}
+
+/// libc O_NOFOLLOW value on Linux (40); 0x200 on macOS/BSD. Only the
+/// value matters for the custom_flags call; on non-Unix this is dead.
+#[cfg(unix)]
+fn libc_flags_o_nofollow() -> i32 {
+    #[cfg(target_os = "linux")]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        0o400000
     }
-    #[cfg(not(unix))]
+    #[cfg(not(target_os = "linux"))]
     {
-        let _ = dir;
+        0x200
     }
 }
 
-fn remove_file_retry(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            // The parent directory may be read-only; make it writable
-            // and retry once.
-            if let Some(parent) = path.parent() {
-                make_owner_writable(parent);
-            }
-            fs::remove_file(path)
-        }
-        Err(error) => Err(error),
+/// Restore a mode previously returned by [`chmod_dir_owner_writable`],
+/// again through a no-follow descriptor.
+#[cfg(unix)]
+pub(crate) fn restore_dir_mode(dir: &Path, mode: u32) {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut options = fs::OpenOptions::new();
+    options.read(true).custom_flags(libc_flags_o_nofollow());
+    if let Ok(file) = options.open(dir) {
+        let _ = file.set_permissions(fs::Permissions::from_mode(mode));
     }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn chmod_dir_owner_writable(_dir: &Path) -> Option<u32> {
+    None
+}
+
+#[cfg(not(unix))]
+pub(crate) fn restore_dir_mode(_dir: &Path, _mode: u32) {}
+
+/// Rename a file or symlink, deleting nothing. On EACCES the caller
+/// decides whether chmodding anything is appropriate (single-file
+/// deletion never chmods its parent -- see `remove_path`).
+fn remove_file(path: &Path) -> io::Result<()> {
+    fs::remove_file(path)
 }
 
 /// Delete a file, symlink, or directory tree. Directories are made
@@ -497,7 +525,12 @@ fn remove_file_retry(path: &Path) -> io::Result<()> {
 pub fn remove_path(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.file_type().is_dir() {
-        return remove_file_retry(path);
+        // A lone file in a read-only directory cannot be unlinked,
+        // but chmodding the *parent* would silently change a
+        // directory the caller did not ask to delete. Report the
+        // EACCES instead; callers deleting whole trees chmod the
+        // directories inside the tree themselves below.
+        return remove_file(path);
     }
     let mut first_error: Option<io::Error> = None;
     let mut note = |result: io::Result<()>| {
@@ -510,7 +543,7 @@ pub fn remove_path(path: &Path) -> io::Result<()> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut stack = vec![path.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        make_owner_writable(&dir);
+        let _ = chmod_dir_owner_writable(&dir);
         dirs.push(dir.clone());
         match fs::read_dir(&dir) {
             Ok(entries) => {
@@ -790,6 +823,50 @@ mod tests {
             PathBuf::from("missing-target")
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn remove_single_file_leaves_readonly_parent_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_dir();
+        let parent = root.join("locked");
+        fs::create_dir_all(&parent).unwrap();
+        let file = parent.join("precious.txt");
+        fs::write(&file, b"x").unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+
+        // Deleting a lone file must not chmod its parent: the EACCES
+        // is reported and the directory keeps its original mode.
+        let result = remove_path(&file);
+        assert_eq!(
+            result.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            fs::metadata(&parent).unwrap().permissions().mode() & 0o7777,
+            0o555
+        );
+        assert!(file.exists());
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn chmod_dir_owner_writable_never_follows_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_dir();
+        let target = root.join("target-dir");
+        fs::create_dir_all(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o555)).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        // O_NOFOLLOW refuses the link outright; the target's mode
+        // must be untouched (no chmod through the symlink).
+        assert!(chmod_dir_owner_writable(&link).is_none());
+        let mode = fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o555);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

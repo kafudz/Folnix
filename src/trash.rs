@@ -563,7 +563,11 @@ fn absolute_path(path: &Path) -> PathBuf {
 /// owner-writable: renaming a directory rewrites its `..` entry,
 /// which the kernel requires write permission on the directory
 /// itself for, so a 0555 directory otherwise fails with EACCES
-/// (os error 13) even though both parents are writable.
+/// (os error 13) even though both parents are writable. The chmod
+/// goes through a no-follow descriptor (never through a swapped-in
+/// symlink) and the directory's original mode is restored after a
+/// successful rename, so a trashed-then-restored read-only folder
+/// comes back with its original permissions.
 fn rename_with_retry(source: &Path, destination: &Path) -> io::Result<()> {
     match fs::rename(source, destination) {
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
@@ -573,8 +577,14 @@ fn rename_with_retry(source: &Path, destination: &Path) -> io::Result<()> {
             if !is_dir {
                 return Err(error);
             }
-            let _ = fs::set_permissions(source, fs::Permissions::from_mode(0o700));
-            fs::rename(source, destination)
+            let original = crate::ops::chmod_dir_owner_writable(source);
+            let result = fs::rename(source, destination);
+            if result.is_ok() {
+                if let Some(mode) = original {
+                    crate::ops::restore_dir_mode(destination, mode);
+                }
+            }
+            result
         }
         result => result,
     }
@@ -1058,6 +1068,29 @@ mod tests {
         fs::write(&info, b"[Trash Info]\nPath=/tmp/a%00b.txt\n").unwrap();
         assert!(parse_trashinfo(&info).unwrap().is_none());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn trash_and_restore_readonly_dir_preserves_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_dir();
+        let context = TrashContext::new(root.join("data"));
+        let source = root.join("readonly-dir");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("data.txt"), b"x").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o555)).unwrap();
+
+        // Trashing a 0555 dir needs the rename retry; restoring it
+        // must hand back the original mode, not the temporary 0700.
+        let entry = context.trash(&source).unwrap();
+        let restored = context.restore(&entry).unwrap();
+        assert_eq!(
+            fs::metadata(&restored).unwrap().permissions().mode() & 0o7777,
+            0o555
+        );
+        assert!(restored.join("data.txt").exists());
+        fs::set_permissions(&restored, fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

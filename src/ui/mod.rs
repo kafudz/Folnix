@@ -174,12 +174,23 @@ mod actions;
 mod desktop;
 mod icons;
 mod launch;
+mod pane;
 mod preferences;
 mod sidebar;
 mod tabs;
 mod window;
 
-use self::{desktop::*, icons::*, launch::*, preferences::*, sidebar::*, tabs::BrowserPage};
+use self::{
+    desktop::*, icons::*, launch::*, pane::*, preferences::*, sidebar::*, tabs::BrowserPage,
+};
+
+/// GTK integration-test entry points (tests/gtk_tests.rs). Hidden
+/// from the public API otherwise.
+#[cfg(any(test, feature = "gtk-tests"))]
+#[doc(hidden)]
+pub fn gtk_dual_pane_test() {
+    tabs::gtk_dual_pane_test_for_tests();
+}
 
 pub fn run(options: CliOptions) -> Result<(), String> {
     let socket = ipc::socket_path();
@@ -497,94 +508,6 @@ impl AppState {
         if let Some(window) = self.desktop_window.borrow_mut().take() {
             window.close();
         }
-    }
-}
-
-/// Clamp a remembered split ratio so neither pane can vanish; a NaN
-/// ratio (never expected, but cheap to survive) falls back to halves.
-pub(super) fn clamp_split_ratio(ratio: f64) -> f64 {
-    if ratio.is_nan() {
-        0.5
-    } else {
-        ratio.clamp(0.15, 0.85)
-    }
-}
-
-/// Top-left origin (in window coordinates) for a popup menu that
-/// must stay inside the window: right-aligned under the hamburger
-/// button, clamped so the whole menu fits the window where it can.
-pub(super) fn clamped_menu_origin(
-    button_right: i32,
-    button_bottom: i32,
-    menu_w: i32,
-    menu_h: i32,
-    window_w: i32,
-    window_h: i32,
-) -> (i32, i32) {
-    let max_x = (window_w - menu_w).max(0);
-    let x = (button_right - menu_w).clamp(0, max_x);
-    let max_y = (window_h - menu_h).max(0);
-    let y = button_bottom.clamp(0, max_y);
-    (x, y)
-}
-
-/// Right edge (window coords) to anchor a popup menu by, so its
-/// right side aligns inside the window regardless of the menu's
-/// measured width: at the button's right edge, clamped to the
-/// window, or just far enough right that the menu fits at x >= 0.
-pub(super) fn clamped_menu_right(button_right: i32, menu_w: i32, window_w: i32) -> i32 {
-    let right = button_right.clamp(0, window_w.max(0));
-    if right < menu_w && window_w >= menu_w {
-        menu_w
-    } else {
-        right
-    }
-}
-
-/// One side of the window: a tabbed notebook plus the pages in it.
-/// Both panes share this type so tab operations are written once and
-/// cannot accidentally apply to only the first pane.
-#[derive(Clone)]
-struct Pane {
-    notebook: Notebook,
-    pages: Rc<RefCell<Vec<BrowserPage>>>,
-}
-
-impl Pane {
-    fn new(notebook: Notebook) -> Self {
-        Self {
-            notebook,
-            pages: Rc::new(RefCell::new(Vec::new())),
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.pages.borrow().is_empty()
-    }
-
-    fn len(&self) -> usize {
-        self.pages.borrow().len()
-    }
-
-    /// Snapshot of the pages, safe to iterate while handlers mutate the list.
-    fn snapshot(&self) -> Vec<BrowserPage> {
-        self.pages.borrow().clone()
-    }
-
-    fn current_page(&self) -> Option<BrowserPage> {
-        let index = self.notebook.current_page()? as usize;
-        self.pages.borrow().get(index).cloned()
-    }
-
-    fn index_of(&self, root: &GtkBox) -> Option<usize> {
-        self.pages
-            .borrow()
-            .iter()
-            .position(|page| &page.root == root)
-    }
-
-    fn sync_tabs_visibility(&self, show_tabs: bool) {
-        self.notebook.set_show_tabs(show_tabs || self.len() > 1);
     }
 }
 

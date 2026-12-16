@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// Test-only re-export for the GTK integration binary.
+#[cfg(any(test, feature = "gtk-tests"))]
+pub(in crate::ui) use navigation::gtk_dual_pane_test_for_tests;
+
 mod dnd;
 mod fileops;
 mod navigation;

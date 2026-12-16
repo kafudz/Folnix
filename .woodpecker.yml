@@ -8,7 +8,7 @@ steps:
       - cargo test --all-targets
       - cargo clippy --all-targets -- -D warnings
       - xvfb-run -a cargo test --test window_smoke
-      - xvfb-run -a cargo test --lib dual_pane_open
+      - xvfb-run -a cargo test --test gtk_tests -- --test-threads=1 --nocapture
       - cargo deny check
   - name: fuzz
     image: archlinux:latest

@@ -1,6 +1,6 @@
 [package]
 name = "pcmanfm-rs"
-version = "0.1.14"
+version = "0.1.15"
 edition = "2021"
 rust-version = "1.88"
 description = "Fast, memory-safe file manager written in Rust"
@@ -13,6 +13,11 @@ path = "src/lib.rs"
 [[bin]]
 name = "pcmanfm-rs"
 path = "src/main.rs"
+
+# Enables the (hidden) hook used by tests/gtk_tests.rs; off in
+# normal builds so test-only code never ships.
+[features]
+gtk-tests = []
 
 [dependencies]
 gtk = { version = "0.18", features = ["v3_24"] }
@@ -27,3 +32,6 @@ unsafe_code = "forbid"
 
 [lints.clippy]
 all = "warn"
+
+[dev-dependencies]
+pcmanfm-rs = { path = ".", features = ["gtk-tests"] }
