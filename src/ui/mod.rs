@@ -79,8 +79,8 @@ type ThumbnailCache = Rc<RefCell<HashMap<PathBuf, (Option<SystemTime>, i32, gdk_
 
 const APP_CSS: &str = r#"
 headerbar {
-    min-height: 40px;
-    padding: 0 8px;
+    min-height: 46px;
+    padding: 0 10px;
     background-image: none;
     background-color: @theme_base_color;
     border: none;
@@ -88,12 +88,12 @@ headerbar {
     box-shadow: none;
 }
 headerbar button {
-    min-height: 28px;
-    min-width: 28px;
-    padding: 0 4px;
-    margin: 0 1px;
+    min-height: 20px;
+    min-width: 20px;
+    padding: 0 2px;
+    margin: 0 3px;
     border: none;
-    border-radius: 8px;
+    border-radius: 5px;
     background-image: none;
     background-color: transparent;
     box-shadow: none;
@@ -113,24 +113,24 @@ headerbar button:disabled {
     background-color: transparent;
 }
 #rustfm-location {
-    min-height: 28px;
-    margin: 0 6px;
-    padding: 0 12px;
-    border-radius: 999px;
+    min-height: 32px;
+    margin: 0 8px;
+    padding: 0 14px;
+    border-radius: 8px;
     border: 1px solid alpha(@theme_fg_color, 0.12);
     background-image: none;
     background-color: alpha(@theme_fg_color, 0.04);
     box-shadow: none;
     font-weight: 500;
-    -GtkEntry-primary-icon-spacing: 8;
+    -GtkEntry-primary-icon-spacing: 10;
 }
 #rustfm-location:focus {
     border-color: alpha(@theme_selected_bg_color, 0.7);
     background-color: @theme_base_color;
 }
 #rustfm-search {
-    min-height: 28px;
-    margin: 12px 12px 8px 12px;
+    min-height: 24px;
+    margin: 10px 12px 6px 12px;
     padding: 0 12px;
     border-radius: 999px;
     border: 1px solid alpha(@theme_fg_color, 0.14);
@@ -145,7 +145,7 @@ headerbar button:disabled {
 }
 #rustfm-sidebar {
     background-color: shade(@theme_bg_color, 1.02);
-    box-shadow: inset 0 7px 6px -6px alpha(black, 0.14);
+    box-shadow: inset 0 5px 4px -4px alpha(black, 0.1);
 }
 paned {
     -GtkPaned-handle-size: 2;
@@ -221,16 +221,16 @@ paned > separator {
     background-color: @theme_base_color;
     background-image: none;
     border: none;
-    box-shadow: inset 0 7px 6px -6px alpha(black, 0.14);
+    box-shadow: inset 0 5px 4px -4px alpha(black, 0.1);
     padding: 6px 10px 2px 10px;
 }
 #rustfm-notebook > header > tabs > tab,
 #rustfm-notebook2 > header > tabs > tab {
-    min-height: 30px;
-    margin: 0 2px;
+    min-height: 24px;
+    margin: 3px 2px;
     padding: 0 8px;
     border: none;
-    border-radius: 8px;
+    border-radius: 6px;
     background-image: none;
     background-color: transparent;
     box-shadow: none;
@@ -249,8 +249,8 @@ paned > separator {
 }
 #rustfm-notebook > header > tabs > tab button,
 #rustfm-notebook2 > header > tabs > tab button {
-    min-height: 20px;
-    min-width: 20px;
+    min-height: 16px;
+    min-width: 16px;
     padding: 0;
     border-radius: 999px;
     background-image: none;
