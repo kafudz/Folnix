@@ -79,18 +79,18 @@ type ThumbnailCache = Rc<RefCell<HashMap<PathBuf, (Option<SystemTime>, i32, gdk_
 
 const APP_CSS: &str = r#"
 headerbar {
-    min-height: 48px;
-    padding: 0 10px;
+    min-height: 40px;
+    padding: 0 8px;
     background-image: none;
-    background-color: shade(@theme_bg_color, 1.02);
+    background-color: @theme_base_color;
     border: none;
-    border-bottom: 1px solid alpha(@theme_fg_color, 0.08);
+    border-bottom: 1px solid alpha(@theme_fg_color, 0.06);
     box-shadow: none;
 }
 headerbar button {
-    min-height: 32px;
-    min-width: 32px;
-    padding: 0 6px;
+    min-height: 28px;
+    min-width: 28px;
+    padding: 0 4px;
     margin: 0 1px;
     border: none;
     border-radius: 8px;
@@ -113,23 +113,23 @@ headerbar button:disabled {
     background-color: transparent;
 }
 #rustfm-location {
-    min-height: 32px;
-    margin: 0 8px;
-    padding: 0 14px;
+    min-height: 28px;
+    margin: 0 6px;
+    padding: 0 12px;
     border-radius: 999px;
-    border: 1px solid alpha(@theme_fg_color, 0.14);
+    border: 1px solid alpha(@theme_fg_color, 0.12);
     background-image: none;
     background-color: alpha(@theme_fg_color, 0.04);
     box-shadow: none;
     font-weight: 500;
-    -GtkEntry-primary-icon-spacing: 10;
+    -GtkEntry-primary-icon-spacing: 8;
 }
 #rustfm-location:focus {
     border-color: alpha(@theme_selected_bg_color, 0.7);
     background-color: @theme_base_color;
 }
 #rustfm-search {
-    min-height: 32px;
+    min-height: 28px;
     margin: 12px 12px 8px 12px;
     padding: 0 12px;
     border-radius: 999px;
@@ -145,6 +145,7 @@ headerbar button:disabled {
 }
 #rustfm-sidebar {
     background-color: shade(@theme_bg_color, 1.02);
+    box-shadow: inset 0 7px 6px -6px alpha(black, 0.14);
 }
 paned {
     -GtkPaned-handle-size: 2;
@@ -220,7 +221,7 @@ paned > separator {
     background-color: @theme_base_color;
     background-image: none;
     border: none;
-    box-shadow: none;
+    box-shadow: inset 0 7px 6px -6px alpha(black, 0.14);
     padding: 6px 10px 2px 10px;
 }
 #rustfm-notebook > header > tabs > tab,
