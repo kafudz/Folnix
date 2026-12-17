@@ -534,6 +534,31 @@ impl MainWindow {
                 menu.popup_easy(event.button(), event.time());
                 return glib::Propagation::Stop;
             }
+            if uri == TRASH_VIEW_PATH {
+                // Right-click menu for the Trash place itself.
+                let menu2 = gtk::Menu::new();
+                let open = menu_item("Open", "");
+                let t = this.clone();
+                open.connect_activate(move |_| t.open_path(Path::new(TRASH_VIEW_PATH), false));
+                menu2.append(&open);
+                let empty = menu_item("Empty Trash", "");
+                let t2 = this.clone();
+                empty.connect_activate(move |_| t2.empty_trash());
+                menu2.append(&empty);
+                menu2.show_all();
+                menu2.popup_easy(event.button(), event.time());
+                return glib::Propagation::Stop;
+            }
+            if uri == XDG_DIRS_PATH {
+                let menu2 = gtk::Menu::new();
+                let open = menu_item("Open", "");
+                let t = this.clone();
+                open.connect_activate(move |_| t.open_path(Path::new(XDG_DIRS_PATH), false));
+                menu2.append(&open);
+                menu2.show_all();
+                menu2.popup_easy(event.button(), event.time());
+                return glib::Propagation::Stop;
+            }
             let Some(target) = bookmarks::uri_to_path(&uri) else {
                 return glib::Propagation::Proceed;
             };

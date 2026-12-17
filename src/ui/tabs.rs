@@ -392,6 +392,27 @@ impl BrowserPage {
             menu.append(&gtk::SeparatorMenuItem::new());
         }
 
+        if in_trash {
+            let restore = menu_item("Restore from Trash", "");
+            let this = self.clone();
+            restore.connect_activate(move |_| {
+                if let Some(main) = this.main_window() {
+                    main.restore_selection();
+                }
+            });
+            menu.append(&restore);
+
+            let empty_trash = menu_item("Empty Trash", "");
+            let this = self.clone();
+            empty_trash.connect_activate(move |_| {
+                if let Some(main) = this.main_window() {
+                    main.empty_trash();
+                }
+            });
+            menu.append(&empty_trash);
+            menu.append(&gtk::SeparatorMenuItem::new());
+        }
+
         let select_all = menu_item("Select All", "Ctrl+A");
         let this = self.clone();
         select_all.connect_activate(move |_| this.select_all());
