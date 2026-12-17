@@ -323,16 +323,21 @@ mod sidebar;
 mod tabs;
 mod window;
 
-use self::{
-    desktop::*, icons::*, launch::*, pane::*, preferences::*, sidebar::*, tabs::BrowserPage,
-};
+use self::{desktop::*, icons::*, launch::*, pane::*, preferences::*, sidebar::*};
+use tabs::{TRASH_VIEW_PATH, XDG_DIRS_PATH};
 
-/// GTK integration-test entry points (tests/gtk_tests.rs). Hidden
-/// from the public API otherwise.
-#[cfg(any(test, feature = "gtk-tests"))]
+/// Test-binary surface (tests/gtk_tests.rs).
 #[doc(hidden)]
-pub fn gtk_dual_pane_test() {
-    tabs::gtk_dual_pane_test_for_tests();
+pub use tabs::BrowserPage;
+
+/// Hidden test surface for the virtual-place builders.
+#[doc(hidden)]
+pub fn xdg_dir_entries_for_tests() -> Vec<crate::model::FileEntry> {
+    tabs::xdg_dir_entries()
+}
+#[doc(hidden)]
+pub fn trash_view_entries_for_tests() -> Vec<crate::model::FileEntry> {
+    tabs::trash_view_entries()
 }
 
 pub fn run(options: CliOptions) -> Result<(), String> {
@@ -433,7 +438,8 @@ struct ClipboardState {
 }
 
 #[derive(Clone)]
-struct AppState {
+#[allow(missing_debug_implementations)]
+pub struct AppState {
     app: gtk::Application,
     config: Rc<RefCell<AppConfig>>,
     bookmarks: Rc<RefCell<Bookmarks>>,
@@ -475,6 +481,31 @@ impl AppState {
             desktop_window: Rc::new(RefCell::new(None)),
             thumbnail_cache: Rc::new(RefCell::new(HashMap::new())),
             ipc_primary: !options.new_instance,
+        }
+    }
+
+    /// Test-support constructor: explicit config dir, no profile
+    /// loading and no env mutation (the old in-library test driver
+    /// set XDG_* env vars, which is exactly what moving the driver
+    /// into the test binary avoids).
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn for_tests(app: gtk::Application, config_dir: PathBuf) -> Self {
+        let mut config = AppConfig::default();
+        config.config_dir = config_dir;
+        Self {
+            app,
+            config: Rc::new(RefCell::new(config)),
+            bookmarks: Rc::new(RefCell::new(Bookmarks::default())),
+            icon_theme: gtk::IconTheme::default().unwrap_or_default(),
+            clipboard: Rc::new(RefCell::new(ClipboardState::default())),
+            internal_drag: Rc::new(Cell::new(false)),
+            windows: Rc::new(RefCell::new(Vec::new())),
+            profile: None,
+            ipc_server: Rc::new(RefCell::new(None)),
+            desktop_window: Rc::new(RefCell::new(None)),
+            thumbnail_cache: Rc::new(RefCell::new(HashMap::new())),
+            ipc_primary: false,
         }
     }
 
@@ -655,7 +686,8 @@ impl AppState {
 }
 
 #[derive(Clone)]
-struct MainWindow {
+#[allow(missing_debug_implementations)]
+pub struct MainWindow {
     state: AppState,
     window: ApplicationWindow,
     /// Both panes: index 0 is the main pane, index 1 the split pane.
@@ -684,6 +716,9 @@ struct MainWindow {
     sidebar: TreeView,
     sidebar_box: GtkBox,
     sidebar_store: ListStore,
+    tree_view: TreeView,
+    tree_store: gtk::TreeStore,
+    tree_loaded: Rc<RefCell<std::collections::HashSet<PathBuf>>>,
     pane: Paned,
     status_bar: GtkBox,
     volume_monitor: gio::VolumeMonitor,
@@ -695,6 +730,12 @@ struct MainWindow {
 }
 
 impl MainWindow {
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn for_tests(state: AppState) -> Self {
+        Self::new(state)
+    }
+
     fn connect_volume_monitor(&self) {
         // Keep this exact monitor instance alive in the window struct:
         // dropping the only reference finalizes it and silently
@@ -746,8 +787,81 @@ impl MainWindow {
     }
 
     /// Every page in every pane, in pane order.
-    fn all_pages(&self) -> Vec<BrowserPage> {
+    pub fn all_pages(&self) -> Vec<BrowserPage> {
         self.panes.iter().flat_map(Pane::snapshot).collect()
+    }
+
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_expand_tree_first_row(&self) {
+        if let Some(iter) = self.tree_store.iter_first() {
+            self.expand_tree_row(&iter);
+        }
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_tree_children(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        if let Some(first) = self.tree_store.iter_first() {
+            if let Some(child) = self.tree_store.iter_children(Some(&first)) {
+                loop {
+                    if let Ok(name) = self.tree_store.value(&child, 1).get::<String>() {
+                        names.push(name);
+                    }
+                    if !self.tree_store.iter_next(&child) {
+                        break;
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    // --- Hidden test surface (tests/gtk_tests.rs) ---
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_pane_len(&self, second: bool) -> usize {
+        self.pane(second).len()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_dual(&self) -> bool {
+        self.dual.get()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_reload(&self) -> Button {
+        self.reload.clone()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_side_pane_toggle(&self) -> gtk::ToggleButton {
+        self.side_pane_toggle.clone()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_sidebar_box(&self) -> GtkBox {
+        self.sidebar_box.clone()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_search_entry(&self) -> SearchEntry {
+        self.search_entry.clone()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_disk_bar(&self) -> gtk::LevelBar {
+        self.disk_bar.clone()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_pane_page(&self, second: bool, index: usize) -> Option<BrowserPage> {
+        self.pane(second).snapshot().into_iter().nth(index)
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_register(&self, state: &AppState) {
+        state.windows.borrow_mut().push(self.clone());
     }
 
     fn apply_config_visibility(&self) {
@@ -756,6 +870,7 @@ impl MainWindow {
         // Hide the whole Places box rather than squeezing the paned handle;
         // a 1px-wide pane stayed on screen and swallowed clicks.
         self.sidebar_box.set_visible(show_side_pane);
+        self.apply_side_pane_mode();
         if show_side_pane {
             self.pane.set_position(config.side_pane_width);
         }

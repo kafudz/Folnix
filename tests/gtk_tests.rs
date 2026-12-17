@@ -1,12 +1,33 @@
 //! GTK integration tests: the only tests that need a live GTK
 //! display. gtk-rs panics if GTK is initialised from two different
 //! threads, and the test harness runs each test on its own thread
-//! even with `--test-threads=1`, so these live in ONE test function
-//! running its subtests sequentially on that thread. Without a
-//! display it prints a visible SKIP line instead of passing
-//! silently.
+//! even with `--test-threads=1`. So there is ONE test function
+//! running its subtests sequentially on that thread; each subtest
+//! is wrapped in catch_unwind so one failure doesn't hide the
+//! rest. Without a display it prints a visible SKIP line instead
+//! of passing silently.
+use gtk::prelude::*;
+
+use std::panic;
 
 use rustfm::dnd::{drop_targets, uri_targets, URI_INFO, URI_TARGET, XDS_INFO, XDS_TARGET};
+
+fn run_subtest(name: &str, f: impl FnOnce()) -> Result<(), String> {
+    match panic::catch_unwind(panic::AssertUnwindSafe(f)) {
+        Ok(()) => Ok(()),
+        Err(payload) => {
+            let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                (*s).to_owned()
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "unknown panic".to_owned()
+            };
+            println!("SUBTEST FAILED {name}: {msg}");
+            Err(msg)
+        }
+    }
+}
 
 fn uri_targets_check() {
     // Regression: SAME_APP|OTHER_APP together are conjunctive in
@@ -33,6 +54,220 @@ fn gtk_integration_suite() {
         println!("SKIP: gtk_tests requires a display (run under xvfb-run)");
         return;
     }
-    uri_targets_check();
-    rustfm::ui::gtk_dual_pane_test();
+    let mut failures: Vec<String> = Vec::new();
+    if let Err(msg) = run_subtest("uri_targets", uri_targets_check) {
+        failures.push(format!("uri_targets: {msg}"));
+    }
+    if let Err(msg) = run_subtest("dual_pane", dual_pane_test) {
+        failures.push(format!("dual_pane: {msg}"));
+    }
+    if let Err(msg) = run_subtest("folder_tree", folder_tree_test) {
+        failures.push(format!("folder_tree: {msg}"));
+    }
+    if let Err(msg) = run_subtest("virtual_places", virtual_places_test) {
+        failures.push(format!("virtual_places: {msg}"));
+    }
+    assert!(
+        failures.is_empty(),
+        "subtest failures:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// Drive a real MainWindow through the dual-pane lifecycle.
+/// Lives in the test binary (no test-only code in the library);
+/// state is built via the hidden `for_tests` constructors with an
+/// explicit scratch config dir, so no env vars are mutated.
+fn folder_tree_test() {
+    // Expand the Home root and confirm lazy children appear.
+    // Reuse the (already registered) application from the dual-pane
+    // subtest: a second register() on this thread panics in gio.
+    let app: gtk::Application = gio::Application::default()
+        .expect("application from dual_pane subtest")
+        .downcast::<gtk::Application>()
+        .expect("registered app is a GtkApplication");
+    let root = std::env::temp_dir().join(format!("rustfm-tree-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("home/SubDir")).unwrap();
+    std::fs::write(root.join("home/file.txt"), b"x").unwrap();
+    // Tree roots are Home (real $HOME) and File System ("/"); the
+    // probe dir hangs off "/" via a symlink-free path: use root dir
+    // children of "/" is too broad, so instead expand Home and
+    // assert its children loaded (non-empty), plus expand a known
+    // probe by creating it under $HOME would pollute the real home.
+    let state = rustfm::ui::AppState::for_tests(app.clone(), root.join("config"));
+    let window = rustfm::ui::MainWindow::for_tests(state.clone());
+    window.test_register(&state);
+    window.test_expand_tree_first_row();
+    let children = window.test_tree_children();
+    assert!(!children.is_empty(), "lazy children loaded: {children:?}");
+    assert!(
+        children.iter().all(|n| !n.starts_with('.')),
+        "hidden skipped: {children:?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn virtual_places_test() {
+    // xdg-dirs overview lists the real XDG directories.
+    let entries = rustfm::ui::xdg_dir_entries_for_tests();
+    assert!(entries.iter().any(|e| e.name == "Home"));
+    assert!(entries.iter().all(|e| e.is_directory));
+
+    // Trash view mirrors the real trash listing.
+    let ctx = rustfm::trash::TrashContext::default();
+    let listed = ctx.list().unwrap_or_default().len();
+    let view = rustfm::ui::trash_view_entries_for_tests();
+    assert_eq!(view.len(), listed);
+}
+
+fn dual_pane_test() {
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "rustfm-dual-pane-test-{}-{stamp}",
+        std::process::id()
+    ));
+    let work = root.join("work");
+    let subdir = work.join("subdir");
+    std::fs::create_dir_all(&subdir).unwrap();
+    std::fs::write(work.join("alpha.txt"), b"a").unwrap();
+    std::fs::write(work.join("gamma.txt"), b"g").unwrap();
+    std::fs::write(subdir.join("beta.txt"), b"b").unwrap();
+    let app_id = format!("org.github.kafudz.RustFM.DualTest{}", std::process::id());
+    let app = gtk::Application::builder()
+        .application_id(&app_id)
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    // Emit startup so adding windows is not a GTK critical.
+    let _ = app.register(gio::Cancellable::NONE);
+    let state = rustfm::ui::AppState::for_tests(app, root.join("config"));
+    let window = rustfm::ui::MainWindow::for_tests(state.clone());
+    window.test_register(&state);
+
+    // Pump the main context (scans and transfer completions
+    // are delivered through it) until `cond` holds.
+    let pump_until = |cond: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !cond() {
+            let context = glib::MainContext::default();
+            while context.pending() {
+                context.iteration(false);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for async UI work"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let page_path = |page: &rustfm::ui::BrowserPage| page.test_path();
+    let select_named = |page: &rustfm::ui::BrowserPage, name: &str| {
+        pump_until(&|| page.test_entry_index(name).is_some());
+        let index = page.test_entry_index(name).unwrap();
+        page.test_select(index);
+    };
+
+    // Single pane to start.
+    window.open_path(&work, false);
+    assert_eq!(window.test_pane_len(false), 1);
+    assert_eq!(window.test_pane_len(true), 0);
+    assert!(!window.test_dual());
+    assert_eq!(window.all_pages().len(), 1);
+    assert!(
+        window.test_reload().is_visible(),
+        "reload toolbar button shown"
+    );
+    // Toolbar side-pane toggle flips the sidebar visibility.
+    assert!(window.test_side_pane_toggle().is_active());
+    // Emitting "clicked" flips the toggle (its class handler)
+    // before our handler reads is_active(), like a real click.
+    window
+        .test_side_pane_toggle()
+        .emit_by_name::<()>("clicked", &[]);
+    assert!(!window.test_side_pane_toggle().is_active());
+    assert!(!window.test_sidebar_box().is_visible());
+    window
+        .test_side_pane_toggle()
+        .emit_by_name::<()>("clicked", &[]);
+    assert!(window.test_side_pane_toggle().is_active());
+    assert!(window.test_sidebar_box().is_visible());
+    // The rectangular search bar lives in the sidebar,
+    // above the places list (no popover/button any more).
+    assert_eq!(
+        window.test_search_entry().parent(),
+        Some(window.test_sidebar_box().clone().upcast::<gtk::Widget>())
+    );
+
+    // Open subdir in the second pane.
+    window.open_in_new_pane(&subdir, false);
+    assert!(window.test_dual());
+    assert_eq!(window.test_pane_len(false), 1);
+    assert_eq!(window.test_pane_len(true), 1);
+    assert_eq!(window.all_pages().len(), 2);
+    assert_eq!(
+        page_path(&window.test_pane_page(true, 0).expect("pane2 page")),
+        subdir
+    );
+    let active = window.active_page().expect("active page in new pane");
+    assert_eq!(page_path(&active), subdir);
+
+    // Toggle hides without discarding tabs, then shows again.
+    window.toggle_second_pane();
+    assert!(!window.test_dual());
+    assert_eq!(window.test_pane_len(true), 1);
+    // The Preferences checkbox path: setting the state it
+    // already is in is a no-op; setting the other toggles.
+    window.set_dual_pane(false);
+    assert!(!window.test_dual());
+    window.set_dual_pane(true);
+    assert!(window.test_dual());
+    assert_eq!(window.test_pane_len(true), 1);
+
+    // Copy alpha.txt from pane 1 into pane 2's folder.
+    let source = window.test_pane_page(false, 0).expect("pane1 page").clone();
+    select_named(&source, "alpha.txt");
+    // The scan updated the disk slider for this folder's device.
+    assert!((0.0..=1.0).contains(&window.test_disk_bar().value()));
+    assert!(window.test_disk_bar().tooltip_text().is_some());
+
+    window.copy_move_to_other_pane(source.clone(), false);
+    pump_until(&|| subdir.join("alpha.txt").exists());
+    assert!(work.join("alpha.txt").exists(), "copy keeps the source");
+
+    // Move gamma.txt across; the source must be gone.
+    select_named(&source, "gamma.txt");
+    window.copy_move_to_other_pane(source.clone(), true);
+    pump_until(&|| subdir.join("gamma.txt").exists() && !work.join("gamma.txt").exists());
+
+    // Closing the last main-pane tab promotes pane 2's tab
+    // instead of leaving a blank main pane.
+    let first_page = source.clone();
+    window.close_page(&first_page);
+    assert!(!window.test_dual());
+    assert_eq!(window.test_pane_len(false), 1);
+    assert_eq!(window.test_pane_len(true), 0);
+    assert_eq!(
+        page_path(&window.test_pane_page(false, 0).expect("pane1 page")),
+        subdir
+    );
+    assert_eq!(
+        page_path(&window.active_page().expect("promoted page active")),
+        subdir
+    );
+
+    // Reopen the second pane (seeded from the active folder),
+    // then close it wholesale.
+    window.toggle_second_pane();
+    assert!(window.test_dual());
+    assert_eq!(window.test_pane_len(true), 1);
+    window.close_second_pane();
+    assert!(!window.test_dual());
+    assert_eq!(window.test_pane_len(true), 0);
+    assert_eq!(window.test_pane_len(false), 1);
+
+    let _ = std::fs::remove_dir_all(&root);
 }

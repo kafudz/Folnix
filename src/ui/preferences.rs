@@ -46,6 +46,18 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
             .map(|window| window.dual.get())
             .unwrap_or(false),
     );
+    // Side pane content: places list or folder tree (the tree loads
+    // lazily as rows expand).
+    let pane_heading = Label::new(Some("Side Pane"));
+    pane_heading.set_halign(Align::Start);
+    pane_heading.style_context().add_class("dim-label");
+    let pane_places = gtk::RadioButton::with_label("Places");
+    let pane_tree = gtk::RadioButton::with_label_from_widget(&pane_places, "Folder Tree");
+    pane_places.set_active(config.side_pane_mode != SidePaneMode::DirectoryTree);
+    pane_tree.set_active(config.side_pane_mode == SidePaneMode::DirectoryTree);
+    content.add(&pane_places);
+    content.add(&pane_tree);
+
     let show_tabs = gtk::CheckButton::with_label("Always show tab bar");
     show_tabs.set_active(config.show_tabs);
     for button in [
@@ -62,6 +74,9 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
     ] {
         content.add(button);
     }
+    content.add(&pane_heading);
+    content.add(&pane_places);
+    content.add(&pane_tree);
     // View mode: default for new tabs and applied to open pages on Close.
     content.add(&gtk::Separator::new(Orientation::Horizontal));
     let view_heading = Label::new(Some("View Mode"));
@@ -163,6 +178,11 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
     config.show_location_bar = show_location.is_active();
     config.show_statusbar = show_status.is_active();
     config.show_tabs = show_tabs.is_active();
+    config.side_pane_mode = if pane_tree.is_active() {
+        SidePaneMode::DirectoryTree
+    } else {
+        SidePaneMode::Places
+    };
     config.terminal_command = terminal_entry.text().trim().to_owned();
     let view_mode = selected_view_mode(&view_radios);
     config.view_mode = view_mode;

@@ -147,6 +147,86 @@ impl MainWindow {
         self.load_sidebar();
     }
 
+    /// (Re)build the folder-tree roots: Home and File System, collapsed.
+    /// Children load lazily on expand (see `expand_tree_row`).
+    pub(super) fn load_tree_roots(&self) {
+        self.tree_store.clear();
+        self.tree_loaded.borrow_mut().clear();
+        let home = home_dir();
+        self.append_tree_row(None, "Home", &home, "user-home");
+        self.append_tree_row(None, "File System", Path::new("/"), "drive-harddisk");
+    }
+
+    fn append_tree_row(
+        &self,
+        parent: Option<&gtk::TreeIter>,
+        label: &str,
+        path: &Path,
+        icon_name: &str,
+    ) -> Option<gtk::TreeIter> {
+        let icon = load_theme_icon(&self.state.icon_theme, icon_name, SIDEBAR_ICON_PX)
+            .or_else(|| load_theme_icon(&self.state.icon_theme, "folder", SIDEBAR_ICON_PX))
+            .unwrap_or_else(|| blank_pixbuf(SIDEBAR_ICON_PX));
+        let uri = bookmarks::path_to_uri(path);
+        let iter = self.tree_store.append(parent);
+        self.tree_store
+            .set(&iter, &[(0, &icon), (1, &label), (2, &uri)]);
+        Some(iter)
+    }
+
+    pub(super) fn tree_row_path(&self, iter: &gtk::TreeIter) -> Option<PathBuf> {
+        let uri = self.tree_store.value(iter, 2).get::<String>().ok()?;
+        bookmarks::uri_to_path(&uri)
+    }
+
+    /// Load a tree row's directory children once (sorted by name,
+    /// directories first to match the file view's default sort).
+    /// Hidden entries are skipped, matching the places sidebar.
+    pub(super) fn expand_tree_row(&self, iter: &gtk::TreeIter) {
+        let Some(path) = self.tree_row_path(iter) else {
+            return;
+        };
+        if !self.tree_loaded.borrow_mut().insert(path.clone()) {
+            return;
+        }
+        let Ok(read_dir) = fs::read_dir(&path) else {
+            return;
+        };
+        let mut children: Vec<(String, PathBuf, bool, &'static str)> = Vec::new();
+        for entry in read_dir.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let child = entry.path();
+            let is_dir = entry
+                .file_type()
+                .map(|t| t.is_dir() || child.is_dir())
+                .unwrap_or(false);
+            let icon = if is_dir { "folder" } else { "text-x-generic" };
+            children.push((name.to_string_lossy().into_owned(), child, is_dir, icon));
+        }
+        children.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+        });
+        for (name, child, _is_dir, icon) in &children {
+            let _ = self.append_tree_row(Some(iter), name, child, icon);
+        }
+    }
+
+    /// Apply the configured side-pane mode: show the tree or the
+    /// places list (the search entry and box visibility are handled
+    /// by apply_config_visibility).
+    pub(super) fn apply_side_pane_mode(&self) {
+        let tree = self.state.config.borrow().side_pane_mode == SidePaneMode::DirectoryTree;
+        self.tree_view.set_visible(tree);
+        self.sidebar.set_visible(!tree);
+        if tree && self.tree_store.iter_first().is_none() {
+            self.load_tree_roots();
+        }
+    }
+
     /// Mount a volume, then open it. VolumeMonitor signals also refresh the
     /// sidebar; rebuilding here covers backends that don't emit them.
     pub(super) fn mount_volume(&self, volume: gio::Volume) {
@@ -288,11 +368,12 @@ impl MainWindow {
         // colour; remember the colour so a theme switch can be noticed.
         set_sidebar_icon_color(widget_foreground(&self.sidebar));
         let home = home_dir();
-        add_place(
+        // Home opens the XDG directories overview in the main pane.
+        add_place_uri(
             &self.sidebar_store,
             &self.state.icon_theme,
             "Home",
-            &home,
+            XDG_DIRS_PATH,
             "user-home",
         );
         for (label, subdir, icon) in [
@@ -441,11 +522,12 @@ impl MainWindow {
             } else {
                 "user-trash"
             };
-            add_place(
+            // Trash opens the trash:// view in the main pane.
+            add_place_uri(
                 &self.sidebar_store,
                 &self.state.icon_theme,
                 "Trash",
-                &trash_path,
+                TRASH_VIEW_PATH,
                 icon,
             );
         }
@@ -472,7 +554,14 @@ impl MainWindow {
         let Some(page) = self.active_page() else {
             return;
         };
-        let uri = bookmarks::path_to_uri(&page.path.borrow());
+        let page_path = page.path.borrow().clone();
+        let uri = if page_path.as_path() == Path::new(XDG_DIRS_PATH) {
+            XDG_DIRS_PATH.to_owned()
+        } else if page_path.as_path() == Path::new(TRASH_VIEW_PATH) {
+            TRASH_VIEW_PATH.to_owned()
+        } else {
+            bookmarks::path_to_uri(&page_path)
+        };
         let count = self.sidebar_store.iter_n_children(None);
         for index in 0..count.max(0) {
             let Some(iter) = self.sidebar_store.iter_nth_child(None, index) else {

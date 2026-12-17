@@ -1,6 +1,6 @@
 [package]
 name = "rustfm"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 rust-version = "1.88"
 description = "Fast, memory-safe file manager written in Rust"
@@ -14,10 +14,9 @@ path = "src/lib.rs"
 name = "rustfm"
 path = "src/main.rs"
 
-# Enables the (hidden) hook used by tests/gtk_tests.rs; off in
-# normal builds so test-only code never ships.
-[features]
-gtk-tests = []
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dependencies]
 gtk = { version = "0.18", features = ["v3_24"] }
@@ -33,5 +32,8 @@ unsafe_code = "forbid"
 [lints.clippy]
 all = "warn"
 
+
 [dev-dependencies]
-rustfm = { path = ".", features = ["gtk-tests"] }
+gtk = { version = "0.18", features = ["v3_24"] }
+gio = "0.18"
+glib = "0.18"

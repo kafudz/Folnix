@@ -469,25 +469,11 @@ pub fn rename_path(source: &Path, destination: &Path) -> io::Result<()> {
 pub(crate) fn chmod_dir_owner_writable(dir: &Path) -> Option<u32> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let mut options = fs::OpenOptions::new();
-    options.read(true).custom_flags(libc_flags_o_nofollow());
+    options.read(true).custom_flags(libc::O_NOFOLLOW);
     let file = options.open(dir).ok()?;
     let original = file.metadata().ok()?.permissions().mode() & 0o7777;
     let _ = file.set_permissions(fs::Permissions::from_mode(0o700));
     Some(original)
-}
-
-/// libc O_NOFOLLOW value on Linux (40); 0x200 on macOS/BSD. Only the
-/// value matters for the custom_flags call; on non-Unix this is dead.
-#[cfg(unix)]
-fn libc_flags_o_nofollow() -> i32 {
-    #[cfg(target_os = "linux")]
-    {
-        0o400000
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        0x200
-    }
 }
 
 /// Restore a mode previously returned by [`chmod_dir_owner_writable`],
@@ -496,7 +482,7 @@ fn libc_flags_o_nofollow() -> i32 {
 pub(crate) fn restore_dir_mode(dir: &Path, mode: u32) {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let mut options = fs::OpenOptions::new();
-    options.read(true).custom_flags(libc_flags_o_nofollow());
+    options.read(true).custom_flags(libc::O_NOFOLLOW);
     if let Ok(file) = options.open(dir) {
         let _ = file.set_permissions(fs::Permissions::from_mode(mode));
     }

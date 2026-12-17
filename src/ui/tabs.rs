@@ -2,9 +2,8 @@
 
 use super::*;
 
-/// Test-only re-export for the GTK integration binary.
-#[cfg(any(test, feature = "gtk-tests"))]
-pub(in crate::ui) use navigation::gtk_dual_pane_test_for_tests;
+/// Virtual-place constants/helpers shared with the sidebar.
+pub(super) use navigation::{trash_view_entries, xdg_dir_entries, TRASH_VIEW_PATH, XDG_DIRS_PATH};
 
 mod dnd;
 mod fileops;
@@ -13,14 +12,15 @@ mod view;
 mod watching;
 
 #[derive(Clone)]
-pub(super) struct DropHover {
+pub(crate) struct DropHover {
     pub(super) is_icon_view: bool,
     pub(super) tree_path: TreePath,
     pub(super) selected_by_us: bool,
 }
 
 #[derive(Clone)]
-pub(super) struct BrowserPage {
+#[allow(missing_debug_implementations)] // GTK widgets are not Debug; same pattern as MainWindow/Pane
+pub struct BrowserPage {
     pub(super) state: AppState,
     pub(super) window: ApplicationWindow,
     pub(super) root: GtkBox,
@@ -290,6 +290,27 @@ impl BrowserPage {
             .connect_button_press_event(move |view, event| this.on_button_press(view, event));
 
         self.setup_drag_and_drop();
+    }
+
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_path(&self) -> PathBuf {
+        self.path.borrow().clone()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_entry_index(&self, name: &str) -> Option<usize> {
+        self.entries
+            .borrow()
+            .iter()
+            .position(|entry| entry.path.file_name().is_some_and(|n| n == name))
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_select(&self, index: usize) {
+        let tree_path = gtk::TreePath::from_indicesv(&[index as i32]);
+        self.icon_view.select_path(&tree_path);
+        self.list_view.selection().select_path(&tree_path);
     }
 
     pub(super) fn main_window(&self) -> Option<MainWindow> {
@@ -725,6 +746,11 @@ impl BrowserPage {
         let Some(entry) = self.entry_at(tree_path) else {
             return;
         };
+        if self.path.borrow().as_path() == Path::new(TRASH_VIEW_PATH) {
+            // Trash payloads are never opened directly; use Restore.
+            self.set_status("Restore the item to open it");
+            return;
+        }
         if entry.is_directory {
             self.navigate_to(entry.path.clone(), true);
         } else {
@@ -740,7 +766,8 @@ impl BrowserPage {
     /// Folder a drop at (`x`, `y`) lands in: the folder under the pointer,
     /// or the open folder when dropped over a file / empty space.
     pub(super) fn in_trash(&self) -> bool {
-        TrashContext::default().is_files_dir(&self.path.borrow())
+        self.path.borrow().as_path() == Path::new(TRASH_VIEW_PATH)
+            || TrashContext::default().is_files_dir(&self.path.borrow())
     }
 
     pub(super) fn selected_paths(&self) -> Vec<PathBuf> {

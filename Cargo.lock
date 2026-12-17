@@ -855,12 +855,14 @@ dependencies = [
 
 [[package]]
 name = "rustfm"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-channel",
  "flate2",
+ "gio",
+ "glib",
  "gtk",
- "rustfm",
+ "libc",
  "sevenz-rust",
  "tar",
  "zip",

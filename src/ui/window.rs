@@ -36,11 +36,6 @@ impl MainWindow {
         location.set_hexpand(true);
         header.set_custom_title(Some(&location));
 
-        let menu_button = toolbar_button("open-menu-symbolic", "Menu");
-        // Hamburger lives at the right end of the header bar, past
-        // the address bar (pack_end, not the left button cluster).
-        header.pack_end(&menu_button);
-
         let back = toolbar_button("go-previous-symbolic", "Back (Alt+Left)");
         let forward = toolbar_button("go-next-symbolic", "Forward (Alt+Right)");
         let up = toolbar_button("go-up-symbolic", "Up (Alt+Up)");
@@ -64,6 +59,11 @@ impl MainWindow {
         side_pane_toggle
             .set_active(config.show_side_pane && config.side_pane_mode != SidePaneMode::None);
         header.pack_start(&side_pane_toggle);
+
+        // Hamburger sits in the left cluster, immediately left of
+        // the address bar (packed last among the start widgets).
+        let menu_button = toolbar_button("open-menu-symbolic", "Menu");
+        header.pack_start(&menu_button);
 
         // Rectangular search bar at the top of the sidebar, above
         // the places list (Home first); packed into sidebar_box below.
@@ -106,6 +106,32 @@ impl MainWindow {
         gtk::prelude::CellLayoutExt::add_attribute(&sidebar_column, &sidebar_text, "text", 1);
         sidebar.append_column(&sidebar_column);
 
+        // Folder-tree sidebar (Preferences: directory-tree mode):
+        // same columns/store shape, lazily expanded by row_activated
+        // / test-expand in sidebar.rs.
+        let tree_store = gtk::TreeStore::new(&[
+            gdk_pixbuf::Pixbuf::static_type(),
+            glib::Type::STRING,
+            glib::Type::STRING,
+        ]);
+        let tree_view = TreeView::with_model(&tree_store);
+        tree_view.set_headers_visible(false);
+        tree_view.set_enable_search(false);
+        tree_view.set_activate_on_single_click(true);
+        tree_view.set_hover_selection(false);
+        tree_view.set_can_focus(true);
+        let tree_column = TreeViewColumn::new();
+        let tree_icon = CellRendererPixbuf::new();
+        gtk::prelude::CellLayoutExt::pack_start(&tree_column, &tree_icon, false);
+        gtk::prelude::CellLayoutExt::add_attribute(&tree_column, &tree_icon, "pixbuf", 0);
+        let tree_text = CellRendererText::new();
+        tree_text.set_ellipsize(pango::EllipsizeMode::End);
+        gtk::prelude::CellLayoutExt::pack_start(&tree_column, &tree_text, true);
+        gtk::prelude::CellLayoutExt::add_attribute(&tree_column, &tree_text, "text", 1);
+        tree_view.append_column(&tree_column);
+        tree_view.set_visible(config.side_pane_mode == SidePaneMode::DirectoryTree);
+        sidebar.set_visible(config.side_pane_mode != SidePaneMode::DirectoryTree);
+
         let sidebar_scroll =
             ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         sidebar_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
@@ -114,7 +140,11 @@ impl MainWindow {
         // wheel / touchpad / arrow keys keep working regardless).
         sidebar_scroll.set_overlay_scrolling(true);
         sidebar_scroll.set_shadow_type(ShadowType::None);
-        sidebar_scroll.add(&sidebar);
+        // One child per scrolled window: stack places + tree in a box.
+        let sidebar_stack = GtkBox::new(Orientation::Vertical, 0);
+        sidebar_stack.pack_start(&sidebar, true, true, 0);
+        sidebar_stack.pack_start(&tree_view, true, true, 0);
+        sidebar_scroll.add(&sidebar_stack);
         let sidebar_box = GtkBox::new(Orientation::Vertical, 0);
         // Name the box (not the treeview) so the background spans the full
         // height even when the treeview is shorter than the pane.
@@ -246,6 +276,9 @@ impl MainWindow {
             sidebar,
             sidebar_box,
             sidebar_store,
+            tree_view,
+            tree_store,
+            tree_loaded: Rc::new(RefCell::new(std::collections::HashSet::new())),
             pane,
             status_bar,
             volume_monitor: gio::VolumeMonitor::get(),
@@ -258,6 +291,7 @@ impl MainWindow {
 
         main_window.connect_signals();
         main_window.load_sidebar();
+        main_window.load_tree_roots();
         main_window.window.show_all();
         // show_all() unhides every descendant; the transfer bar and the
         // second pane must start (and stay) hidden until requested.
@@ -406,6 +440,29 @@ impl MainWindow {
     fn connect_sidebar_signals(&self) {
         // The icons are recoloured to the theme's text colour; rebuild the
         // list when a theme or light/dark switch changes that colour.
+        // Folder tree: expand lazily on first open; activate navigates.
+        let this = self.clone();
+        self.tree_view
+            .connect_test_expand_row(move |_view, iter, _path| {
+                this.expand_tree_row(iter);
+                glib::Propagation::Proceed
+            });
+        let this = self.clone();
+        self.tree_view.connect_row_activated(move |view, path, _| {
+            let model = match view.model() {
+                Some(model) => model,
+                None => return,
+            };
+            let Some(iter) = model.iter(path) else { return };
+            if let Some(target) = this.tree_row_path(&iter) {
+                if target.is_dir() {
+                    if let Some(page) = this.active_page() {
+                        page.navigate_to(target, true);
+                    }
+                }
+            }
+        });
+
         let this = self.clone();
         self.sidebar.connect_style_updated(move |view| {
             if !sidebar_icon_color_is_current(&widget_foreground(view)) {
@@ -427,7 +484,9 @@ impl MainWindow {
                 }
                 return;
             }
-            if let Some(path) = bookmarks::uri_to_path(&uri) {
+            if uri == XDG_DIRS_PATH || uri == TRASH_VIEW_PATH {
+                this.open_path(Path::new(&uri), false);
+            } else if let Some(path) = bookmarks::uri_to_path(&uri) {
                 if let Some(page) = this.active_page() {
                     page.navigate_to(path, true);
                 }

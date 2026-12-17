@@ -63,9 +63,104 @@ pub(super) fn collapse_after_close(closed_pane: usize, remaining: [usize; 2]) ->
     }
 }
 
+/// Virtual location showing the XDG user directories as tiles in
+/// the main pane (opened by the sidebar's Home place). Entries are
+/// real directories, so activation navigates normally.
+pub(in crate::ui) const XDG_DIRS_PATH: &str = "xdg-dirs://";
+
+/// Virtual location showing trashed items in the main pane (opened
+/// by the sidebar's Trash place). Entries carry their real trash
+/// payload paths, so restore/delete work unchanged.
+pub(in crate::ui) const TRASH_VIEW_PATH: &str = "trash://";
+
+pub(in crate::ui) fn is_virtual_path(path: &Path) -> bool {
+    path == Path::new(XDG_DIRS_PATH) || path == Path::new(TRASH_VIEW_PATH)
+}
+
+fn virtual_entry(path: PathBuf, name: &str, is_directory: bool) -> FileEntry {
+    FileEntry {
+        path,
+        name: name.into(),
+        kind: if is_directory {
+            EntryKind::Directory
+        } else {
+            EntryKind::File
+        },
+        is_directory,
+        is_hidden: false,
+        size: 0,
+        modified: None,
+        readonly: false,
+    }
+}
+
+/// Entries for the xdg-dirs overview: existing XDG user directories
+/// (same resolution the sidebar uses), plus Home itself.
+pub(in crate::ui) fn xdg_dir_entries() -> Vec<FileEntry> {
+    let home = home_dir();
+    let mut entries = vec![virtual_entry(home.clone(), "Home", true)];
+    for (label, subdir) in [
+        ("Desktop", "Desktop"),
+        ("Documents", "Documents"),
+        ("Downloads", "Downloads"),
+        ("Music", "Music"),
+        ("Pictures", "Pictures"),
+        ("Videos", "Videos"),
+        ("Public", "Public"),
+        ("Templates", "Templates"),
+    ] {
+        let path = std::env::var_os(format!("XDG_{}", subdir.to_uppercase()))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(subdir));
+        if path.exists() {
+            entries.push(virtual_entry(path, label, true));
+        }
+    }
+    entries
+}
+
+/// Entries for the trash view: real trash payloads (so context-menu
+/// restore/delete operate on them directly), named by original.
+/// Duplicate display names are disambiguated with a trash-name suffix.
+pub(in crate::ui) fn trash_view_entries() -> Vec<FileEntry> {
+    let context = TrashContext::default();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    context
+        .list()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|entry| {
+            let base = entry
+                .original
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| entry.name.to_string_lossy().into_owned());
+            let name = if seen.insert(base.clone()) {
+                base
+            } else {
+                format!("{} ({})", base, entry.name.to_string_lossy())
+            };
+            let mut file_entry = virtual_entry(entry.trash_path, &name, entry.is_directory);
+            file_entry.size = entry.size;
+            file_entry
+        })
+        .collect()
+}
+
 impl BrowserPage {
     pub(crate) fn navigate_to(&self, target: PathBuf, record_history: bool) {
+        // Virtual places must be recognised before resolving (they
+        // are relative-looking and would be joined onto the cwd).
+        if is_virtual_path(&target) {
+            self.navigate_virtual(target, record_history);
+            return;
+        }
         let target = resolve_path_for(&self.path.borrow(), &target);
+        if is_virtual_path(&target) {
+            self.navigate_virtual(target, record_history);
+            return;
+        }
         let metadata = match fs::metadata(&target) {
             Ok(metadata) => metadata,
             Err(error) => {
@@ -115,7 +210,53 @@ impl BrowserPage {
         self.load_directory(target, generation);
     }
 
+    /// Load a virtual place (xdg-dirs:// or trash://): build its
+    /// entries synchronously; no watcher (trash reloads on change
+    /// via the normal reload paths).
+    fn load_virtual(&self, directory: &Path, extra: Option<String>) {
+        let entries = if directory == Path::new(TRASH_VIEW_PATH) {
+            trash_view_entries()
+        } else {
+            xdg_dir_entries()
+        };
+        let count = entries.len();
+        self.apply_entries(entries, extra);
+        if count == 0 {
+            self.set_status("Empty folder");
+        }
+    }
+
+    fn navigate_virtual(&self, target: PathBuf, record_history: bool) {
+        self.cancel_scan();
+        let generation = self.generation.get().wrapping_add(1);
+        self.generation.set(generation);
+        *self.path.borrow_mut() = target.clone();
+        self.search_mode.set(false);
+        self.search_pattern.borrow_mut().take();
+        *self.status_extra.borrow_mut() = None;
+        if self.is_active.get() {
+            self.sync_location();
+            self.update_disk_space();
+            if let Some(main) = self.main_window() {
+                main.sync_sidebar_selection();
+                main.update_navigation_buttons();
+            }
+        }
+        if record_history {
+            let mut history = self.history.borrow_mut();
+            let mut index = self.history_index.get();
+            history_push(&mut history, &mut index, target.clone());
+            self.history_index.set(index);
+        }
+        self.update_title();
+        self.load_virtual(&target, None);
+    }
+
     pub(crate) fn load_directory(&self, directory: PathBuf, generation: u64) {
+        if is_virtual_path(&directory) {
+            self.load_virtual(&directory, None);
+            return;
+        }
         self.clear_models();
         self.set_status("Loading…");
         self.watch_directory(&directory);
@@ -262,6 +403,12 @@ impl BrowserPage {
     }
 
     pub(crate) fn go_up(&self) {
+        if is_virtual_path(&self.path.borrow()) {
+            if self.path.borrow().as_path() != Path::new(XDG_DIRS_PATH) {
+                self.navigate_to(PathBuf::from(XDG_DIRS_PATH), true);
+            }
+            return;
+        }
         let parent = self.path.borrow().parent().map(Path::to_path_buf);
         if let Some(parent) = parent {
             self.navigate_to(parent, true);
@@ -278,7 +425,7 @@ pub(crate) fn token2_cancelled(page: &BrowserPage) -> bool {
 }
 
 impl MainWindow {
-    pub(crate) fn active_page(&self) -> Option<BrowserPage> {
+    pub fn active_page(&self) -> Option<BrowserPage> {
         if self.active_second.get() {
             if let Some(page) = self.panes[1].current_page() {
                 return Some(page);
@@ -289,7 +436,7 @@ impl MainWindow {
 
     /// Open `path` in the other pane, enabling the dual-pane view if it
     /// was hidden. Called from the "Open in New Pane" context menus.
-    pub(crate) fn open_in_new_pane(&self, path: &Path, from_second: bool) {
+    pub fn open_in_new_pane(&self, path: &Path, from_second: bool) {
         if !self.dual.get() {
             self.show_second_pane();
         }
@@ -334,7 +481,7 @@ impl MainWindow {
 
     /// Close the second pane and all of its tabs, returning to a single
     /// pane. Exposed by the pane close button and context menu.
-    pub(crate) fn close_second_pane(&self) {
+    pub fn close_second_pane(&self) {
         loop {
             let page = self.panes[1].pages.borrow().last().cloned();
             let Some(page) = page else { break };
@@ -347,7 +494,7 @@ impl MainWindow {
 
     /// Toggle dual-pane visibility from the main menu. Opening the
     /// second pane seeds it with a tab on the active folder.
-    pub(crate) fn toggle_second_pane(&self) {
+    pub fn toggle_second_pane(&self) {
         if self.dual.get() {
             self.hide_second_pane();
             return;
@@ -373,7 +520,7 @@ impl MainWindow {
     /// other pane's current folder. Backs the context-menu
     /// "Copy/Move to Other Pane" actions; drag-and-drop between panes
     /// goes through the usual drop handling instead.
-    pub(crate) fn copy_move_to_other_pane(&self, source: BrowserPage, cut: bool) {
+    pub fn copy_move_to_other_pane(&self, source: BrowserPage, cut: bool) {
         if !self.dual.get() {
             return;
         }
@@ -397,13 +544,21 @@ impl MainWindow {
 
     /// Idempotent dual-pane setter for the Preferences checkbox,
     /// which applies one value to every open window.
-    pub(crate) fn set_dual_pane(&self, enabled: bool) {
+    pub fn set_dual_pane(&self, enabled: bool) {
         if enabled != self.dual.get() {
             self.toggle_second_pane();
         }
     }
 
-    pub(crate) fn open_path(&self, path: &Path, new_tab: bool) {
+    pub fn open_path(&self, path: &Path, new_tab: bool) {
+        if is_virtual_path(path) {
+            if new_tab || self.active_page().is_none() {
+                self.add_tab_to(path.to_path_buf(), false);
+            } else if let Some(page) = self.active_page() {
+                page.navigate_to(path.to_path_buf(), true);
+            }
+            return;
+        }
         let path = resolve_path(path);
         match fs::metadata(&path) {
             Ok(metadata) if metadata.is_dir() => {
@@ -474,7 +629,7 @@ impl MainWindow {
         self.on_page_switch_pane(second);
     }
 
-    pub(crate) fn close_page(&self, page: &BrowserPage) {
+    pub fn close_page(&self, page: &BrowserPage) {
         let Some(pane_index) = self.pane_index_of(&page.root) else {
             return;
         };
@@ -574,193 +729,6 @@ impl MainWindow {
         self.back.set_sensitive(back);
         self.forward.set_sensitive(forward);
         self.up.set_sensitive(up);
-    }
-}
-
-/// Drive a real MainWindow through the dual-pane lifecycle.
-/// Called from tests/gtk_tests.rs, which owns GTK initialisation
-/// on the test thread (gtk-rs panics on init from two threads).
-#[cfg(any(test, feature = "gtk-tests"))]
-pub(in crate::ui) fn gtk_dual_pane_test_for_tests() {
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-    // Redirect config/data/home into a scratch tree: constructing
-    // AppState loads (and writes defaults for) the profile config.
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "rustfm-dual-pane-test-{}-{stamp}",
-        std::process::id()
-    ));
-    let work = root.join("work");
-    let subdir = work.join("subdir");
-    fs::create_dir_all(&subdir).unwrap();
-    fs::create_dir_all(root.join("runtime")).unwrap();
-    fs::write(work.join("alpha.txt"), b"a").unwrap();
-    fs::write(work.join("gamma.txt"), b"g").unwrap();
-    fs::write(subdir.join("beta.txt"), b"b").unwrap();
-
-    let saved: Vec<(&str, Option<std::ffi::OsString>)> = [
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "XDG_RUNTIME_DIR",
-        "HOME",
-    ]
-    .iter()
-    .map(|key| (*key, std::env::var_os(key)))
-    .collect();
-    // SAFETY of env mutation: no other test reads these variables
-    // concurrently (all other tests use explicit temp paths).
-    std::env::set_var("XDG_CONFIG_HOME", root.join("config"));
-    std::env::set_var("XDG_DATA_HOME", root.join("data"));
-    std::env::set_var("XDG_RUNTIME_DIR", root.join("runtime"));
-    std::env::set_var("HOME", root.join("home"));
-
-    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let app_id = format!("org.github.kafudz.RustFM.DualTest{}", std::process::id());
-        let app = gtk::Application::builder()
-            .application_id(&app_id)
-            .flags(gio::ApplicationFlags::NON_UNIQUE)
-            .build();
-        // Emit startup so adding windows is not a GTK critical.
-        let _ = app.register(gio::Cancellable::NONE);
-        let options = crate::cli::CliOptions::default();
-        let state = AppState::new(app, &options);
-        let window = MainWindow::new(state.clone());
-        state.windows.borrow_mut().push(window.clone());
-
-        // Pump the main context (scans and transfer completions
-        // are delivered through it) until `cond` holds.
-        let pump_until = |cond: &dyn Fn() -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while !cond() {
-                let context = glib::MainContext::default();
-                while context.pending() {
-                    context.iteration(false);
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "timed out waiting for async UI work"
-                );
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        };
-        let page_path = |page: &BrowserPage| page.path.borrow().clone();
-        let select_named = |page: &BrowserPage, name: &str| {
-            pump_until(&|| {
-                page.entries
-                    .borrow()
-                    .iter()
-                    .any(|entry| entry.path.file_name().is_some_and(|n| n == name))
-            });
-            let index = page
-                .entries
-                .borrow()
-                .iter()
-                .position(|entry| entry.path.file_name().is_some_and(|n| n == name))
-                .unwrap();
-            let tree_path = gtk::TreePath::from_indicesv(&[index as i32]);
-            page.icon_view.select_path(&tree_path);
-            page.list_view.selection().select_path(&tree_path);
-        };
-
-        // Single pane to start.
-        window.open_path(&work, false);
-        assert_eq!(window.panes[0].len(), 1);
-        assert_eq!(window.panes[1].len(), 0);
-        assert!(!window.dual.get());
-        assert_eq!(window.all_pages().len(), 1);
-        assert!(window.reload.is_visible(), "reload toolbar button shown");
-        // Toolbar side-pane toggle flips the sidebar visibility.
-        assert!(window.side_pane_toggle.is_active());
-        // Emitting "clicked" flips the toggle (its class handler)
-        // before our handler reads is_active(), like a real click.
-        window.side_pane_toggle.emit_by_name::<()>("clicked", &[]);
-        assert!(!window.side_pane_toggle.is_active());
-        assert!(!window.sidebar_box.is_visible());
-        window.side_pane_toggle.emit_by_name::<()>("clicked", &[]);
-        assert!(window.side_pane_toggle.is_active());
-        assert!(window.sidebar_box.is_visible());
-        // The rectangular search bar lives in the sidebar,
-        // above the places list (no popover/button any more).
-        assert_eq!(
-            window.search_entry.parent(),
-            Some(window.sidebar_box.clone().upcast::<gtk::Widget>())
-        );
-
-        // Open subdir in the second pane.
-        window.open_in_new_pane(&subdir, false);
-        assert!(window.dual.get());
-        assert_eq!(window.panes[0].len(), 1);
-        assert_eq!(window.panes[1].len(), 1);
-        assert_eq!(window.all_pages().len(), 2);
-        assert_eq!(page_path(&window.panes[1].snapshot()[0]), subdir);
-        let active = window.active_page().expect("active page in new pane");
-        assert_eq!(page_path(&active), subdir);
-
-        // Toggle hides without discarding tabs, then shows again.
-        window.toggle_second_pane();
-        assert!(!window.dual.get());
-        assert_eq!(window.panes[1].len(), 1);
-        // The Preferences checkbox path: setting the state it
-        // already is in is a no-op; setting the other toggles.
-        window.set_dual_pane(false);
-        assert!(!window.dual.get());
-        window.set_dual_pane(true);
-        assert!(window.dual.get());
-        assert_eq!(window.panes[1].len(), 1);
-
-        // Copy alpha.txt from pane 1 into pane 2's folder.
-        let source = window.panes[0].snapshot()[0].clone();
-        select_named(&source, "alpha.txt");
-        // The scan updated the disk slider for this folder's device.
-        assert!((0.0..=1.0).contains(&window.disk_bar.value()));
-        assert!(window.disk_bar.tooltip_text().is_some());
-
-        window.copy_move_to_other_pane(source.clone(), false);
-        pump_until(&|| subdir.join("alpha.txt").exists());
-        assert!(work.join("alpha.txt").exists(), "copy keeps the source");
-
-        // Move gamma.txt across; the source must be gone.
-        select_named(&source, "gamma.txt");
-        window.copy_move_to_other_pane(source.clone(), true);
-        pump_until(&|| subdir.join("gamma.txt").exists() && !work.join("gamma.txt").exists());
-
-        // Closing the last main-pane tab promotes pane 2's tab
-        // instead of leaving a blank main pane.
-        let first_page = source.clone();
-        window.close_page(&first_page);
-        assert!(!window.dual.get());
-        assert_eq!(window.panes[0].len(), 1);
-        assert_eq!(window.panes[1].len(), 0);
-        assert_eq!(page_path(&window.panes[0].snapshot()[0]), subdir);
-        assert_eq!(
-            page_path(&window.active_page().expect("promoted page active")),
-            subdir
-        );
-
-        // Reopen the second pane (seeded from the active folder),
-        // then close it wholesale.
-        window.toggle_second_pane();
-        assert!(window.dual.get());
-        assert_eq!(window.panes[1].len(), 1);
-        window.close_second_pane();
-        assert!(!window.dual.get());
-        assert_eq!(window.panes[1].len(), 0);
-        assert_eq!(window.panes[0].len(), 1);
-    }));
-
-    for (key, value) in saved {
-        match value {
-            Some(value) => std::env::set_var(key, value),
-            None => std::env::remove_var(key),
-        }
-    }
-    let _ = fs::remove_dir_all(&root);
-    if let Err(payload) = run {
-        std::panic::resume_unwind(payload);
     }
 }
 

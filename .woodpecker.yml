@@ -28,3 +28,19 @@ steps:
 when:
   branch: main
   event: [push, pull_request]
+  - name: fuzz-long
+    image: archlinux:latest
+    commands:
+      # Weekly deep run (Mondays 04:00 UTC, see the GitHub workflow's
+      # fuzz-long job): longer fuzzing than the per-push 30s guard.
+      - pacman -Syu --noconfirm --needed base-devel rustup clang pkgconf gtk3
+      - rustup toolchain install nightly --profile minimal
+      - cargo install --locked cargo-fuzz
+      - cargo +nightly fuzz run extract_zip -- -max_total_time=600
+      - cargo +nightly fuzz run extract_tar -- -max_total_time=600
+      - cargo +nightly fuzz run parse_7z_listing -- -max_total_time=600
+      - cargo +nightly fuzz run parse_trashinfo -- -max_total_time=600
+      - cargo +nightly fuzz run symlink_target -- -max_total_time=600
+      - cargo +nightly fuzz run decode_arguments -- -max_total_time=600
+    when:
+      event: cron
