@@ -79,7 +79,7 @@ type ThumbnailCache = Rc<RefCell<HashMap<PathBuf, (Option<SystemTime>, i32, gdk_
 
 const APP_CSS: &str = r#"
 headerbar {
-    min-height: 36px;
+    min-height: 44px;
     padding: 0 6px;
     background-image: none;
     background-color: @theme_base_color;
@@ -89,9 +89,9 @@ headerbar {
     box-shadow: none;
 }
 headerbar button {
-    min-height: 20px;
-    min-width: 20px;
-    padding: 0 2px;
+    min-height: 26px;
+    min-width: 26px;
+    padding: 2px 4px;
     margin: 0 2px;
     border: none;
     border-radius: 0;

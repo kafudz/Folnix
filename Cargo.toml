@@ -1,6 +1,6 @@
 [package]
 name = "rustfm"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 rust-version = "1.88"
 description = "Fast, memory-safe file manager written in Rust"
