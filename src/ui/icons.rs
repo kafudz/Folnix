@@ -2,6 +2,47 @@
 
 use super::*;
 
+thread_local! {
+    /// Foreground colour the sidebar's symbolic icons were last rendered
+    /// with, so a theme or dark-mode switch can be detected and the
+    /// places list rebuilt in the new colour.
+    static SIDEBAR_FG: RefCell<Option<gdk::RGBA>> = const { RefCell::new(None) };
+}
+
+/// Current foreground colour of `widget`, opaque.
+pub(super) fn widget_foreground(widget: &TreeView) -> gdk::RGBA {
+    let color = widget.style_context().color(gtk::StateFlags::NORMAL);
+    gdk::RGBA::new(color.red(), color.green(), color.blue(), 1.0)
+}
+
+/// True when `color` is the colour the sidebar icons already use.
+pub(super) fn sidebar_icon_color_is_current(color: &gdk::RGBA) -> bool {
+    SIDEBAR_FG.with(|slot| slot.borrow().as_ref() == Some(color))
+}
+
+pub(super) fn set_sidebar_icon_color(color: gdk::RGBA) {
+    SIDEBAR_FG.with(|slot| *slot.borrow_mut() = Some(color));
+}
+
+/// Monochrome outline icon recoloured to the sidebar foreground, in the
+/// flat style of modern sidebars. Themes without a `-symbolic` variant
+/// make GTK fall back to the regular icon, which is returned unchanged.
+pub(super) fn load_sidebar_icon(
+    theme: &gtk::IconTheme,
+    name: &str,
+    size: i32,
+) -> Option<gdk_pixbuf::Pixbuf> {
+    let color = SIDEBAR_FG.with(|slot| slot.borrow().as_ref().cloned())?;
+    let info = theme.lookup_icon(
+        name,
+        size,
+        gtk::IconLookupFlags::FORCE_SIZE | gtk::IconLookupFlags::FORCE_SYMBOLIC,
+    )?;
+    info.load_symbolic(&color, None, None, None)
+        .ok()
+        .map(|(pixbuf, _was_symbolic)| pixbuf)
+}
+
 pub(super) fn load_theme_icon(
     theme: &gtk::IconTheme,
     name: &str,

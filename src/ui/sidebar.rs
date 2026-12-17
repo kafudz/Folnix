@@ -284,6 +284,9 @@ impl MainWindow {
 
     pub(super) fn load_sidebar(&self) {
         self.sidebar_store.clear();
+        // Icons are flat symbolic glyphs painted in the theme's text
+        // colour; remember the colour so a theme switch can be noticed.
+        set_sidebar_icon_color(widget_foreground(&self.sidebar));
         let home = home_dir();
         add_place(
             &self.sidebar_store,
@@ -457,7 +460,7 @@ impl MainWindow {
                 &self.state.icon_theme,
                 &bookmark.display_label(),
                 &bookmark.path,
-                "folder-bookmark",
+                "user-bookmarks",
             );
         }
         drop(bookmarks);
@@ -511,7 +514,9 @@ pub(super) fn add_place_uri(
     uri: &str,
     icon_name: &str,
 ) {
-    let icon = load_theme_icon(theme, icon_name, SIDEBAR_ICON_PX)
+    let icon = load_sidebar_icon(theme, icon_name, SIDEBAR_ICON_PX)
+        .or_else(|| load_theme_icon(theme, icon_name, SIDEBAR_ICON_PX))
+        .or_else(|| load_sidebar_icon(theme, "folder", SIDEBAR_ICON_PX))
         .or_else(|| load_theme_icon(theme, "folder", SIDEBAR_ICON_PX))
         .unwrap_or_else(|| blank_pixbuf(SIDEBAR_ICON_PX));
     store.insert_with_values(None, &[(0, &icon), (1, &label), (2, &uri)]);

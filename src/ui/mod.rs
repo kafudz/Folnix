@@ -70,7 +70,7 @@ const ICON_VIEW_ITEM_WIDTH: i32 = 56;
 const THUMB_VIEW_ICON_PX: i32 = 96;
 const THUMB_VIEW_IMAGE_PX: i32 = 160;
 const LIST_ICON_PX: i32 = 18;
-const SIDEBAR_ICON_PX: i32 = 20;
+const SIDEBAR_ICON_PX: i32 = 18;
 const ICON_ZOOM_MIN: i32 = -4;
 const ICON_ZOOM_MAX: i32 = 4;
 const ICON_ZOOM_STEP: i32 = 16;
@@ -92,13 +92,22 @@ headerbar button {
     margin: 2px 6px;
 }
 #rustfm-search {
-    min-height: 28px;
-    margin: 6px 6px 4px 6px;
-    border-radius: 3px;
-    -GtkEntry-primary-icon-spacing: 14;
+    min-height: 32px;
+    margin: 12px 12px 8px 12px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid alpha(@theme_fg_color, 0.14);
+    background-image: none;
+    background-color: alpha(@theme_fg_color, 0.04);
+    box-shadow: none;
+    -GtkEntry-primary-icon-spacing: 10;
+}
+#rustfm-search:focus {
+    border-color: alpha(@theme_selected_bg_color, 0.7);
+    background-color: @theme_base_color;
 }
 #rustfm-sidebar {
-    background-color: @theme_bg_color;
+    background-color: shade(@theme_bg_color, 1.02);
 }
 paned {
     -GtkPaned-handle-size: 2;
@@ -134,17 +143,16 @@ paned > separator {
     padding: 10px 14px;
 }
 #rustfm-sidebar treeview {
-    padding: 2px 4px;
+    padding: 2px 0;
     border: none;
     box-shadow: none;
+    background-color: transparent;
+    font-weight: 500;
+    color: alpha(@theme_fg_color, 0.82);
 }
 #rustfm-sidebar scrollbar {
     opacity: 0;
     min-width: 0;
-}
-#rustfm-sidebar treeview:hover {
-    background-color: alpha(@theme_fg_color, 0.06);
-    border-radius: 3px;
 }
 #rustfm-status {
     min-height: 24px;
@@ -158,10 +166,10 @@ paned > separator {
 #rustfm-sidebar treeview.view:selected:focus,
 #rustfm-sidebar treeview:selected,
 #rustfm-sidebar treeview:selected:focus {
-    background-color: @theme_base_color;
+    background-color: alpha(@theme_fg_color, 0.09);
     color: @theme_fg_color;
-    border: 1px solid alpha(@theme_fg_color, 0.22);
-    border-radius: 3px;
+    border: none;
+    border-radius: 8px;
 }
 menu {
     padding: 4px;

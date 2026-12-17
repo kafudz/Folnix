@@ -82,8 +82,8 @@ impl MainWindow {
         // Inset the places list so its selection rectangle matches
         // the search field's width above it (measured: search outer
         // edges sit 6px from the left and ~12px from the pane edge).
-        sidebar.set_margin_start(6);
-        sidebar.set_margin_end(6);
+        sidebar.set_margin_start(10);
+        sidebar.set_margin_end(10);
         sidebar.set_headers_visible(false);
         sidebar.set_enable_search(false);
         // TreeView only emits `row-activated` on a double-click by default,
@@ -94,14 +94,14 @@ impl MainWindow {
         sidebar.add_events(gdk::EventMask::BUTTON_PRESS_MASK | gdk::EventMask::BUTTON_RELEASE_MASK);
         let sidebar_column = TreeViewColumn::new();
         let sidebar_icon = CellRendererPixbuf::new();
-        glib::object::ObjectExt::set_property(&sidebar_icon, "xpad", 6u32);
-        glib::object::ObjectExt::set_property(&sidebar_icon, "ypad", 2u32);
+        glib::object::ObjectExt::set_property(&sidebar_icon, "xpad", 10u32);
+        glib::object::ObjectExt::set_property(&sidebar_icon, "ypad", 8u32);
         gtk::prelude::CellLayoutExt::pack_start(&sidebar_column, &sidebar_icon, false);
         gtk::prelude::CellLayoutExt::add_attribute(&sidebar_column, &sidebar_icon, "pixbuf", 0);
         let sidebar_text = CellRendererText::new();
         sidebar_text.set_ellipsize(pango::EllipsizeMode::End);
         glib::object::ObjectExt::set_property(&sidebar_text, "xpad", 4u32);
-        glib::object::ObjectExt::set_property(&sidebar_text, "ypad", 2u32);
+        glib::object::ObjectExt::set_property(&sidebar_text, "ypad", 8u32);
         gtk::prelude::CellLayoutExt::pack_start(&sidebar_column, &sidebar_text, true);
         gtk::prelude::CellLayoutExt::add_attribute(&sidebar_column, &sidebar_text, "text", 1);
         sidebar.append_column(&sidebar_column);
@@ -404,6 +404,15 @@ impl MainWindow {
 
     /// Sidebar activation and its context menu.
     fn connect_sidebar_signals(&self) {
+        // The icons are recoloured to the theme's text colour; rebuild the
+        // list when a theme or light/dark switch changes that colour.
+        let this = self.clone();
+        self.sidebar.connect_style_updated(move |view| {
+            if !sidebar_icon_color_is_current(&widget_foreground(view)) {
+                this.load_sidebar();
+            }
+        });
+
         let this = self.clone();
         self.sidebar.connect_row_activated(move |view, path, _| {
             let model = match view.model() {
