@@ -855,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "rustfm"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "async-channel",
  "flate2",

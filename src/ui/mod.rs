@@ -89,10 +89,10 @@ headerbar {
     box-shadow: none;
 }
 headerbar button {
-    min-height: 26px;
-    min-width: 26px;
-    padding: 2px 4px;
-    margin: 0 2px;
+    min-height: 22px;
+    min-width: 22px;
+    padding: 1px 2px;
+    margin: 11px 1px;
     border: none;
     border-radius: 0;
     background-image: none;
@@ -130,7 +130,7 @@ headerbar button:disabled {
     background-color: @theme_base_color;
 }
 #rustfm-search {
-    min-height: 24px;
+    min-height: 32px;
     margin: 10px 12px 6px 12px;
     padding: 0 12px;
     border-radius: 999px;
