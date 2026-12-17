@@ -3,7 +3,7 @@
 use super::*;
 
 /// Virtual-place constants/helpers shared with the sidebar.
-pub(super) use navigation::{trash_view_entries, xdg_dir_entries, TRASH_VIEW_PATH, XDG_DIRS_PATH};
+pub(super) use navigation::{trash_view_entries, TRASH_VIEW_PATH};
 
 mod dnd;
 mod fileops;

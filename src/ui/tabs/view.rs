@@ -344,9 +344,7 @@ impl BrowserPage {
             )
         } else {
             let path = self.path.borrow();
-            if path.as_path() == Path::new(XDG_DIRS_PATH) {
-                "Home".to_owned()
-            } else if path.as_path() == Path::new(TRASH_VIEW_PATH) {
+            if path.as_path() == Path::new(TRASH_VIEW_PATH) {
                 "Trash".to_owned()
             } else if path.as_path() == Path::new("/") {
                 "File System".to_owned()

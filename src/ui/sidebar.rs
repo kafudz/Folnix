@@ -368,12 +368,11 @@ impl MainWindow {
         // colour; remember the colour so a theme switch can be noticed.
         set_sidebar_icon_color(widget_foreground(&self.sidebar));
         let home = home_dir();
-        // Home opens the XDG directories overview in the main pane.
-        add_place_uri(
+        add_place(
             &self.sidebar_store,
             &self.state.icon_theme,
             "Home",
-            XDG_DIRS_PATH,
+            &home,
             "user-home",
         );
         for (label, subdir, icon) in [
@@ -555,9 +554,7 @@ impl MainWindow {
             return;
         };
         let page_path = page.path.borrow().clone();
-        let uri = if page_path.as_path() == Path::new(XDG_DIRS_PATH) {
-            XDG_DIRS_PATH.to_owned()
-        } else if page_path.as_path() == Path::new(TRASH_VIEW_PATH) {
+        let uri = if page_path.as_path() == Path::new(TRASH_VIEW_PATH) {
             TRASH_VIEW_PATH.to_owned()
         } else {
             bookmarks::path_to_uri(&page_path)

@@ -109,11 +109,6 @@ fn folder_tree_test() {
 }
 
 fn virtual_places_test() {
-    // xdg-dirs overview lists the real XDG directories.
-    let entries = rustfm::ui::xdg_dir_entries_for_tests();
-    assert!(entries.iter().any(|e| e.name == "Home"));
-    assert!(entries.iter().all(|e| e.is_directory));
-
     // Trash view mirrors the real trash listing.
     let ctx = rustfm::trash::TrashContext::default();
     let listed = ctx.list().unwrap_or_default().len();

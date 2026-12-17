@@ -63,18 +63,13 @@ pub(super) fn collapse_after_close(closed_pane: usize, remaining: [usize; 2]) ->
     }
 }
 
-/// Virtual location showing the XDG user directories as tiles in
-/// the main pane (opened by the sidebar's Home place). Entries are
-/// real directories, so activation navigates normally.
-pub(in crate::ui) const XDG_DIRS_PATH: &str = "xdg-dirs://";
-
 /// Virtual location showing trashed items in the main pane (opened
 /// by the sidebar's Trash place). Entries carry their real trash
 /// payload paths, so restore/delete work unchanged.
 pub(in crate::ui) const TRASH_VIEW_PATH: &str = "trash://";
 
 pub(in crate::ui) fn is_virtual_path(path: &Path) -> bool {
-    path == Path::new(XDG_DIRS_PATH) || path == Path::new(TRASH_VIEW_PATH)
+    path == Path::new(TRASH_VIEW_PATH)
 }
 
 fn virtual_entry(path: PathBuf, name: &str, is_directory: bool) -> FileEntry {
@@ -92,31 +87,6 @@ fn virtual_entry(path: PathBuf, name: &str, is_directory: bool) -> FileEntry {
         modified: None,
         readonly: false,
     }
-}
-
-/// Entries for the xdg-dirs overview: existing XDG user directories
-/// (same resolution the sidebar uses), plus Home itself.
-pub(in crate::ui) fn xdg_dir_entries() -> Vec<FileEntry> {
-    let home = home_dir();
-    let mut entries = vec![virtual_entry(home.clone(), "Home", true)];
-    for (label, subdir) in [
-        ("Desktop", "Desktop"),
-        ("Documents", "Documents"),
-        ("Downloads", "Downloads"),
-        ("Music", "Music"),
-        ("Pictures", "Pictures"),
-        ("Videos", "Videos"),
-        ("Public", "Public"),
-        ("Templates", "Templates"),
-    ] {
-        let path = std::env::var_os(format!("XDG_{}", subdir.to_uppercase()))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(subdir));
-        if path.exists() {
-            entries.push(virtual_entry(path, label, true));
-        }
-    }
-    entries
 }
 
 /// Entries for the trash view: real trash payloads (so context-menu
@@ -210,14 +180,14 @@ impl BrowserPage {
         self.load_directory(target, generation);
     }
 
-    /// Load a virtual place (xdg-dirs:// or trash://): build its
-    /// entries synchronously; no watcher (trash reloads on change
-    /// via the normal reload paths).
+    /// Load a virtual place (trash://): build its entries
+    /// synchronously; no watcher (trash reloads on change via
+    /// the normal reload paths).
     fn load_virtual(&self, directory: &Path, extra: Option<String>) {
         let entries = if directory == Path::new(TRASH_VIEW_PATH) {
             trash_view_entries()
         } else {
-            xdg_dir_entries()
+            Vec::new()
         };
         let count = entries.len();
         self.apply_entries(entries, extra);
@@ -404,9 +374,8 @@ impl BrowserPage {
 
     pub(crate) fn go_up(&self) {
         if is_virtual_path(&self.path.borrow()) {
-            if self.path.borrow().as_path() != Path::new(XDG_DIRS_PATH) {
-                self.navigate_to(PathBuf::from(XDG_DIRS_PATH), true);
-            }
+            // Up from Trash goes to Home.
+            self.navigate_to(home_dir(), true);
             return;
         }
         let parent = self.path.borrow().parent().map(Path::to_path_buf);

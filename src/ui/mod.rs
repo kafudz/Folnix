@@ -324,17 +324,12 @@ mod tabs;
 mod window;
 
 use self::{desktop::*, icons::*, launch::*, pane::*, preferences::*, sidebar::*};
-use tabs::{TRASH_VIEW_PATH, XDG_DIRS_PATH};
+use tabs::TRASH_VIEW_PATH;
 
 /// Test-binary surface (tests/gtk_tests.rs).
 #[doc(hidden)]
 pub use tabs::BrowserPage;
 
-/// Hidden test surface for the virtual-place builders.
-#[doc(hidden)]
-pub fn xdg_dir_entries_for_tests() -> Vec<crate::model::FileEntry> {
-    tabs::xdg_dir_entries()
-}
 #[doc(hidden)]
 pub fn trash_view_entries_for_tests() -> Vec<crate::model::FileEntry> {
     tabs::trash_view_entries()
