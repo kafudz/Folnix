@@ -79,17 +79,54 @@ type ThumbnailCache = Rc<RefCell<HashMap<PathBuf, (Option<SystemTime>, i32, gdk_
 
 const APP_CSS: &str = r#"
 headerbar {
-    min-height: 36px;
-    padding: 0 4px;
+    min-height: 48px;
+    padding: 0 10px;
+    background-image: none;
+    background-color: shade(@theme_bg_color, 1.02);
+    border: none;
+    border-bottom: 1px solid alpha(@theme_fg_color, 0.08);
+    box-shadow: none;
 }
 headerbar button {
-    min-height: 26px;
-    min-width: 26px;
-    padding: 1px 4px;
+    min-height: 32px;
+    min-width: 32px;
+    padding: 0 6px;
+    margin: 0 1px;
+    border: none;
+    border-radius: 8px;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    color: alpha(@theme_fg_color, 0.82);
+}
+headerbar button:hover {
+    background-color: alpha(@theme_fg_color, 0.07);
+    color: @theme_fg_color;
+}
+headerbar button:checked,
+headerbar button:active {
+    background-color: alpha(@theme_fg_color, 0.09);
+    color: @theme_fg_color;
+}
+headerbar button:disabled {
+    color: alpha(@theme_fg_color, 0.35);
+    background-color: transparent;
 }
 #rustfm-location {
-    min-height: 28px;
-    margin: 2px 6px;
+    min-height: 32px;
+    margin: 0 8px;
+    padding: 0 14px;
+    border-radius: 999px;
+    border: 1px solid alpha(@theme_fg_color, 0.14);
+    background-image: none;
+    background-color: alpha(@theme_fg_color, 0.04);
+    box-shadow: none;
+    font-weight: 500;
+    -GtkEntry-primary-icon-spacing: 10;
+}
+#rustfm-location:focus {
+    border-color: alpha(@theme_selected_bg_color, 0.7);
+    background-color: @theme_base_color;
 }
 #rustfm-search {
     min-height: 32px;
@@ -119,13 +156,15 @@ paned {
 }
 paned > separator {
     min-width: 2px;
-    background-color: shade(@theme_bg_color, 0.8);
+    background-color: alpha(@theme_fg_color, 0.1);
     background-image: none;
     border: none;
     box-shadow: none;
 }
 #rustfm-statusbar {
-    border-top: 1px solid alpha(@theme_fg_color, 0.18);
+    background-color: shade(@theme_bg_color, 1.02);
+    border-top: 1px solid alpha(@theme_fg_color, 0.08);
+    padding: 2px 6px;
 }
 #rustfm-disk-slider {
     min-width: 90px;
@@ -155,9 +194,10 @@ paned > separator {
     min-width: 0;
 }
 #rustfm-status {
-    min-height: 24px;
-    padding: 1px 8px;
-    color: @theme_fg_color;
+    min-height: 28px;
+    padding: 1px 10px;
+    font-weight: 500;
+    color: alpha(@theme_fg_color, 0.75);
 }
 .icon-view {
     padding: 8px;
@@ -170,6 +210,95 @@ paned > separator {
     color: @theme_fg_color;
     border: none;
     border-radius: 8px;
+}
+#rustfm-notebook,
+#rustfm-notebook2 {
+    background-color: @theme_base_color;
+}
+#rustfm-notebook > header,
+#rustfm-notebook2 > header {
+    background-color: @theme_base_color;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    padding: 6px 10px 2px 10px;
+}
+#rustfm-notebook > header > tabs > tab,
+#rustfm-notebook2 > header > tabs > tab {
+    min-height: 30px;
+    margin: 0 2px;
+    padding: 0 8px;
+    border: none;
+    border-radius: 8px;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    font-weight: 500;
+    color: alpha(@theme_fg_color, 0.75);
+}
+#rustfm-notebook > header > tabs > tab:hover,
+#rustfm-notebook2 > header > tabs > tab:hover {
+    background-color: alpha(@theme_fg_color, 0.05);
+}
+#rustfm-notebook > header > tabs > tab:checked,
+#rustfm-notebook2 > header > tabs > tab:checked {
+    background-color: alpha(@theme_fg_color, 0.09);
+    color: @theme_fg_color;
+    box-shadow: none;
+}
+#rustfm-notebook > header > tabs > tab button,
+#rustfm-notebook2 > header > tabs > tab button {
+    min-height: 20px;
+    min-width: 20px;
+    padding: 0;
+    border-radius: 999px;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+}
+#rustfm-notebook > header > tabs > tab button:hover,
+#rustfm-notebook2 > header > tabs > tab button:hover {
+    background-color: alpha(@theme_fg_color, 0.12);
+}
+#rustfm-notebook treeview.view,
+#rustfm-notebook2 treeview.view {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    color: alpha(@theme_fg_color, 0.88);
+}
+#rustfm-notebook treeview.view header button,
+#rustfm-notebook2 treeview.view header button {
+    min-height: 34px;
+    padding: 0 10px;
+    border: none;
+    border-bottom: 1px solid alpha(@theme_fg_color, 0.08);
+    border-radius: 0;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    font-weight: 600;
+    color: alpha(@theme_fg_color, 0.6);
+}
+#rustfm-notebook treeview.view:selected,
+#rustfm-notebook treeview.view:selected:focus,
+#rustfm-notebook2 treeview.view:selected,
+#rustfm-notebook2 treeview.view:selected:focus {
+    background-color: alpha(@theme_fg_color, 0.09);
+    color: @theme_fg_color;
+    border-radius: 8px;
+}
+#rustfm-notebook iconview,
+#rustfm-notebook2 iconview {
+    background-color: transparent;
+}
+#rustfm-notebook iconview:selected,
+#rustfm-notebook iconview.cell:selected,
+#rustfm-notebook2 iconview:selected,
+#rustfm-notebook2 iconview.cell:selected {
+    background-color: alpha(@theme_fg_color, 0.09);
+    color: @theme_fg_color;
+    border-radius: 10px;
 }
 menu {
     padding: 4px;
@@ -677,11 +806,15 @@ fn add_column(view: &TreeView, title: &str, icon_column: i32, text_column: i32, 
     column.set_resizable(true);
     if icon_column >= 0 {
         let icon = CellRendererPixbuf::new();
+        glib::object::ObjectExt::set_property(&icon, "xpad", 8u32);
+        glib::object::ObjectExt::set_property(&icon, "ypad", 6u32);
         gtk::prelude::CellLayoutExt::pack_start(&column, &icon, false);
         gtk::prelude::CellLayoutExt::add_attribute(&column, &icon, "pixbuf", icon_column);
     }
     let text = CellRendererText::new();
     text.set_ellipsize(pango::EllipsizeMode::End);
+    glib::object::ObjectExt::set_property(&text, "xpad", 8u32);
+    glib::object::ObjectExt::set_property(&text, "ypad", 6u32);
     gtk::prelude::CellLayoutExt::pack_start(&column, &text, true);
     gtk::prelude::CellLayoutExt::add_attribute(&column, &text, "text", text_column);
     view.append_column(&column);

@@ -165,12 +165,12 @@ impl BrowserPage {
 
         let icon_scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         icon_scroll.set_policy(PolicyType::Automatic, PolicyType::Automatic);
-        icon_scroll.set_shadow_type(ShadowType::In);
+        icon_scroll.set_shadow_type(ShadowType::None);
         icon_scroll.add(&icon_view);
 
         let list_scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         list_scroll.set_policy(PolicyType::Automatic, PolicyType::Automatic);
-        list_scroll.set_shadow_type(ShadowType::In);
+        list_scroll.set_shadow_type(ShadowType::None);
         list_scroll.add(&list_view);
 
         let stack = Stack::new();

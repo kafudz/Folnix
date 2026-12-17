@@ -29,7 +29,7 @@ impl MainWindow {
         // address bar sits in the title area, browser-style.
         let location = Entry::new();
         location.set_widget_name("rustfm-location");
-        location.set_icon_from_icon_name(EntryIconPosition::Primary, Some("folder"));
+        location.set_icon_from_icon_name(EntryIconPosition::Primary, Some("folder-symbolic"));
         location.set_icon_tooltip_text(EntryIconPosition::Primary, Some("Current location"));
         location.set_placeholder_text(Some("Location"));
         location.set_width_chars(48);

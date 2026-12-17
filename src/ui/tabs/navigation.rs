@@ -442,7 +442,7 @@ impl MainWindow {
             path.clone(),
         );
         let tab_label = gtk::Box::new(Orientation::Horizontal, 4);
-        let tab_icon = gtk::Image::from_icon_name(Some("folder"), IconSize::Menu);
+        let tab_icon = gtk::Image::from_icon_name(Some("folder-symbolic"), IconSize::Menu);
         tab_label.pack_start(&tab_icon, false, false, 0);
         let title = page.tab_label.clone();
         tab_label.pack_start(&title, true, true, 0);
