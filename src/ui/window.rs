@@ -104,6 +104,89 @@ impl MainWindow {
         gtk::prelude::CellLayoutExt::pack_start(&sidebar_column, &sidebar_text, true);
         gtk::prelude::CellLayoutExt::add_attribute(&sidebar_column, &sidebar_text, "text", 1);
         sidebar.append_column(&sidebar_column);
+        // Match the search field height to the measured places-row
+        // height so both sidebar rectangles stay the same size on
+        // any theme/font (row height is theme-dependent). The drawn
+        // height is driven by CSS min-height, so measurement results
+        // are applied through a user-priority provider (the
+        // stylesheet's 39px is the floor/default). Measurements are
+        // taken on size-allocate and once more on idle (font
+        // metrics can settle late); only ever raised, never lowered.
+        let applied_search_min_height = std::rc::Rc::new(std::cell::Cell::new(39));
+        let search_for_sidebar = search_entry.clone();
+        let sidebar_column_for_height = sidebar_column.clone();
+        let apply_measured_row_height = {
+            let applied = applied_search_min_height.clone();
+            move |search: &SearchEntry, row_height: i32| {
+                if row_height <= 0 {
+                    return;
+                }
+                let target = (row_height - 2).max(39);
+                if target > applied.get() {
+                    applied.set(target);
+                    let provider = gtk::CssProvider::new();
+                    let _ = provider.load_from_data(
+                        format!("#folnix-search {{ min-height: {target}px; }}").as_bytes(),
+                    );
+                    search
+                        .style_context()
+                        .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
+                }
+            }
+        };
+        sidebar.connect_size_allocate(move |sidebar, _allocation| {
+            if !sidebar.is_realized() {
+                return;
+            }
+            let first = gtk::TreePath::from_indicesv(&[0]);
+            let second = gtk::TreePath::from_indicesv(&[1]);
+            let first_area = sidebar.cell_area(Some(&first), Some(&sidebar_column_for_height));
+            let second_area = sidebar.cell_area(Some(&second), Some(&sidebar_column_for_height));
+            let stride = second_area.y() - first_area.y();
+            let row_height = if stride > 0 {
+                stride
+            } else {
+                first_area.height()
+            };
+            apply_measured_row_height(&search_for_sidebar, row_height);
+        });
+        let search_for_idle = search_entry.clone();
+        let column_for_idle = sidebar_column.clone();
+        let applied_for_idle = applied_search_min_height.clone();
+        sidebar.connect_map(move |sidebar| {
+            let sidebar = sidebar.clone();
+            let search_for_idle = search_for_idle.clone();
+            let column_for_idle = column_for_idle.clone();
+            let applied_for_idle = applied_for_idle.clone();
+            glib::idle_add_local_once(move || {
+                if !sidebar.is_realized() {
+                    return;
+                }
+                let first = gtk::TreePath::from_indicesv(&[0]);
+                let second = gtk::TreePath::from_indicesv(&[1]);
+                let first_area = sidebar.cell_area(Some(&first), Some(&column_for_idle));
+                let second_area = sidebar.cell_area(Some(&second), Some(&column_for_idle));
+                let stride = second_area.y() - first_area.y();
+                let row_height = if stride > 0 {
+                    stride
+                } else {
+                    first_area.height()
+                };
+                if row_height > 0 {
+                    let target = (row_height - 2).max(39);
+                    if target > applied_for_idle.get() {
+                        applied_for_idle.set(target);
+                        let provider = gtk::CssProvider::new();
+                        let _ = provider.load_from_data(
+                            format!("#folnix-search {{ min-height: {target}px; }}").as_bytes(),
+                        );
+                        search_for_idle
+                            .style_context()
+                            .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
+                    }
+                }
+            });
+        });
 
         // Folder-tree sidebar (Preferences: directory-tree mode):
         // same columns/store shape, lazily expanded by row_activated

@@ -129,9 +129,9 @@ headerbar button:disabled {
     background-color: @theme_base_color;
 }
 #folnix-search {
-    /* Same height as a sidebar row (39px content + 2px border),
-       and the same 12px side insets as the places/tree views, so
-       the search rectangle and the selection rectangles match. */
+    /* Default height; window.rs raises this via a CSS override to
+       match the measured sidebar row height on the current theme.
+       Side insets match the places/tree views. */
     min-height: 39px;
     margin: 10px 12px 6px 12px;
     padding: 0 12px;
