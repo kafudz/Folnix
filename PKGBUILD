@@ -10,7 +10,7 @@ depends=('glibc' 'gtk3')
 makedepends=('rust' 'cargo' 'pkgconf')
 conflicts=('pcmanfm-rust' 'pcmanfm-rust-git' 'pcmanfm-rs')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/${pkgver}.tar.gz")
-sha256sums=('d5dcc1a0834f06fc449c21f70c6a7efdde6f4c802762a3022ee1a0146d8f694b')
+sha256sums=('831d0369485698b68afba916592222ba5d4c6fe0e9ebec286ec9c0d8f6fd2fc8')
 
 # GitHub's archive tarball's top-level directory is "RustFM-<version>"
 # (verified with `tar tzf`). There is no .git directory in it, so there
