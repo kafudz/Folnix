@@ -1,21 +1,21 @@
 # Maintainer: kafudz
-pkgname=rustfm
-pkgver=0.2.9
-pkgrel=2
+pkgname=folnix
+pkgver=0.3.0
+pkgrel=1
 pkgdesc='Fast, memory-safe file manager written in Rust'
 arch=('x86_64' 'aarch64')
-url='https://github.com/kafudz/RustFM'
+url='https://github.com/kafudz/Folnix'
 license=('GPL-2.0-or-later')
 depends=('glibc' 'gtk3')
 makedepends=('rust' 'cargo' 'pkgconf')
-conflicts=('pcmanfm-rust' 'pcmanfm-rust-git' 'pcmanfm-rs')
+conflicts=('folnix-git' 'rustfm' 'pcmanfm-rust' 'pcmanfm-rust-git' 'pcmanfm-rs')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/${pkgver}.tar.gz")
 sha256sums=('99839b44165ba80fa96d7be7bc6b433d6717473d60ee7bcf09b0c804573a1479')
 
-# GitHub's archive tarball's top-level directory is "RustFM-<version>"
+# GitHub's archive tarball's top-level directory is "Folnix-<version>"
 # (verified with `tar tzf`). There is no .git directory in it, so there
 # is intentionally no pkgver(): the version is pinned by the tag.
-_srcdir="RustFM-${pkgver}"
+_srcdir="Folnix-${pkgver}"
 
 prepare() {
   cd "$_srcdir"
@@ -34,9 +34,9 @@ check() {
 
 package() {
   cd "$_srcdir"
-  install -Dm755 target/release/rustfm "$pkgdir/usr/bin/rustfm"
-  install -Dm644 data/rustfm.desktop "$pkgdir/usr/share/applications/rustfm.desktop"
-  install -Dm644 data/rustfm.1 "$pkgdir/usr/share/man/man1/rustfm.1"
+  install -Dm755 target/release/folnix "$pkgdir/usr/bin/folnix"
+  install -Dm644 data/folnix.desktop "$pkgdir/usr/share/applications/folnix.desktop"
+  install -Dm644 data/folnix.1 "$pkgdir/usr/share/man/man1/folnix.1"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"
 }

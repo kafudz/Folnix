@@ -4,11 +4,12 @@
 //! section headers and comments, preserves unknown keys, and deliberately keeps
 //! `show_hidden` as session state (the default is off at a new launch).
 //!
-//! Profile layout: `$XDG_CONFIG_HOME/rustfm/<name>/rustfm.conf`
-//! (the path this project used before the RustFM rename,
-//! `$XDG_CONFIG_HOME/pcmanfm/<name>/pcmanfm.conf`, is read as a
-//! fallback).  The legacy flat `<name>.conf` file is also accepted.
-//! so existing installations keep working.
+//! Profile layout: `$XDG_CONFIG_HOME/folnix/<name>/folnix.conf`.
+//! Earlier layouts are read as fallbacks when the new path does not
+//! exist: `rustfm/<name>/rustfm.conf` (pre-Folnix name) and
+//! `pcmanfm/<name>/pcmanfm.conf` (the original project name). The
+//! legacy flat `<name>.conf` file is also accepted, so existing
+//! installations keep working.
 
 use std::{
     collections::BTreeMap,
@@ -224,8 +225,10 @@ impl AppConfig {
             let text =
                 fs::read_to_string(&path).map_err(|error| ConfigError::Io(error.to_string()))?;
             Self::parse(&text, path.parent().unwrap_or(Path::new(".")).to_path_buf())?
-        } else if legacy_named_profile_config_path(&name).exists() {
-            let legacy_named = legacy_named_profile_config_path(&name);
+        } else if let Some(legacy_named) = legacy_named_profile_config_paths(&name)
+            .into_iter()
+            .find(|candidate| candidate.exists())
+        {
             let text = fs::read_to_string(&legacy_named)
                 .map_err(|error| ConfigError::Io(error.to_string()))?;
             let mut config = Self::parse(
@@ -394,7 +397,7 @@ impl AppConfig {
         );
         values.insert("ui.terminal".into(), self.terminal_command.clone());
 
-        let mut out = String::from("# RustFM configuration\n");
+        let mut out = String::from("# Folnix configuration\n");
         let mut current_section: Option<String> = None;
 
         for (full_key, value) in &values {
@@ -590,12 +593,16 @@ fn sanitize_profile_name(name: &str) -> String {
         .collect()
 }
 
-fn default_config_root() -> PathBuf {
+fn named_config_root(app_dir: &str) -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .unwrap_or_else(|| PathBuf::from(".config"))
-        .join("rustfm")
+        .join(app_dir)
+}
+
+fn default_config_root() -> PathBuf {
+    named_config_root("folnix")
 }
 
 pub fn default_profile_dir(profile: &str) -> PathBuf {
@@ -603,23 +610,22 @@ pub fn default_profile_dir(profile: &str) -> PathBuf {
 }
 
 pub fn profile_config_path(profile: &str) -> PathBuf {
-    default_profile_dir(profile).join("rustfm.conf")
+    default_profile_dir(profile).join("folnix.conf")
 }
 
-/// Pre-rename location, still read as a fallback when the new path
-/// does not exist (existing users' preferences carry over).
-fn legacy_named_profile_config_path(profile: &str) -> PathBuf {
-    default_config_root_legacy()
-        .join(sanitize_profile_name(profile))
-        .join("pcmanfm.conf")
-}
-
-fn default_config_root_legacy() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .unwrap_or_else(|| PathBuf::from(".config"))
-        .join("pcmanfm")
+/// Pre-rename locations, still read as fallbacks when the new path
+/// does not exist (existing users' preferences carry over), most
+/// recent name first.
+fn legacy_named_profile_config_paths(profile: &str) -> Vec<PathBuf> {
+    let profile = sanitize_profile_name(profile);
+    vec![
+        named_config_root("rustfm")
+            .join(&profile)
+            .join("rustfm.conf"),
+        named_config_root("pcmanfm")
+            .join(&profile)
+            .join("pcmanfm.conf"),
+    ]
 }
 
 fn legacy_profile_config_path(profile: &str) -> PathBuf {

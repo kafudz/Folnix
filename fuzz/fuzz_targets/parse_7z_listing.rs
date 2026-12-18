@@ -10,13 +10,13 @@ use std::path::Path;
 // are additionally run through the same validation the pre-audit
 // applies.
 fuzz_target!(|data: &[u8]| {
-    let entries = rustfm::archive::fuzz_parse_7z_listing(data);
+    let entries = folnix::archive::fuzz_parse_7z_listing(data);
     for (name, _size, target) in &entries {
         // Empty names are possible from garbage input; the caller
         // rejects them via safe_relative, so no invariant to assert.
         if let Some(target) = target {
             let _ =
-                rustfm::archive::fuzz_validate_symlink_target(Path::new(name), Path::new(target));
+                folnix::archive::fuzz_validate_symlink_target(Path::new(name), Path::new(target));
         }
     }
 });

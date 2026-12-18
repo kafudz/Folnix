@@ -159,7 +159,7 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
     content.add(&terminal_row);
 
     let note = Label::new(Some(
-        "These preferences are stored in the current RustFM profile.",
+        "These preferences are stored in the current Folnix profile.",
     ));
     note.set_line_wrap(true);
     note.set_halign(Align::Start);

@@ -40,7 +40,7 @@ fn spawns_real_window() {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let root = std::env::temp_dir().join(format!(
-        "rustfm-window-smoke-{}-{stamp}",
+        "folnix-window-smoke-{}-{stamp}",
         std::process::id()
     ));
     let runtime = root.join("runtime");
@@ -49,7 +49,7 @@ fn spawns_real_window() {
     fs::create_dir_all(&work).unwrap();
     fs::write(work.join("hello.txt"), b"hello").unwrap();
 
-    let bin = env!("CARGO_BIN_EXE_rustfm");
+    let bin = env!("CARGO_BIN_EXE_folnix");
     let child = Command::new(bin)
         .arg(&work)
         .env("XDG_RUNTIME_DIR", &runtime)
@@ -60,7 +60,7 @@ fn spawns_real_window() {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn rustfm");
+        .expect("spawn folnix");
     let mut app = TestApp { child, root };
 
     // The instance should stay alive and create its IPC socket in the
@@ -68,7 +68,7 @@ fn spawns_real_window() {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(status) = app.child.try_wait().expect("poll child") {
-            panic!("rustfm exited early with {status} before creating its IPC socket");
+            panic!("folnix exited early with {status} before creating its IPC socket");
         }
         let socket_ready = fs::read_dir(app.root.join("runtime"))
             .map(|mut entries| {
@@ -84,7 +84,7 @@ fn spawns_real_window() {
         }
         assert!(
             Instant::now() < deadline,
-            "rustfm did not create its IPC socket within 10s"
+            "folnix did not create its IPC socket within 10s"
         );
         std::thread::sleep(Duration::from_millis(100));
     }

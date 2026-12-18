@@ -26,9 +26,9 @@ pub const MAX_EXTERNAL_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Configurable extraction limits (see the `MAX_EXTRACT_*` defaults).
 /// Callers may supply their own via `extract_with_limits`; the GUI uses
-/// `from_env`, so `RUSTFM_EXTRACT_MAX_ENTRIES`,
-/// `RUSTFM_EXTRACT_MAX_TOTAL_BYTES`, `RUSTFM_EXTRACT_MAX_ENTRY_BYTES`
-/// and `RUSTFM_EXTRACT_MAX_RATIO` override the defaults without a
+/// `from_env`, so `FOLNIX_EXTRACT_MAX_ENTRIES`,
+/// `FOLNIX_EXTRACT_MAX_TOTAL_BYTES`, `FOLNIX_EXTRACT_MAX_ENTRY_BYTES`
+/// and `FOLNIX_EXTRACT_MAX_RATIO` override the defaults without a
 /// recompile. Invalid or zero values fall back to the defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExtractLimits {
@@ -57,20 +57,23 @@ impl ExtractLimits {
     pub(crate) fn from_env_with(get: impl Fn(&str) -> Option<String>) -> Self {
         let mut limits = Self::default();
         let parse = |name: &str| -> Option<u64> {
+            // Accept the pre-rename RUSTFM_* spelling as a fallback.
+            let legacy = name.replacen("FOLNIX", "RUSTFM", 1);
             get(name)
+                .or_else(|| get(&legacy))
                 .and_then(|value| value.trim().parse::<u64>().ok())
                 .filter(|v| *v > 0)
         };
-        if let Some(v) = parse("RUSTFM_EXTRACT_MAX_ENTRIES") {
+        if let Some(v) = parse("FOLNIX_EXTRACT_MAX_ENTRIES") {
             limits.max_entries = usize::try_from(v).unwrap_or(limits.max_entries);
         }
-        if let Some(v) = parse("RUSTFM_EXTRACT_MAX_TOTAL_BYTES") {
+        if let Some(v) = parse("FOLNIX_EXTRACT_MAX_TOTAL_BYTES") {
             limits.max_total_bytes = v;
         }
-        if let Some(v) = parse("RUSTFM_EXTRACT_MAX_ENTRY_BYTES") {
+        if let Some(v) = parse("FOLNIX_EXTRACT_MAX_ENTRY_BYTES") {
             limits.max_entry_bytes = v;
         }
-        if let Some(v) = parse("RUSTFM_EXTRACT_MAX_RATIO") {
+        if let Some(v) = parse("FOLNIX_EXTRACT_MAX_RATIO") {
             limits.max_ratio = v;
         }
         limits

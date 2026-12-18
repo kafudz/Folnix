@@ -112,7 +112,7 @@ headerbar button:disabled {
     color: alpha(@theme_fg_color, 0.35);
     background-color: transparent;
 }
-#rustfm-location {
+#folnix-location {
     min-height: 32px;
     margin: 0 8px;
     padding: 0 14px;
@@ -124,11 +124,11 @@ headerbar button:disabled {
     font-weight: 500;
     -GtkEntry-primary-icon-spacing: 10;
 }
-#rustfm-location:focus {
+#folnix-location:focus {
     border-color: alpha(@theme_selected_bg_color, 0.7);
     background-color: @theme_base_color;
 }
-#rustfm-search {
+#folnix-search {
     min-height: 24px;
     margin: 10px 12px 6px 12px;
     padding: 0 12px;
@@ -139,19 +139,19 @@ headerbar button:disabled {
     box-shadow: none;
     -GtkEntry-primary-icon-spacing: 10;
 }
-#rustfm-search:focus {
+#folnix-search:focus {
     border-color: alpha(@theme_selected_bg_color, 0.7);
     background-color: @theme_base_color;
 }
-#rustfm-sidebar {
+#folnix-sidebar {
     background-color: shade(@theme_bg_color, 1.02);
     box-shadow: inset 0 5px 4px -4px alpha(black, 0.1);
 }
 paned {
     -GtkPaned-handle-size: 2;
 }
-#rustfm-notebook scrolledwindow,
-#rustfm-notebook2 scrolledwindow {
+#folnix-notebook scrolledwindow,
+#folnix-notebook2 scrolledwindow {
     border-left: none;
     border-right: none;
 }
@@ -162,27 +162,27 @@ paned > separator {
     border: none;
     box-shadow: none;
 }
-#rustfm-statusbar {
+#folnix-statusbar {
     background-color: shade(@theme_bg_color, 1.02);
     border-top: 1px solid alpha(@theme_fg_color, 0.08);
     padding: 2px 6px;
 }
-#rustfm-disk-slider {
+#folnix-disk-slider {
     min-width: 90px;
     min-height: 6px;
 }
-#rustfm-disk-slider trough {
+#folnix-disk-slider trough {
     min-height: 6px;
     border-radius: 3px;
 }
-#rustfm-transfer {
+#folnix-transfer {
     background-color: @theme_bg_color;
     border: 1px solid alpha(@theme_fg_color, 0.22);
     border-radius: 10px;
     box-shadow: 0 6px 20px alpha(black, 0.35);
     padding: 10px 14px;
 }
-#rustfm-sidebar treeview {
+#folnix-sidebar treeview {
     padding: 2px 0;
     border: none;
     box-shadow: none;
@@ -190,11 +190,11 @@ paned > separator {
     font-weight: 500;
     color: alpha(@theme_fg_color, 0.82);
 }
-#rustfm-sidebar scrollbar {
+#folnix-sidebar scrollbar {
     opacity: 0;
     min-width: 0;
 }
-#rustfm-status {
+#folnix-status {
     min-height: 28px;
     padding: 1px 10px;
     font-weight: 500;
@@ -203,29 +203,29 @@ paned > separator {
 .icon-view {
     padding: 8px;
 }
-#rustfm-sidebar treeview.view:selected,
-#rustfm-sidebar treeview.view:selected:focus,
-#rustfm-sidebar treeview:selected,
-#rustfm-sidebar treeview:selected:focus {
+#folnix-sidebar treeview.view:selected,
+#folnix-sidebar treeview.view:selected:focus,
+#folnix-sidebar treeview:selected,
+#folnix-sidebar treeview:selected:focus {
     background-color: alpha(@theme_fg_color, 0.09);
     color: @theme_fg_color;
     border: none;
     border-radius: 8px;
 }
-#rustfm-notebook,
-#rustfm-notebook2 {
+#folnix-notebook,
+#folnix-notebook2 {
     background-color: @theme_base_color;
 }
-#rustfm-notebook > header,
-#rustfm-notebook2 > header {
+#folnix-notebook > header,
+#folnix-notebook2 > header {
     background-color: @theme_base_color;
     background-image: none;
     border: none;
     box-shadow: inset 0 5px 4px -4px alpha(black, 0.1);
     padding: 6px 10px 2px 10px;
 }
-#rustfm-notebook > header > tabs > tab,
-#rustfm-notebook2 > header > tabs > tab {
+#folnix-notebook > header > tabs > tab,
+#folnix-notebook2 > header > tabs > tab {
     min-height: 24px;
     margin: 3px 2px;
     padding: 0 8px;
@@ -237,18 +237,18 @@ paned > separator {
     font-weight: 500;
     color: alpha(@theme_fg_color, 0.75);
 }
-#rustfm-notebook > header > tabs > tab:hover,
-#rustfm-notebook2 > header > tabs > tab:hover {
+#folnix-notebook > header > tabs > tab:hover,
+#folnix-notebook2 > header > tabs > tab:hover {
     background-color: alpha(@theme_fg_color, 0.05);
 }
-#rustfm-notebook > header > tabs > tab:checked,
-#rustfm-notebook2 > header > tabs > tab:checked {
+#folnix-notebook > header > tabs > tab:checked,
+#folnix-notebook2 > header > tabs > tab:checked {
     background-color: alpha(@theme_fg_color, 0.09);
     color: @theme_fg_color;
     box-shadow: none;
 }
-#rustfm-notebook > header > tabs > tab button,
-#rustfm-notebook2 > header > tabs > tab button {
+#folnix-notebook > header > tabs > tab button,
+#folnix-notebook2 > header > tabs > tab button {
     min-height: 16px;
     min-width: 16px;
     padding: 0;
@@ -257,19 +257,19 @@ paned > separator {
     background-color: transparent;
     box-shadow: none;
 }
-#rustfm-notebook > header > tabs > tab button:hover,
-#rustfm-notebook2 > header > tabs > tab button:hover {
+#folnix-notebook > header > tabs > tab button:hover,
+#folnix-notebook2 > header > tabs > tab button:hover {
     background-color: alpha(@theme_fg_color, 0.12);
 }
-#rustfm-notebook treeview.view,
-#rustfm-notebook2 treeview.view {
+#folnix-notebook treeview.view,
+#folnix-notebook2 treeview.view {
     background-color: transparent;
     border: none;
     box-shadow: none;
     color: alpha(@theme_fg_color, 0.88);
 }
-#rustfm-notebook treeview.view header button,
-#rustfm-notebook2 treeview.view header button {
+#folnix-notebook treeview.view header button,
+#folnix-notebook2 treeview.view header button {
     min-height: 34px;
     padding: 0 10px;
     border: none;
@@ -281,22 +281,22 @@ paned > separator {
     font-weight: 600;
     color: alpha(@theme_fg_color, 0.6);
 }
-#rustfm-notebook treeview.view:selected,
-#rustfm-notebook treeview.view:selected:focus,
-#rustfm-notebook2 treeview.view:selected,
-#rustfm-notebook2 treeview.view:selected:focus {
+#folnix-notebook treeview.view:selected,
+#folnix-notebook treeview.view:selected:focus,
+#folnix-notebook2 treeview.view:selected,
+#folnix-notebook2 treeview.view:selected:focus {
     background-color: alpha(@theme_fg_color, 0.09);
     color: @theme_fg_color;
     border-radius: 8px;
 }
-#rustfm-notebook iconview,
-#rustfm-notebook2 iconview {
+#folnix-notebook iconview,
+#folnix-notebook2 iconview {
     background-color: transparent;
 }
-#rustfm-notebook iconview:selected,
-#rustfm-notebook iconview.cell:selected,
-#rustfm-notebook2 iconview:selected,
-#rustfm-notebook2 iconview.cell:selected {
+#folnix-notebook iconview:selected,
+#folnix-notebook iconview.cell:selected,
+#folnix-notebook2 iconview:selected,
+#folnix-notebook2 iconview.cell:selected {
     background-color: alpha(@theme_fg_color, 0.09);
     color: @theme_fg_color;
     border-radius: 10px;
@@ -356,7 +356,7 @@ pub fn run(options: CliOptions) -> Result<(), String> {
     }
 
     let app = gtk::Application::builder()
-        .application_id("org.github.kafudz.RustFM")
+        .application_id("org.github.kafudz.Folnix")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.connect_startup(|_| install_css());
@@ -388,7 +388,7 @@ pub fn run(options: CliOptions) -> Result<(), String> {
         }
     });
 
-    let program = env::args().next().unwrap_or_else(|| "rustfm".into());
+    let program = env::args().next().unwrap_or_else(|| "folnix".into());
     let _ = app.run_with_args(&[program.as_str()]);
     Ok(())
 }
@@ -524,7 +524,7 @@ impl AppState {
                 true
             }
             Err(error) => {
-                eprintln!("rustfm: cannot start single-instance socket: {error}");
+                eprintln!("folnix: cannot start single-instance socket: {error}");
                 // A secondary process has its own PID socket, so an IPC
                 // failure there should not prevent its window from opening.
                 !self.ipc_primary
@@ -637,7 +637,7 @@ impl AppState {
     fn save_config(&self) {
         let config = self.config.borrow();
         if let Err(error) = config.save_profile(self.profile.as_deref()) {
-            eprintln!("rustfm: cannot save configuration: {error}");
+            eprintln!("folnix: cannot save configuration: {error}");
         }
     }
 
@@ -1146,7 +1146,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let path =
-            std::env::temp_dir().join(format!("rustfm-ui-{tag}-{}-{stamp}", std::process::id()));
+            std::env::temp_dir().join(format!("folnix-ui-{tag}-{}-{stamp}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
         path
     }
@@ -1277,7 +1277,7 @@ mod tests {
 
     #[test]
     fn detects_picture_heavy_folders() {
-        let dir = std::env::temp_dir().join(format!("rustfm-thumbs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("folnix-thumbs-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         assert!(!folder_prefers_thumbnails(&dir));
 

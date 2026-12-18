@@ -359,7 +359,7 @@ impl BrowserPage {
         self.tab_label
             .set_tooltip_text(Some(&self.path.borrow().to_string_lossy()));
         if self.is_active.get() {
-            self.window.set_title(&format!("{label} — RustFM"));
+            self.window.set_title(&format!("{label} — Folnix"));
         }
     }
 

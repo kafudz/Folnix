@@ -649,7 +649,7 @@ pub(super) fn spawn_reaping(command: &mut std::process::Command) -> std::io::Res
     let mut child = command.spawn()?;
     thread::spawn(move || {
         if let Err(error) = child.wait() {
-            eprintln!("rustfm: waiting for the spawned process failed: {error}");
+            eprintln!("folnix: waiting for the spawned process failed: {error}");
         }
     });
     Ok(())

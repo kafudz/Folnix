@@ -576,7 +576,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir =
-            std::env::temp_dir().join(format!("rustfm-rename-dir-{}-{stamp}", std::process::id()));
+            std::env::temp_dir().join(format!("folnix-rename-dir-{}-{stamp}", std::process::id()));
         fs::create_dir_all(dir.join("my.folder")).unwrap();
         let source = dir.join("my.folder");
         assert_eq!(rename_split(&source), ("my.folder".to_owned(), None));

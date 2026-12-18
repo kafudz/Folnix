@@ -1,13 +1,13 @@
 [Desktop Entry]
 Type=Application
-Name=RustFM
+Name=Folnix
 GenericName=File Manager
 Comment=Browse and manage local files
-Exec=rustfm %U
+Exec=folnix %U
 Icon=system-file-manager
 Terminal=false
 Categories=System;FileTools;FileManager;
 MimeType=inode/directory;application/x-directory;
 Keywords=files;manager;folder;browse;
 StartupNotify=true
-StartupWMClass=rustfm
+StartupWMClass=folnix

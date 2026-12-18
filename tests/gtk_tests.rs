@@ -10,7 +10,7 @@ use gtk::prelude::*;
 
 use std::panic;
 
-use rustfm::dnd::{drop_targets, uri_targets, URI_INFO, URI_TARGET, XDS_INFO, XDS_TARGET};
+use folnix::dnd::{drop_targets, uri_targets, URI_INFO, URI_TARGET, XDS_INFO, XDS_TARGET};
 
 fn run_subtest(name: &str, f: impl FnOnce()) -> Result<(), String> {
     match panic::catch_unwind(panic::AssertUnwindSafe(f)) {
@@ -86,7 +86,7 @@ fn folder_tree_test() {
         .expect("application from dual_pane subtest")
         .downcast::<gtk::Application>()
         .expect("registered app is a GtkApplication");
-    let root = std::env::temp_dir().join(format!("rustfm-tree-test-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("folnix-tree-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("home/SubDir")).unwrap();
     std::fs::write(root.join("home/file.txt"), b"x").unwrap();
@@ -95,8 +95,8 @@ fn folder_tree_test() {
     // children of "/" is too broad, so instead expand Home and
     // assert its children loaded (non-empty), plus expand a known
     // probe by creating it under $HOME would pollute the real home.
-    let state = rustfm::ui::AppState::for_tests(app.clone(), root.join("config"));
-    let window = rustfm::ui::MainWindow::for_tests(state.clone());
+    let state = folnix::ui::AppState::for_tests(app.clone(), root.join("config"));
+    let window = folnix::ui::MainWindow::for_tests(state.clone());
     window.test_register(&state);
     window.test_expand_tree_first_row();
     let children = window.test_tree_children();
@@ -110,9 +110,9 @@ fn folder_tree_test() {
 
 fn virtual_places_test() {
     // Trash view mirrors the real trash listing.
-    let ctx = rustfm::trash::TrashContext::default();
+    let ctx = folnix::trash::TrashContext::default();
     let listed = ctx.list().unwrap_or_default().len();
-    let view = rustfm::ui::trash_view_entries_for_tests();
+    let view = folnix::ui::trash_view_entries_for_tests();
     assert_eq!(view.len(), listed);
 }
 
@@ -123,7 +123,7 @@ fn dual_pane_test() {
         .unwrap()
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "rustfm-dual-pane-test-{}-{stamp}",
+        "folnix-dual-pane-test-{}-{stamp}",
         std::process::id()
     ));
     let work = root.join("work");
@@ -132,15 +132,15 @@ fn dual_pane_test() {
     std::fs::write(work.join("alpha.txt"), b"a").unwrap();
     std::fs::write(work.join("gamma.txt"), b"g").unwrap();
     std::fs::write(subdir.join("beta.txt"), b"b").unwrap();
-    let app_id = format!("org.github.kafudz.RustFM.DualTest{}", std::process::id());
+    let app_id = format!("org.github.kafudz.Folnix.DualTest{}", std::process::id());
     let app = gtk::Application::builder()
         .application_id(&app_id)
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     // Emit startup so adding windows is not a GTK critical.
     let _ = app.register(gio::Cancellable::NONE);
-    let state = rustfm::ui::AppState::for_tests(app, root.join("config"));
-    let window = rustfm::ui::MainWindow::for_tests(state.clone());
+    let state = folnix::ui::AppState::for_tests(app, root.join("config"));
+    let window = folnix::ui::MainWindow::for_tests(state.clone());
     window.test_register(&state);
 
     // Pump the main context (scans and transfer completions
@@ -177,8 +177,8 @@ fn dual_pane_test() {
             std::thread::sleep(Duration::from_millis(10));
         }
     };
-    let page_path = |page: &rustfm::ui::BrowserPage| page.test_path();
-    let select_named = |page: &rustfm::ui::BrowserPage, name: &str| {
+    let page_path = |page: &folnix::ui::BrowserPage| page.test_path();
+    let select_named = |page: &folnix::ui::BrowserPage, name: &str| {
         // Entries are set before the GTK models are populated (the
         // populate step runs as idle batches), so wait for the rows
         // to exist before selecting by index.

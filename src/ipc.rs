@@ -202,7 +202,7 @@ pub fn socket_path_for(pid: u32, primary: bool) -> PathBuf {
     } else {
         format!("-instance-{pid}")
     };
-    let name = format!("rustfm-socket-{host}-{number}{suffix}");
+    let name = format!("folnix-socket-{host}-{number}{suffix}");
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
         let runtime = PathBuf::from(runtime);
         if runtime.is_dir() {
@@ -210,10 +210,10 @@ pub fn socket_path_for(pid: u32, primary: bool) -> PathBuf {
         }
     }
     let user = std::env::var("USER").unwrap_or_else(|_| "user".to_owned());
-    let base = std::env::temp_dir().join(format!(".rustfm-{user}"));
+    let base = std::env::temp_dir().join(format!(".folnix-{user}"));
     if let Err(error) = ensure_private_dir(&base) {
         eprintln!(
-            "rustfm: cannot create private IPC directory {}: {error}",
+            "folnix: cannot create private IPC directory {}: {error}",
             base.display()
         );
         return base.join(name);
@@ -252,8 +252,8 @@ pub fn instance_running(path: &Path) -> bool {
     }
 }
 
-const PROBE_REQUEST: &[u8] = b"\0rustfm-probe\n";
-const PROBE_RESPONSE: &[u8] = b"rustfm\n";
+const PROBE_REQUEST: &[u8] = b"\0folnix-probe\n";
+const PROBE_RESPONSE: &[u8] = b"folnix\n";
 
 /// Strict liveness probe for the forwarding path. A live server answers
 /// the probe immediately; a stale socket refuses the connection and is
@@ -324,7 +324,7 @@ impl IpcServer {
         if instance_responsive(&path) {
             return Err(io::Error::new(
                 io::ErrorKind::AddrInUse,
-                "another rustfm instance owns the IPC socket",
+                "another folnix instance owns the IPC socket",
             ));
         }
         if let Ok(metadata) = fs::symlink_metadata(&path) {
@@ -357,7 +357,7 @@ impl IpcServer {
             let accepted = Arc::clone(&accepted);
             workers.push(
                 thread::Builder::new()
-                    .name("rustfm-ipc-client".into())
+                    .name("folnix-ipc-client".into())
                     .spawn(move || loop {
                         let job = {
                             // Recover a poisoned lock instead of killing
@@ -375,7 +375,7 @@ impl IpcServer {
             );
         }
         let thread = thread::Builder::new()
-            .name("rustfm-ipc".into())
+            .name("folnix-ipc".into())
             .spawn(move || {
                 for incoming in listener.incoming() {
                     if thread_shutdown.load(Ordering::Acquire) {
@@ -525,7 +525,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir =
-            std::env::temp_dir().join(format!("rustfm-ipc-test-{}-{stamp}", std::process::id()));
+            std::env::temp_dir().join(format!("folnix-ipc-test-{}-{stamp}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let socket = dir.join("test-socket");
         let (tx, rx) = std::sync::mpsc::channel();

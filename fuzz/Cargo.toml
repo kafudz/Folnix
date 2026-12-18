@@ -1,12 +1,12 @@
 [package]
-name = "rustfm-fuzz"
+name = "folnix-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2021"
 
 [dependencies]
 libfuzzer-sys = "0.4"
-rustfm = { path = ".." }
+folnix = { path = ".." }
 
 [[bin]]
 name = "decode_arguments"

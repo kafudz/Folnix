@@ -39,7 +39,7 @@ fn populate_desktop_icons(state: &AppState, store: &ListStore) {
 pub(super) fn create_desktop_window(state: AppState) -> ApplicationWindow {
     let window = ApplicationWindow::builder()
         .application(&state.app)
-        .title("RustFM Desktop")
+        .title("Folnix Desktop")
         .decorated(false)
         .skip_taskbar_hint(true)
         .skip_pager_hint(true)

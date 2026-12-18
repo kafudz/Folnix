@@ -114,9 +114,9 @@ where
         .ok_or_else(|| CliError(format!("{option} requires a value")))
 }
 
-pub const HELP: &str = r#"RustFM - memory-safe file manager
+pub const HELP: &str = r#"Folnix - memory-safe file manager
 
-Usage: rustfm [OPTIONS] [DIRECTORY...]
+Usage: folnix [OPTIONS] [DIRECTORY...]
 
 Global options:
   -d, --daemon-mode          Run as a daemon

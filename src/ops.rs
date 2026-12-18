@@ -74,7 +74,7 @@ pub fn copy_path_with_progress_and_cancel(
                 // Copy to a sibling temp first; only rename over the
                 // destination once the copy fully succeeded, so a failed
                 // copy never destroys the existing file.
-                let temp = unique_sibling_path(destination, "rustfm-partial")?;
+                let temp = unique_sibling_path(destination, "folnix-partial")?;
                 let result = (|| {
                     copy_entry_with_progress(source, &temp, &source_meta, progress, cancel)?;
                     rename_replace(&temp, destination)
@@ -593,7 +593,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("rustfm-ops-{}-{stamp}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("folnix-ops-{}-{stamp}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
         path
     }

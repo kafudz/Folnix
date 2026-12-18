@@ -1,6 +1,6 @@
 //! GTK bookmark-file compatibility.
 //!
-//! rustfm integrates with the GTK bookmarks file at
+//! folnix integrates with the GTK bookmarks file at
 //! `$XDG_CONFIG_HOME/gtk-3.0/bookmarks`.  Each line is a `file://` URI followed
 //! by an optional human-readable label.  Reading and writing this shared format
 //! makes places added in this file manager visible to other GTK applications.
@@ -239,7 +239,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir =
-            std::env::temp_dir().join(format!("rustfm-bookmarks-{}-{stamp}", std::process::id()));
+            std::env::temp_dir().join(format!("folnix-bookmarks-{}-{stamp}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("bookmarks");
         let mut bookmarks = Bookmarks::default();

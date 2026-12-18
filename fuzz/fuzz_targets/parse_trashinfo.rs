@@ -16,11 +16,11 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 fuzz_target!(|data: &[u8]| {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
-        "rustfm-fuzz-trashinfo-{}-{n}.trashinfo",
+        "folnix-fuzz-trashinfo-{}-{n}.trashinfo",
         std::process::id()
     ));
     fs::write(&path, data).expect("write fuzz input");
-    let parsed = rustfm::trash::fuzz_parse_trashinfo_file(&path);
+    let parsed = folnix::trash::fuzz_parse_trashinfo_file(&path);
     if let Some((original, _date)) = parsed {
         // The parser must never hand back a path with a NUL byte.
         assert_matches_no_nul(&original);

@@ -22,7 +22,7 @@ pub fn show_error(parent: Option<&ApplicationWindow>, message: &str) {
         gtk::ButtonsType::Close,
         message,
     );
-    dialog.set_title("RustFM");
+    dialog.set_title("Folnix");
     dialog.run();
     dialog.close();
 }
@@ -35,7 +35,7 @@ pub fn confirm_dialog(parent: &ApplicationWindow, message: &str) -> bool {
         gtk::ButtonsType::Cancel,
         message,
     );
-    dialog.set_title("RustFM");
+    dialog.set_title("Folnix");
     dialog.add_button("Continue", ResponseType::Ok);
     dialog.set_default_response(ResponseType::Ok);
     let response = dialog.run();
@@ -147,7 +147,7 @@ pub fn show_about(parent: &ApplicationWindow) {
     content.set_margin(16);
 
     let title = Label::new(None);
-    title.set_markup("<span size=\"x-large\" weight=\"bold\">RustFM</span>");
+    title.set_markup("<span size=\"x-large\" weight=\"bold\">Folnix</span>");
     title.set_halign(Align::Start);
     content.pack_start(&title, false, false, 0);
 

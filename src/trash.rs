@@ -437,7 +437,7 @@ fn current_uid() -> u32 {
         static WARNED: std::sync::Once = std::sync::Once::new();
         WARNED.call_once(|| {
             eprintln!(
-                "rustfm: warning: could not determine current uid (no /proc/self); trash paths may be wrong"
+                "folnix: warning: could not determine current uid (no /proc/self); trash paths may be wrong"
             );
         });
         0
@@ -780,7 +780,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let path =
-            std::env::temp_dir().join(format!("rustfm-trash-{}-{stamp}", std::process::id()));
+            std::env::temp_dir().join(format!("folnix-trash-{}-{stamp}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
         path
     }

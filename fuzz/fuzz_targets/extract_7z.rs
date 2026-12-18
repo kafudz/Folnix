@@ -12,7 +12,7 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 fn scratch(tag: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir =
-        std::env::temp_dir().join(format!("rustfm-fuzz-{tag}-{}-{n}", std::process::id()));
+        std::env::temp_dir().join(format!("folnix-fuzz-{tag}-{}-{n}", std::process::id()));
     fs::create_dir_all(&dir).expect("create fuzz scratch dir");
     dir
 }
@@ -27,12 +27,12 @@ fuzz_target!(|data: &[u8]| {
     let out = root.join("out");
     fs::create_dir_all(&out).expect("create out dir");
     fs::write(&archive, data).expect("write fuzz input");
-    let limits = rustfm::archive::ExtractLimits {
+    let limits = folnix::archive::ExtractLimits {
         max_entries: 1_000,
         max_total_bytes: 16 * 1024 * 1024,
         max_entry_bytes: 16 * 1024 * 1024,
         max_ratio: 1_000,
     };
-    let _ = rustfm::archive::extract_with_limits(&archive, &out, &limits, &mut |_, _, _| {});
+    let _ = folnix::archive::extract_with_limits(&archive, &out, &limits, &mut |_, _, _| {});
     let _ = fs::remove_dir_all(&root);
 });

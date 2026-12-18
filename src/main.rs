@@ -2,21 +2,21 @@
 
 use std::{env, process};
 
-use rustfm::cli::{parse_args, CliAction, HELP};
+use folnix::cli::{parse_args, CliAction, HELP};
 
 fn main() {
     match parse_args(env::args_os().skip(1)) {
         Ok(CliAction::Help) => print!("{HELP}"),
-        Ok(CliAction::Version) => println!("rustfm {}", env!("CARGO_PKG_VERSION")),
+        Ok(CliAction::Version) => println!("folnix {}", env!("CARGO_PKG_VERSION")),
         Ok(CliAction::Run(options)) => {
-            if let Err(error) = rustfm::ui::run(options) {
-                eprintln!("rustfm: {error}");
+            if let Err(error) = folnix::ui::run(options) {
+                eprintln!("folnix: {error}");
                 process::exit(1);
             }
         }
         Err(error) => {
-            eprintln!("rustfm: {}", error.0);
-            eprintln!("Try 'rustfm --help' for usage.");
+            eprintln!("folnix: {}", error.0);
+            eprintln!("Try 'folnix --help' for usage.");
             process::exit(2);
         }
     }

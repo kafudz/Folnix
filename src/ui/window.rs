@@ -7,7 +7,7 @@ impl MainWindow {
         let config = state.config.borrow();
         let window = ApplicationWindow::builder()
             .application(&state.app)
-            .title("RustFM")
+            .title("Folnix")
             .default_width(config.window_width)
             .default_height(config.window_height)
             .build();
@@ -28,7 +28,7 @@ impl MainWindow {
         // The location entry takes the place of the window title so the
         // address bar sits in the title area, browser-style.
         let location = Entry::new();
-        location.set_widget_name("rustfm-location");
+        location.set_widget_name("folnix-location");
         location.set_icon_from_icon_name(EntryIconPosition::Primary, Some("folder-symbolic"));
         location.set_icon_tooltip_text(EntryIconPosition::Primary, Some("Current location"));
         location.set_placeholder_text(Some("Location"));
@@ -68,7 +68,7 @@ impl MainWindow {
         // Rectangular search bar at the top of the sidebar, above
         // the places list (Home first); packed into sidebar_box below.
         let search_entry = SearchEntry::new();
-        search_entry.set_widget_name("rustfm-search");
+        search_entry.set_widget_name("folnix-search");
         search_entry.set_placeholder_text(Some("Search…"));
         search_entry.set_hexpand(true);
         search_entry.set_tooltip_text(Some("Find files (Ctrl+F)"));
@@ -154,21 +154,21 @@ impl MainWindow {
         let sidebar_box = GtkBox::new(Orientation::Vertical, 0);
         // Name the box (not the treeview) so the background spans the full
         // height even when the treeview is shorter than the pane.
-        sidebar_box.set_widget_name("rustfm-sidebar");
+        sidebar_box.set_widget_name("folnix-sidebar");
         sidebar_box.pack_start(&search_entry, false, false, 0);
         sidebar_box.pack_start(&sidebar_scroll, true, true, 0);
 
         let notebook = Notebook::new();
         notebook.set_scrollable(true);
         notebook.set_show_border(false);
-        notebook.set_widget_name("rustfm-notebook");
+        notebook.set_widget_name("folnix-notebook");
 
         // Second notebook for the dual-pane (split) view; hidden until
         // "Open in New Pane" (or the Dual Pane menu toggle) shows it.
         let notebook2 = Notebook::new();
         notebook2.set_scrollable(true);
         notebook2.set_show_border(false);
-        notebook2.set_widget_name("rustfm-notebook2");
+        notebook2.set_widget_name("folnix-notebook2");
         // `no_show_all` keeps the window's show_all() from making the
         // second pane visible before it is requested; explicit
         // set_visible(true) still works.
@@ -198,11 +198,11 @@ impl MainWindow {
         let status = Label::new(Some("Ready"));
         status.set_halign(Align::Start);
         status.set_ellipsize(pango::EllipsizeMode::End);
-        status.set_widget_name("rustfm-status");
+        status.set_widget_name("folnix-status");
         let disk_status = Label::new(None);
         disk_status.set_halign(Align::End);
         disk_status.set_ellipsize(pango::EllipsizeMode::End);
-        disk_status.set_widget_name("rustfm-disk-status");
+        disk_status.set_widget_name("folnix-disk-status");
         disk_status.style_context().add_class("dim-label");
         // Disk-usage slider beside the "N free" label: filled in
         // proportion to space used on the current folder's device.
@@ -210,7 +210,7 @@ impl MainWindow {
         disk_bar.set_min_value(0.0);
         disk_bar.set_max_value(1.0);
         disk_bar.set_value(0.0);
-        disk_bar.set_widget_name("rustfm-disk-slider");
+        disk_bar.set_widget_name("folnix-disk-slider");
         disk_bar.set_size_request(100, -1);
         disk_bar.set_valign(Align::Center);
         disk_bar.set_visible(false);
@@ -229,7 +229,7 @@ impl MainWindow {
         transfer_bar.set_size_request(260, -1);
 
         let transfer_card = GtkBox::new(Orientation::Vertical, 6);
-        transfer_card.set_widget_name("rustfm-transfer");
+        transfer_card.set_widget_name("folnix-transfer");
         transfer_card.set_halign(Align::End);
         transfer_card.set_valign(Align::End);
         transfer_card.set_margin_end(12);
@@ -247,7 +247,7 @@ impl MainWindow {
         overlay.add_overlay(&transfer_card);
 
         let status_bar = GtkBox::new(Orientation::Horizontal, 0);
-        status_bar.set_widget_name("rustfm-statusbar");
+        status_bar.set_widget_name("folnix-statusbar");
         status_bar.pack_start(&status, true, true, 0);
         status_bar.pack_end(&disk_status, false, false, 0);
         status_bar.pack_end(&disk_bar, false, false, 6);
