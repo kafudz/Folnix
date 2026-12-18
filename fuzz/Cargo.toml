@@ -21,6 +21,10 @@ name = "extract_tar"
 path = "fuzz_targets/extract_tar.rs"
 
 [[bin]]
+name = "extract_7z"
+path = "fuzz_targets/extract_7z.rs"
+
+[[bin]]
 name = "parse_7z_listing"
 path = "fuzz_targets/parse_7z_listing.rs"
 

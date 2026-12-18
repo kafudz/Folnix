@@ -1,6 +1,6 @@
 # Maintainer: kafudz
 pkgname=rustfm
-pkgver=0.2.7
+pkgver=0.2.8
 pkgrel=2
 pkgdesc='Fast, memory-safe file manager written in Rust'
 arch=('x86_64' 'aarch64')

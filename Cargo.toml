@@ -1,6 +1,6 @@
 [package]
 name = "rustfm"
-version = "0.2.7"
+version = "0.2.8"
 edition = "2021"
 rust-version = "1.88"
 description = "Fast, memory-safe file manager written in Rust"
@@ -23,7 +23,6 @@ gtk = { version = "0.18", features = ["v3_24"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = "1"
-sevenz-rust = "0.6.1"
 async-channel = "2"
 
 [lints.rust]

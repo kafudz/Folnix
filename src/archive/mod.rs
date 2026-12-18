@@ -20,19 +20,19 @@
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
-    io::{self, BufReader, BufWriter, Read, Seek, Write},
+    io::{self, BufReader, BufWriter, Read, Write},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
-use sevenz_rust::{SevenZArchiveEntry, SevenZWriter};
-
 mod limits;
+mod lzma;
 mod paths;
 mod rar;
 mod sevenz;
+mod sevenz_format;
 mod tar;
 mod zip;
 
@@ -323,64 +323,6 @@ fn zip_datetime(unix: i64) -> Option<::zip::DateTime> {
     .ok()
 }
 
-fn sevenz_error(error: sevenz_rust::Error) -> io::Error {
-    match error {
-        sevenz_rust::Error::Io(error, _) => error,
-        other => io::Error::new(io::ErrorKind::InvalidData, other.to_string()),
-    }
-}
-
-fn add_tree_7z<W: Write + Seek>(
-    writer: &mut SevenZWriter<W>,
-    path: &Path,
-    name: &str,
-    skip: &Path,
-    progress: &mut dyn FnMut(u64, Option<u64>, &str),
-    done: &mut u64,
-) -> io::Result<()> {
-    if path == skip {
-        return Ok(());
-    }
-    let meta = fs::symlink_metadata(path)?;
-    let kind = meta.file_type();
-    if kind.is_symlink() {
-        // The 7z crate has no portable symlink representation; skip links.
-        return Ok(());
-    }
-    let entry = SevenZArchiveEntry::from_path(path, name.to_owned());
-    if kind.is_dir() {
-        writer
-            .push_archive_entry::<&[u8]>(entry, None)
-            .map_err(sevenz_error)?;
-        let mut children = fs::read_dir(path)?
-            .map(|child| child.map(|child| child.file_name()))
-            .collect::<io::Result<Vec<OsString>>>()?;
-        children.sort();
-        for child in children {
-            let child_name = format!("{name}/{}", child.to_string_lossy());
-            add_tree_7z(
-                writer,
-                &path.join(&child),
-                &child_name,
-                skip,
-                progress,
-                done,
-            )?;
-        }
-        Ok(())
-    } else if kind.is_file() {
-        let input = File::open(path)?;
-        writer
-            .push_archive_entry(entry, Some(input))
-            .map_err(sevenz_error)?;
-        *done = done.saturating_add(meta.len());
-        progress(*done, None, name);
-        Ok(())
-    } else {
-        Ok(())
-    }
-}
-
 fn add_tree(
     sink: &mut dyn Sink,
     path: &Path,
@@ -476,17 +418,62 @@ fn write_archive(
             "creating RAR archives is not supported (no free RAR encoder)",
         )),
         ArchiveFormat::SevenZ => {
-            let mut writer = SevenZWriter::new(output).map_err(sevenz_error)?;
+            // Collect entries (files read fully; archives here are
+            // user-sized selections, and the stored format keeps the
+            // writer simple) then emit via the in-tree writer.
+            let mut entries: Vec<(String, bool, Vec<u8>)> = Vec::new();
+            fn collect(
+                path: &Path,
+                name: &str,
+                skip: &Path,
+                entries: &mut Vec<(String, bool, Vec<u8>)>,
+                progress: &mut dyn FnMut(u64, Option<u64>, &str),
+                done: &mut u64,
+            ) -> io::Result<()> {
+                if path == skip {
+                    return Ok(());
+                }
+                let meta = fs::symlink_metadata(path)?;
+                let kind = meta.file_type();
+                if kind.is_symlink() {
+                    return Ok(()); // no portable 7z symlink type here
+                }
+                if kind.is_dir() {
+                    entries.push((name.to_owned(), true, Vec::new()));
+                    let mut children = fs::read_dir(path)?
+                        .map(|c| c.map(|c| c.file_name()))
+                        .collect::<io::Result<Vec<OsString>>>()?;
+                    children.sort();
+                    for child in children {
+                        let child_name = format!("{name}/{}", child.to_string_lossy());
+                        collect(
+                            &path.join(&child),
+                            &child_name,
+                            skip,
+                            entries,
+                            progress,
+                            done,
+                        )?;
+                    }
+                } else if kind.is_file() {
+                    let data = fs::read(path)?;
+                    *done = done.saturating_add(data.len() as u64);
+                    progress(*done, None, name);
+                    entries.push((name.to_owned(), false, data));
+                }
+                Ok(())
+            }
             for source in sources {
                 let name = source
                     .file_name()
                     .ok_or_else(|| invalid(format!("{} has no file name", source.display())))?
                     .to_string_lossy()
                     .into_owned();
-                add_tree_7z(&mut writer, source, &name, temp, progress, &mut done)?;
+                collect(source, &name, temp, &mut entries, progress, &mut done)?;
             }
-            let mut inner = writer.finish()?;
-            inner.flush()
+            let mut out = output;
+            sevenz::write_7z(&mut out, entries)?;
+            out.flush()
         }
     }
 }

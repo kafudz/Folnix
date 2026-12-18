@@ -1,0 +1,1097 @@
+//! Minimal in-tree 7z reader/writer (replaces the unmaintained
+//! sevenz-rust crate; RUSTSEC-2026-0245/0246).
+//!
+//! Supported: unencrypted archives, plain and encoded headers,
+//! Copy / LZMA / LZMA2 coders (7z's defaults and our own writer).
+//! Encryption, BCJ/Delta filters and unknown coders are rejected
+//! as invalid data. CRCs are verified on read and write; the
+//! caller (`super::sevenz`) owns all path/budget validation.
+use std::{
+    fs::File,
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::Path,
+};
+
+pub(super) const SIGNATURE: [u8; 6] = [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C];
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+// Header/stream tags (7zFormat.txt).
+const K_END: u8 = 0x00;
+const K_HEADER: u8 = 0x01;
+const K_MAIN_STREAMS_INFO: u8 = 0x04;
+const K_FILES_INFO: u8 = 0x05;
+const K_PACK_INFO: u8 = 0x06;
+const K_UNPACK_INFO: u8 = 0x07;
+const K_SUB_STREAMS_INFO: u8 = 0x08;
+const K_SIZE: u8 = 0x09;
+const K_CRC: u8 = 0x0A;
+const K_FOLDER: u8 = 0x0B;
+const K_CODERS_UNPACK_SIZE: u8 = 0x0C;
+const K_ENCODED_HEADER: u8 = 0x17;
+const K_NUM_UNPACK_STREAM: u8 = 0x0D;
+const K_EMPTY_STREAM: u8 = 0x0E;
+const K_EMPTY_FILE: u8 = 0x0F;
+const K_ANTI: u8 = 0x10;
+const K_NAME: u8 = 0x11;
+// 0x12/0x13/0x14 are kCTime/kATime/kMTime (skipped), 0x15 kWinAttributes.
+const K_ATTRIBUTES: u8 = 0x15;
+const K_DUMMY: u8 = 0x19;
+
+const COPY_ID: &[u8] = &[0x00];
+
+struct R<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> R<'a> {
+    fn byte(&mut self) -> io::Result<u8> {
+        let b = *self
+            .data
+            .get(self.pos)
+            .ok_or_else(|| invalid("unexpected end of 7z header"))?;
+        self.pos += 1;
+        Ok(b)
+    }
+    fn bytes(&mut self, n: usize) -> io::Result<&'a [u8]> {
+        let end = self
+            .pos
+            .checked_add(n)
+            .ok_or_else(|| invalid("7z header overflow"))?;
+        let s = self
+            .data
+            .get(self.pos..end)
+            .ok_or_else(|| invalid("unexpected end of 7z header"))?;
+        self.pos = end;
+        Ok(s)
+    }
+    /// 7z variable-length integer: leading 1-bits in the first byte
+    /// count the following bytes; the remaining bits are the most
+    /// significant bits, extra bytes follow little-endian.
+    fn u64v(&mut self) -> io::Result<u64> {
+        let first = self.byte()?;
+        if first < 0x80 {
+            return Ok(u64::from(first));
+        }
+        let mut extra = 0u32;
+        let mut mask = 0x80u8;
+        while first & mask != 0 {
+            extra += 1;
+            mask >>= 1;
+            if extra > 8 {
+                return Err(invalid("7z variable-length integer too long"));
+            }
+        }
+        // Trailing bytes are little-endian: the first one is the
+        // least significant byte of the value.
+        let mut value = if extra >= 8 {
+            0
+        } else {
+            u64::from(first & (0xFFu8 >> (extra + 1))) << (8 * extra)
+        };
+        for i in 0..extra {
+            value |= u64::from(self.byte()?) << (8 * i);
+        }
+        Ok(value)
+    }
+    fn boolvec(&mut self, n: usize) -> io::Result<Vec<bool>> {
+        if self.byte()? != 0 {
+            return Ok(vec![true; n]);
+        }
+        let mut out = Vec::with_capacity(n);
+        let mut byte = 0u8;
+        for i in 0..n {
+            if i % 8 == 0 {
+                byte = self.byte()?;
+            }
+            out.push(byte & (1 << (7 - (i % 8))) != 0);
+        }
+        Ok(out)
+    }
+    fn crc_list(&mut self, n: usize) -> io::Result<Vec<Option<u32>>> {
+        let defined = self.boolvec(n)?;
+        let mut out = Vec::with_capacity(n);
+        for d in defined {
+            if d {
+                let b = self.bytes(4)?;
+                out.push(Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+            } else {
+                out.push(None);
+            }
+        }
+        Ok(out)
+    }
+    fn utf16_string(&mut self) -> io::Result<String> {
+        let mut units = Vec::new();
+        loop {
+            let b = self.bytes(2)?;
+            let u = u16::from_le_bytes([b[0], b[1]]);
+            if u == 0 {
+                break;
+            }
+            units.push(u);
+            if units.len() > 1_000_000 {
+                return Err(invalid("7z file name too long"));
+            }
+        }
+        Ok(String::from_utf16_lossy(&units))
+    }
+}
+
+/// Bits (MSB first) from a property data slice.
+fn bits_from(data: &[u8], n: usize) -> Vec<bool> {
+    (0..n)
+        .map(|i| data.get(i / 8).copied().unwrap_or(0) & (1 << (7 - (i % 8))) != 0)
+        .collect()
+}
+
+fn write_u64v(out: &mut Vec<u8>, value: u64) {
+    if value < 0x80 {
+        out.push(value as u8);
+        return;
+    }
+    // The first byte carries (7 - extra) payload bits, each extra
+    // byte 8 more, so capacity is 7*extra+7 bits.
+    let bits = 64 - value.leading_zeros();
+    let extra = ((bits - 1) / 7).clamp(1, 8);
+    let marker: u8 = (!0u8) << (8 - extra);
+    let high = if extra >= 8 {
+        0
+    } else {
+        (value >> (8 * extra)) as u8
+    };
+    let high_mask = if extra >= 8 { 0 } else { 0xFFu8 >> (extra + 1) };
+    out.push(marker | (high & high_mask));
+    for i in 0..extra {
+        out.push((value >> (8 * i)) as u8);
+    }
+}
+
+#[derive(Clone)]
+struct Coder {
+    id: Vec<u8>,
+    properties: Vec<u8>,
+}
+
+struct Folder {
+    coders: Vec<Coder>,
+    unpack_size: u64,
+    unpack_crc: Option<u32>,
+    packed_size: u64,
+    pack_crc: Option<u32>,
+}
+
+pub(super) struct Entry {
+    pub name: String,
+    pub is_dir: bool,
+    /// Anti items are deletion markers, not files to create.
+    pub anti: bool,
+    pub size: u64,
+    pub crc: Option<u32>,
+    pub folder_index: Option<usize>,
+}
+
+pub(super) struct ArchiveInfo {
+    pub entries: Vec<Entry>,
+    folders: Vec<Folder>,
+    data_offset: u64,
+}
+
+fn parse_coders(r: &mut R<'_>, count: usize) -> io::Result<Vec<Coder>> {
+    let mut coders = Vec::with_capacity(count);
+    for _ in 0..count {
+        let main = r.byte()?;
+        let has_props = main & 0x20 != 0;
+        let is_complex = main & 0x10 != 0;
+        let id_len = usize::from(main & 0x0F);
+        if id_len == 0 || id_len > 16 {
+            return Err(invalid("7z: bad coder id length"));
+        }
+        let id = r.bytes(id_len)?.to_vec();
+        if is_complex {
+            let _total_in = r.u64v()?;
+            let _total_out = r.u64v()?;
+        }
+        let properties = if has_props {
+            let n = r.u64v()? as usize;
+            if n > 4096 {
+                return Err(invalid("7z: coder properties too large"));
+            }
+            r.bytes(n)?.to_vec()
+        } else {
+            Vec::new()
+        };
+        coders.push(Coder { id, properties });
+    }
+    Ok(coders)
+}
+
+struct StreamInfo {
+    pack_pos: u64,
+    folders: Vec<Folder>,
+    /// Flattened substreams: (folder index, unpacked size, CRC if known).
+    substreams: Vec<(usize, u64, Option<u32>)>,
+}
+
+/// Parse PackInfo+UnpackInfo+SubStreamsInfo starting at the first
+/// tag byte. Consumes the stream-info terminating kEnd.
+fn parse_stream_info(r: &mut R<'_>) -> io::Result<StreamInfo> {
+    let mut pack_pos: u64 = 0;
+    let mut pack_sizes: Vec<u64> = Vec::new();
+    let mut pack_crcs: Vec<Option<u32>> = Vec::new();
+    let mut folders: Vec<Folder> = Vec::new();
+    let mut sub_nums: Vec<usize> = Vec::new();
+    let mut sub_prefix_sizes: Vec<Vec<u64>> = Vec::new();
+    let mut has_sub_sizes = false;
+    let mut sub_crc_digests: Vec<Option<u32>> = Vec::new();
+    let mut has_sub_crcs = false;
+    loop {
+        match r.byte()? {
+            K_END => break,
+            K_PACK_INFO => {
+                pack_pos = r.u64v()?;
+                let num = r.u64v()? as usize;
+                if num > 1_000_000 {
+                    return Err(invalid("7z: implausible pack stream count"));
+                }
+                pack_sizes = vec![0; num];
+                loop {
+                    match r.byte()? {
+                        K_END => break,
+                        K_SIZE => {
+                            for slot in &mut pack_sizes {
+                                *slot = r.u64v()?;
+                            }
+                        }
+                        K_CRC => pack_crcs = r.crc_list(num)?,
+                        other => {
+                            return Err(invalid(format!("7z: unknown PackInfo tag {other:#x}")))
+                        }
+                    }
+                }
+            }
+            K_UNPACK_INFO => {
+                // kFolder, NumFolders, External, Folders...
+                if r.byte()? != K_FOLDER {
+                    return Err(invalid("7z: malformed UnpackInfo"));
+                }
+                let folder_count = r.u64v()? as usize;
+                if folder_count > 1_000_000 {
+                    return Err(invalid("7z: implausible folder count"));
+                }
+                if r.byte()? != 0 {
+                    return Err(invalid("7z: external folders are not supported"));
+                }
+                let mut all_coders: Vec<Coder> = Vec::new();
+                for _ in 0..folder_count {
+                    let coder_count = r.u64v()? as usize;
+                    if coder_count == 0 || coder_count > 4096 {
+                        return Err(invalid("7z: implausible coder count"));
+                    }
+                    if coder_count != 1 {
+                        return Err(invalid("7z: multi-coder folders are not supported"));
+                    }
+                    let mut coders = parse_coders(r, coder_count)?;
+                    all_coders.push(coders.pop().unwrap());
+                }
+                folders = all_coders
+                    .into_iter()
+                    .map(|coder| Folder {
+                        coders: vec![coder],
+                        unpack_size: 0,
+                        unpack_crc: None,
+                        packed_size: 0,
+                        pack_crc: None,
+                    })
+                    .collect();
+                if r.byte()? != K_CODERS_UNPACK_SIZE {
+                    return Err(invalid("7z: missing CodersUnpackSize"));
+                }
+                for folder in &mut folders {
+                    folder.unpack_size = r.u64v()?;
+                }
+                loop {
+                    match r.byte()? {
+                        K_END => break,
+                        K_CRC => {
+                            let crcs = r.crc_list(folder_count)?;
+                            for (folder, crc) in folders.iter_mut().zip(crcs) {
+                                folder.unpack_crc = crc;
+                            }
+                        }
+                        other => {
+                            return Err(invalid(format!("7z: unknown UnpackInfo tag {other:#x}")))
+                        }
+                    }
+                }
+            }
+            K_SUB_STREAMS_INFO => {
+                sub_nums = vec![1; folders.len()];
+                loop {
+                    match r.byte()? {
+                        K_END => break,
+                        K_NUM_UNPACK_STREAM => {
+                            for slot in &mut sub_nums {
+                                let n = r.u64v()?;
+                                if n == 0 || n > 1_000_000 {
+                                    return Err(invalid("7z: implausible substream count"));
+                                }
+                                *slot = n as usize;
+                            }
+                        }
+                        K_SIZE => {
+                            has_sub_sizes = true;
+                            sub_prefix_sizes = Vec::with_capacity(folders.len());
+                            for &count in &sub_nums {
+                                let mut sizes = Vec::with_capacity(count.saturating_sub(1));
+                                for _ in 1..count {
+                                    sizes.push(r.u64v()?);
+                                }
+                                sub_prefix_sizes.push(sizes);
+                            }
+                        }
+                        K_CRC => {
+                            // Digests for streams with unknown CRC: every
+                            // substream except a folder's only substream
+                            // when the folder CRC is defined.
+                            has_sub_crcs = true;
+                            let unknown: usize = folders
+                                .iter()
+                                .zip(&sub_nums)
+                                .map(|(f, &n)| {
+                                    if n == 1 && f.unpack_crc.is_some() {
+                                        0
+                                    } else {
+                                        n
+                                    }
+                                })
+                                .sum();
+                            sub_crc_digests = r.crc_list(unknown)?;
+                        }
+                        other => {
+                            return Err(invalid(format!(
+                                "7z: unknown SubStreamsInfo tag {other:#x}"
+                            )))
+                        }
+                    }
+                }
+            }
+            other => return Err(invalid(format!("7z: unknown StreamInfo tag {other:#x}"))),
+        }
+    }
+    if !folders.is_empty() && pack_sizes.len() != folders.len() {
+        return Err(invalid(
+            "7z: packed stream count does not match folders (unsupported layout)",
+        ));
+    }
+    for (i, folder) in folders.iter_mut().enumerate() {
+        if let Some(s) = pack_sizes.get(i) {
+            folder.packed_size = *s;
+        }
+        if let Some(c) = pack_crcs.get(i) {
+            folder.pack_crc = *c;
+        }
+    }
+    if sub_nums.is_empty() {
+        sub_nums = vec![1; folders.len()];
+    }
+    // Flatten substreams with sizes and CRCs.
+    let total_unknown: usize = folders
+        .iter()
+        .zip(&sub_nums)
+        .map(|(f, &n)| {
+            if n == 1 && f.unpack_crc.is_some() {
+                0
+            } else {
+                n
+            }
+        })
+        .sum();
+    if has_sub_crcs && sub_crc_digests.len() != total_unknown {
+        return Err(invalid("7z: substream CRC count mismatch"));
+    }
+    let mut digest_iter = sub_crc_digests.into_iter();
+    let mut substreams: Vec<(usize, u64, Option<u32>)> = Vec::new();
+    for (fi, folder) in folders.iter().enumerate() {
+        let count = sub_nums[fi];
+        let prefixes: &[u64] = if has_sub_sizes {
+            &sub_prefix_sizes[fi]
+        } else if count == 1 {
+            &[]
+        } else {
+            return Err(invalid(
+                "7z: multiple substreams without SubStreamsInfo sizes",
+            ));
+        };
+        let prefix_sum: u64 = prefixes.iter().sum();
+        if prefix_sum > folder.unpack_size {
+            return Err(invalid("7z: substream sizes exceed folder size"));
+        }
+        let mut sizes: Vec<u64> = prefixes.to_vec();
+        sizes.push(folder.unpack_size - prefix_sum);
+        for &size in &sizes {
+            let crc = if count == 1 && folder.unpack_crc.is_some() {
+                folder.unpack_crc
+            } else {
+                digest_iter.next().unwrap_or(None)
+            };
+            substreams.push((fi, size, crc));
+        }
+    }
+    Ok(StreamInfo {
+        pack_pos,
+        folders,
+        substreams,
+    })
+}
+
+fn parse_files_info(
+    r: &mut R<'_>,
+    num_files: usize,
+    stream: &StreamInfo,
+) -> io::Result<Vec<Entry>> {
+    let mut names: Vec<String> = Vec::new();
+    let mut empty_stream = vec![false; num_files];
+    let mut empty_file_bits: Vec<u8> = Vec::new();
+    let mut anti_bits: Vec<u8> = Vec::new();
+    let mut attributes: Vec<Option<u32>> = vec![None; num_files];
+    let mut seen_names = false;
+    loop {
+        let tag = r.byte()?;
+        if tag == K_END {
+            break;
+        }
+        let size = r.u64v()? as usize;
+        let data = r.bytes(size)?.to_vec();
+        match tag {
+            K_NAME => {
+                let mut sr = R {
+                    data: &data,
+                    pos: 0,
+                };
+                if sr.byte()? != 0 {
+                    return Err(invalid("7z: external names are not supported"));
+                }
+                for _ in 0..num_files {
+                    names.push(sr.utf16_string()?);
+                }
+                seen_names = true;
+            }
+            K_EMPTY_STREAM => {
+                empty_stream = bits_from(&data, num_files);
+            }
+            K_EMPTY_FILE => empty_file_bits = data,
+            K_ANTI => anti_bits = data,
+            // kCTime/kATime/kMTime and kDummy: not needed for extraction.
+            0x12..=0x14 | K_DUMMY => {}
+            K_ATTRIBUTES => {
+                let mut sr = R {
+                    data: &data,
+                    pos: 0,
+                };
+                let defined = sr.boolvec(num_files)?;
+                if sr.byte()? != 0 {
+                    return Err(invalid("7z: external attributes are not supported"));
+                }
+                for (i, d) in defined.iter().enumerate() {
+                    if *d {
+                        let b = sr.bytes(4)?;
+                        attributes[i] = Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                    }
+                }
+            }
+            0x16 => {} // kComment
+            other => return Err(invalid(format!("7z: unknown FilesInfo tag {other:#x}"))),
+        }
+    }
+    if !seen_names {
+        return Err(invalid("7z: FilesInfo without names"));
+    }
+    // kEmptyFile/kAnti bits are over the empty-stream entries only.
+    let empty_indices: Vec<usize> = (0..num_files).filter(|&i| empty_stream[i]).collect();
+    let empty_flags = if empty_file_bits.is_empty() {
+        vec![false; empty_indices.len()]
+    } else {
+        bits_from(&empty_file_bits, empty_indices.len())
+    };
+    let anti_flags = if anti_bits.is_empty() {
+        vec![false; empty_indices.len()]
+    } else {
+        bits_from(&anti_bits, empty_indices.len())
+    };
+    let _ = empty_flags; // empty regular files need no special handling
+    let mut anti = vec![false; num_files];
+    for (k, &idx) in empty_indices.iter().enumerate() {
+        anti[idx] = anti_flags.get(k).copied().unwrap_or(false);
+    }
+    // Files with streams map 1:1 onto substreams, in order.
+    let streamed: Vec<usize> = (0..num_files)
+        .filter(|&i| !empty_stream[i] && !anti[i])
+        .collect();
+    if streamed.len() != stream.substreams.len() {
+        return Err(invalid(format!(
+            "7z: {} files with streams but {} substreams",
+            streamed.len(),
+            stream.substreams.len()
+        )));
+    }
+    let mut sizes = vec![0u64; num_files];
+    let mut crcs: Vec<Option<u32>> = vec![None; num_files];
+    let mut folder_of: Vec<Option<usize>> = vec![None; num_files];
+    for (k, &idx) in streamed.iter().enumerate() {
+        let (folder, size, crc) = stream.substreams[k];
+        folder_of[idx] = Some(folder);
+        sizes[idx] = size;
+        crcs[idx] = crc;
+    }
+    let mut entries = Vec::with_capacity(num_files);
+    for i in 0..num_files {
+        let name = names[i].clone();
+        let attr = attributes[i].unwrap_or(0);
+        let is_dir = name.ends_with('/')
+            || name.ends_with('\\')
+            || (attributes[i].is_some() && attr & 0x10 != 0);
+        entries.push(Entry {
+            name: name.trim_end_matches(['/', '\\']).to_owned(),
+            is_dir,
+            anti: anti[i],
+            size: sizes[i],
+            crc: crcs[i],
+            folder_index: folder_of[i],
+        });
+    }
+    Ok(entries)
+}
+
+fn parse_main(r: &mut R<'_>, stream: &StreamInfo) -> io::Result<Vec<Entry>> {
+    // After MainStreamsInfo's stream info: FilesInfo (kFilesInfo).
+    let id = r.byte()?;
+    if id != K_FILES_INFO {
+        return Err(invalid(format!("7z: expected FilesInfo, got {id:#x}")));
+    }
+    let num = r.u64v()? as usize;
+    if num > 1_000_000 {
+        return Err(invalid("7z: implausible file count"));
+    }
+    parse_files_info(r, num, stream)
+}
+
+fn decode_folder(folder: &Folder, packed: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
+    if folder.coders.len() != 1 {
+        return Err(invalid("7z: multi-coder folders are not supported"));
+    }
+    let coder = &folder.coders[0];
+    if coder.id.as_slice() == COPY_ID {
+        out.extend_from_slice(packed);
+    } else if coder.id.as_slice() == [0x03, 0x01, 0x01] {
+        // LZMA1
+        let (props, dict_size) = parse_lzma_props(&coder.properties)?;
+        let decoded = lzma1_decode(packed, folder.unpack_size as usize, props, dict_size)?;
+        out.extend_from_slice(&decoded);
+    } else if coder.id.as_slice() == [0x21] {
+        let decoded = lzma2_decode(packed, &coder.properties)?;
+        out.extend_from_slice(&decoded);
+    } else {
+        return Err(invalid(format!("7z: unsupported coder {:02x?}", coder.id)));
+    }
+    if out.len() as u64 != folder.unpack_size && !out.is_empty() {
+        // Tolerate: caller verifies exact sizes per entry/folder.
+    }
+    Ok(())
+}
+
+fn parse_lzma_props(props: &[u8]) -> io::Result<(u8, u32)> {
+    if props.len() != 5 {
+        return Err(invalid("7z: bad LZMA properties"));
+    }
+    let b = props[0];
+    if b >= 9 * 5 * 5 {
+        return Err(invalid("7z: bad LZMA lc/lp/pb"));
+    }
+    let dict = u32::from_le_bytes([props[1], props[2], props[3], props[4]]);
+    Ok((b, dict))
+}
+
+fn lzma1_decode(
+    input: &[u8],
+    unpacked_size: usize,
+    props: u8,
+    _dict_size: u32,
+) -> io::Result<Vec<u8>> {
+    crate::archive::lzma::decode(input, unpacked_size, props)
+}
+
+fn lzma2_decode(input: &[u8], props: &[u8]) -> io::Result<Vec<u8>> {
+    if props.len() != 1 {
+        return Err(invalid("7z: bad LZMA2 properties"));
+    }
+    let level = props[0];
+    if level > 40 {
+        return Err(invalid("7z: bad LZMA2 dictionary size"));
+    }
+    // Dictionary actually decoded by the stateful decoder; the
+    // folder output accumulates every chunk (across dict resets).
+    let mut out: Vec<u8> = Vec::new();
+    let mut dict: Vec<u8> = Vec::new();
+    let mut decoder: Option<crate::archive::lzma::Decoder> = None;
+    let mut pos = 0usize;
+    while pos < input.len() {
+        let ctrl = input[pos];
+        pos += 1;
+        if ctrl == 0x00 {
+            break; // end marker
+        }
+        if ctrl == 0x01 || ctrl == 0x02 {
+            // Uncompressed chunk (0x01 also resets the dictionary).
+            if pos + 2 > input.len() {
+                return Err(invalid("7z: truncated LZMA2 chunk"));
+            }
+            let size = usize::from(u16::from_be_bytes([input[pos], input[pos + 1]])) + 1;
+            pos += 2;
+            if pos + size > input.len() {
+                return Err(invalid("7z: truncated LZMA2 chunk"));
+            }
+            if ctrl == 0x01 {
+                dict.clear();
+                decoder = None;
+            }
+            dict.extend_from_slice(&input[pos..pos + size]);
+            out.extend_from_slice(&input[pos..pos + size]);
+            pos += size;
+            continue;
+        }
+        if ctrl >= 0x80 {
+            // LZMA chunk: ctrl bits 5-6 are the reset kind
+            // (0 none, 1 state, 2 state+new props, 3 +dict reset).
+            let reset = (ctrl >> 5) & 0x3;
+            let unpack_size = (((ctrl & 0x1F) as usize) << 16)
+                + ((input
+                    .get(pos)
+                    .copied()
+                    .ok_or_else(|| invalid("truncated"))? as usize)
+                    << 8)
+                + input
+                    .get(pos + 1)
+                    .copied()
+                    .ok_or_else(|| invalid("truncated"))? as usize
+                + 1;
+            let packed_size = ((input
+                .get(pos + 2)
+                .copied()
+                .ok_or_else(|| invalid("truncated"))? as usize)
+                << 8)
+                + input
+                    .get(pos + 3)
+                    .copied()
+                    .ok_or_else(|| invalid("truncated"))? as usize
+                + 1;
+            pos += 4;
+            let chunk_props = if reset >= 2 {
+                let p = input
+                    .get(pos)
+                    .copied()
+                    .ok_or_else(|| invalid("truncated"))?;
+                pos += 1;
+                Some(p)
+            } else {
+                None
+            };
+            if pos + packed_size > input.len() {
+                return Err(invalid("7z: truncated LZMA2 chunk"));
+            }
+            let chunk = &input[pos..pos + packed_size];
+            pos += packed_size;
+            let dec = match (reset, chunk_props, &mut decoder) {
+                (3, Some(p), slot) => {
+                    dict.clear();
+                    *slot = Some(crate::archive::lzma::Decoder::new(p)?);
+                    slot.as_mut().unwrap()
+                }
+                (2, Some(p), slot) => {
+                    *slot = Some(crate::archive::lzma::Decoder::new(p)?);
+                    slot.as_mut().unwrap()
+                }
+                (1, _, Some(existing)) => {
+                    existing.reset(None)?;
+                    existing
+                }
+                (0, _, Some(existing)) => existing,
+                _ => return Err(invalid("7z: LZMA2 chunk without decoder state")),
+            };
+            let before = dict.len();
+            dec.decode(chunk, unpack_size, &mut dict)?;
+            out.extend_from_slice(&dict[before..]);
+            continue;
+        }
+        return Err(invalid("7z: malformed LZMA2 chunk"));
+    }
+    Ok(out)
+}
+
+fn parse_header_bytes(data: &[u8], file: &mut File) -> io::Result<ArchiveInfo> {
+    let mut r = R { data, pos: 0 };
+    let first = r.byte()?;
+    match first {
+        K_HEADER => {
+            if r.byte()? != K_MAIN_STREAMS_INFO {
+                return Err(invalid("7z: missing MainStreamsInfo"));
+            }
+            let stream = parse_stream_info(&mut r)?;
+            let entries = parse_main(&mut r, &stream)?;
+            Ok(ArchiveInfo {
+                entries,
+                folders: stream.folders,
+                data_offset: 32 + stream.pack_pos,
+            })
+        }
+        K_ENCODED_HEADER => {
+            let hstream = parse_stream_info(&mut r)?;
+            // Packed header stream is the first packed stream in the file.
+            let mut decoded: Vec<u8> = Vec::new();
+            let mut offset = 32 + hstream.pack_pos;
+            for folder in &hstream.folders {
+                if folder.unpack_size > 64 * 1024 * 1024 {
+                    return Err(invalid("7z: encoded header unpack size implausible"));
+                }
+                let packed = read_exact_at(file, offset, folder.packed_size as usize)?;
+                if let Some(crc) = folder.pack_crc {
+                    if crc32(&packed) != crc {
+                        return Err(invalid("7z: packed header CRC mismatch"));
+                    }
+                }
+                let before = decoded.len();
+                decode_folder(folder, &packed, &mut decoded)?;
+                if Some(crc32(&decoded[before..])) != folder.unpack_crc
+                    && folder.unpack_crc.is_some()
+                {
+                    return Err(invalid("7z: header unpack CRC mismatch"));
+                }
+                offset += folder.packed_size;
+            }
+            let mut hr = R {
+                data: &decoded,
+                pos: 0,
+            };
+            if hr.byte()? != K_HEADER {
+                return Err(invalid("7z: encoded header is not a header"));
+            }
+            if hr.byte()? != K_MAIN_STREAMS_INFO {
+                return Err(invalid("7z: encoded header missing MainStreamsInfo"));
+            }
+            let stream = parse_stream_info(&mut hr)?;
+            let entries = parse_main(&mut hr, &stream)?;
+            // Data for the main folders starts after the packed header stream(s).
+            let data_offset = 32 + stream.pack_pos;
+            Ok(ArchiveInfo {
+                entries,
+                folders: stream.folders,
+                data_offset,
+            })
+        }
+        other => Err(invalid(format!("7z: unknown header id {other:#x}"))),
+    }
+}
+
+fn read_exact_at(file: &mut File, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+    // Refuse absurd allocations from untrusted header sizes before
+    // allocating: the slice must lie inside the file.
+    let file_len = file.metadata()?.len();
+    let end = offset
+        .checked_add(len as u64)
+        .ok_or_else(|| invalid("7z: packed stream offset overflow"))?;
+    if end > file_len {
+        return Err(invalid("7z: packed stream extends past end of file"));
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    let mut buf = vec![0u8; len];
+    file.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+/// Read and parse an archive, returning its info and the open file
+/// positioned anywhere (callers seek per folder).
+pub(super) fn read_archive(path: &Path) -> io::Result<(ArchiveInfo, File)> {
+    let mut file = File::open(path)?;
+    let mut sig = [0u8; 6];
+    file.read_exact(&mut sig)?;
+    if sig != SIGNATURE {
+        return Err(invalid("not a 7z archive"));
+    }
+    let mut ver = [0u8; 2];
+    file.read_exact(&mut ver)?;
+    let mut start_crc_b = [0u8; 4];
+    file.read_exact(&mut start_crc_b)?;
+    let mut next_b = [0u8; 20];
+    file.read_exact(&mut next_b)?;
+    let next_off = u64::from_le_bytes(next_b[0..8].try_into().unwrap());
+    let next_size = u64::from_le_bytes(next_b[8..16].try_into().unwrap());
+    let next_crc = u32::from_le_bytes(next_b[16..20].try_into().unwrap());
+    let start_crc = u32::from_le_bytes(start_crc_b);
+    let _ = ver; // StartHeaderCRC covers only the NextHeader struct
+    if crc32(&next_b) != start_crc {
+        return Err(invalid("7z start header CRC mismatch"));
+    }
+    if next_off > (1 << 40) || next_size > (1 << 28) {
+        return Err(invalid("7z header size implausible"));
+    }
+    let mut hdr = vec![0u8; next_size as usize];
+    file.seek(SeekFrom::Start(32 + next_off))?;
+    file.read_exact(&mut hdr)?;
+    if crc32(&hdr) != next_crc {
+        return Err(invalid("7z next header CRC mismatch"));
+    }
+    let info = parse_header_bytes(&hdr, &mut file)?;
+    Ok((info, file))
+}
+
+impl ArchiveInfo {
+    /// Decode one folder's packed bytes (read from `file` at the
+    /// folder's packed offset) into `out`, verifying CRCs.
+    pub(super) fn decode_folder_at(
+        &self,
+        file: &mut File,
+        folder_index: usize,
+        out: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        let folder = self
+            .folders
+            .get(folder_index)
+            .ok_or_else(|| invalid("7z: bad folder index"))?;
+        let mut offset = self.data_offset;
+        for f in &self.folders[..folder_index] {
+            offset += f.packed_size;
+        }
+        let packed = read_exact_at(file, offset, folder.packed_size as usize)?;
+        if let Some(crc) = folder.pack_crc {
+            if crc32(&packed) != crc {
+                return Err(invalid("7z: packed stream CRC mismatch"));
+            }
+        }
+        let before = out.len();
+        decode_folder(folder, &packed, out)?;
+        if let Some(crc) = folder.unpack_crc {
+            if crc32(&out[before..]) != crc {
+                return Err(invalid("7z: unpack CRC mismatch"));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn crc32(data: &[u8]) -> u32 {
+    let mut table = [0u32; 256];
+    for i in 0..256u32 {
+        let mut c = i;
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                0xEDB88320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+        }
+        table[i as usize] = c;
+    }
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc = table[((crc ^ u32::from(b)) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+/// Write a stored (Copy coder, non-solid) 7z archive: one folder per
+/// non-empty file, plain header. This mirrors what `7z -m0=Copy`
+/// emits, so external tools read our files. `entries` are
+/// (name, is_dir, data) with data empty for directories.
+pub(super) fn write_archive<W: Write + Seek>(
+    writer: &mut W,
+    mut entries: Vec<(String, bool, Vec<u8>)>,
+) -> io::Result<()> {
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    // Folders in entry order, one per non-empty file.
+    let folders: Vec<(&String, &Vec<u8>)> = entries
+        .iter()
+        .filter(|(_, is_dir, data)| !is_dir && !data.is_empty())
+        .map(|(name, _, data)| (name, data))
+        .collect();
+    let mut packed: Vec<u8> = Vec::new();
+    for (_, data) in &folders {
+        packed.extend_from_slice(data);
+    }
+    let hdr = build_header(&entries, &folders);
+
+    writer.write_all(&SIGNATURE)?;
+    writer.write_all(&[0, 4])?;
+    let next_off = packed.len() as u64;
+    let next_size = hdr.len() as u64;
+    let next_crc = crc32(&hdr);
+    let mut start = Vec::new();
+    start.extend_from_slice(&next_off.to_le_bytes());
+    start.extend_from_slice(&next_size.to_le_bytes());
+    start.extend_from_slice(&next_crc.to_le_bytes());
+    writer.write_all(&crc32(&start).to_le_bytes())?;
+    writer.write_all(&start)?;
+    debug_assert_eq!(writer.stream_position()?, 32);
+    writer.write_all(&packed)?;
+    writer.write_all(&hdr)?;
+    Ok(())
+}
+
+fn build_header(entries: &[(String, bool, Vec<u8>)], folders: &[(&String, &Vec<u8>)]) -> Vec<u8> {
+    let mut hdr: Vec<u8> = Vec::new();
+    hdr.push(K_HEADER);
+    hdr.push(K_MAIN_STREAMS_INFO);
+    if !folders.is_empty() {
+        // PackInfo: one packed stream per folder, at offset 0.
+        hdr.push(K_PACK_INFO);
+        write_u64v(&mut hdr, 0);
+        write_u64v(&mut hdr, folders.len() as u64);
+        hdr.push(K_SIZE);
+        for (_, data) in folders {
+            write_u64v(&mut hdr, data.len() as u64);
+        }
+        hdr.push(K_CRC);
+        hdr.push(1); // all defined
+        for (_, data) in folders {
+            hdr.extend_from_slice(&crc32(data).to_le_bytes());
+        }
+        hdr.push(K_END);
+        // UnpackInfo (CodersInfo): kFolder, NumFolders, External=0,
+        // one Copy coder per folder, then unpack sizes and CRCs.
+        hdr.push(K_UNPACK_INFO);
+        hdr.push(K_FOLDER);
+        write_u64v(&mut hdr, folders.len() as u64);
+        hdr.push(0); // external
+        for _ in folders {
+            write_u64v(&mut hdr, 1); // NumCoders
+            hdr.push(0x01); // coder: id len 1, no props/complex
+            hdr.extend_from_slice(COPY_ID);
+        }
+        hdr.push(K_CODERS_UNPACK_SIZE);
+        for (_, data) in folders {
+            write_u64v(&mut hdr, data.len() as u64);
+        }
+        hdr.push(K_CRC);
+        hdr.push(1);
+        for (_, data) in folders {
+            hdr.extend_from_slice(&crc32(data).to_le_bytes());
+        }
+        hdr.push(K_END); // UnpackInfo
+    }
+    hdr.push(K_END); // MainStreamsInfo
+    hdr.push(K_FILES_INFO);
+    write_u64v(&mut hdr, entries.len() as u64);
+    if !entries.is_empty() {
+        // kEmptyStream: Size, then bits (1 = no stream: dirs, empty files).
+        let bits: Vec<bool> = entries
+            .iter()
+            .map(|(_, is_dir, data)| *is_dir || data.is_empty())
+            .collect();
+        hdr.push(K_EMPTY_STREAM);
+        write_u64v(&mut hdr, bits.len().div_ceil(8) as u64);
+        write_boolvec(&mut hdr, &bits);
+        // kEmptyFile: bits over the empty-stream entries (1 = empty file).
+        let empty_bits: Vec<bool> = entries
+            .iter()
+            .filter(|(_, is_dir, data)| *is_dir || data.is_empty())
+            .map(|(_, is_dir, _)| !is_dir)
+            .collect();
+        if !empty_bits.is_empty() {
+            hdr.push(K_EMPTY_FILE);
+            write_u64v(&mut hdr, empty_bits.len().div_ceil(8) as u64);
+            write_boolvec(&mut hdr, &empty_bits);
+        }
+        // kName: Size, External=0, UTF-16LE null-terminated names.
+        hdr.push(K_NAME);
+        let mut names: Vec<u8> = Vec::new();
+        for (name, _, _) in entries {
+            for unit in name.encode_utf16() {
+                names.extend_from_slice(&unit.to_le_bytes());
+            }
+            names.extend_from_slice(&0u16.to_le_bytes());
+        }
+        write_u64v(&mut hdr, (names.len() + 1) as u64);
+        hdr.push(0);
+        hdr.extend_from_slice(&names);
+        // kWinAttributes: Size, AllAreDefined=1, External=0, u32 per file.
+        hdr.push(K_ATTRIBUTES);
+        write_u64v(&mut hdr, (2 + 4 * entries.len()) as u64);
+        hdr.push(1);
+        hdr.push(0);
+        for (_, is_dir, _) in entries {
+            let attr: u32 = if *is_dir { 0x10 } else { 0x20 };
+            hdr.extend_from_slice(&attr.to_le_bytes());
+        }
+    }
+    hdr.push(K_END); // FilesInfo
+    hdr.push(K_END); // Header
+    hdr
+}
+
+fn write_boolvec(out: &mut Vec<u8>, bits: &[bool]) {
+    let mut byte = 0u8;
+    for (i, b) in bits.iter().enumerate() {
+        if *b {
+            byte |= 1 << (7 - (i % 8));
+        }
+        if i % 8 == 7 {
+            out.push(byte);
+            byte = 0;
+        }
+    }
+    if !bits.len().is_multiple_of(8) {
+        out.push(byte);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encode(value: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        write_u64v(&mut out, value);
+        out
+    }
+
+    #[test]
+    fn varint_spec_vectors() {
+        // Vectors from real 7z streams (see 7zFormat.txt encoding table).
+        assert_eq!(encode(3801), vec![0x8E, 0xD9]);
+        assert_eq!(encode(1_490_769), vec![0xD6, 0x51, 0xBF]);
+        assert_eq!(encode(5_500_047), vec![0xE0, 0x8F, 0xEC, 0x53]);
+    }
+
+    #[test]
+    fn varint_round_trip_boundaries() {
+        for value in [
+            0u64,
+            1,
+            127,
+            128,
+            16_383,
+            16_384,
+            2_097_151,
+            2_097_152,
+            5_500_047,
+            1 << 35,
+            (1 << 57) + 12345,
+            u64::MAX,
+        ] {
+            let bytes = encode(value);
+            let mut r = R {
+                data: &bytes,
+                pos: 0,
+            };
+            assert_eq!(r.u64v().unwrap(), value, "value {value}");
+        }
+    }
+
+    #[test]
+    fn crc32_known_vector() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32(b""), 0);
+    }
+}

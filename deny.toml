@@ -1,14 +1,8 @@
 [advisories]
 version = 2
-# sevenz-rust has no fixed release (0.6.1 is the latest and the crate is
-# unmaintained). We never use its default file-writing decompressor: our
-# extract_fn validates every entry path and writes only below the
-# private staging directory, so the traversal in decompress_impl is not
-# reachable through our call path.
-ignore = [
-  { id = "RUSTSEC-2026-0245", reason = "unfixable upstream; not reachable via our validating extract_fn (writes confined to staging)" },
-  { id = "RUSTSEC-2026-0246", reason = "crate unmaintained, no fixed release exists; usage is confined as described above" },
-]
+# No ignored advisories: the unmaintained sevenz-rust crate (and its
+# RUSTSEC-2026-0245/0246) was replaced by the in-tree reader/writer
+# in src/archive/sevenz_format.rs.
 
 [licenses]
 version = 2
