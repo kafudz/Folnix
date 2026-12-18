@@ -129,10 +129,13 @@ headerbar button:disabled {
     background-color: @theme_base_color;
 }
 #folnix-search {
-    min-height: 24px;
+    /* Same height as a sidebar row (39px content + 2px border),
+       and the same 12px side insets as the places/tree views, so
+       the search rectangle and the selection rectangles match. */
+    min-height: 39px;
     margin: 10px 12px 6px 12px;
     padding: 0 12px;
-    border-radius: 8px;
+    border-radius: 2px;
     border: 1px solid alpha(@theme_fg_color, 0.14);
     background-image: none;
     background-color: alpha(@theme_fg_color, 0.04);
@@ -210,7 +213,7 @@ paned > separator {
     background-color: alpha(@theme_fg_color, 0.09);
     color: @theme_fg_color;
     border: none;
-    border-radius: 8px;
+    border-radius: 2px;
 }
 #folnix-notebook,
 #folnix-notebook2 {

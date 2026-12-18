@@ -79,11 +79,10 @@ impl MainWindow {
             glib::Type::STRING,
         ]);
         let sidebar = TreeView::with_model(&sidebar_store);
-        // Inset the places list so its selection rectangle matches
-        // the search field's width above it (measured: search outer
-        // edges sit 6px from the left and ~12px from the pane edge).
-        sidebar.set_margin_start(10);
-        sidebar.set_margin_end(10);
+        // Inset the places list by the search field's 12px side
+        // margins so selection rectangles match its width exactly.
+        sidebar.set_margin_start(12);
+        sidebar.set_margin_end(12);
         sidebar.set_headers_visible(false);
         sidebar.set_enable_search(false);
         // TreeView only emits `row-activated` on a double-click by default,
@@ -115,8 +114,8 @@ impl MainWindow {
             glib::Type::STRING,
         ]);
         let tree_view = TreeView::with_model(&tree_store);
-        tree_view.set_margin_start(10);
-        tree_view.set_margin_end(10);
+        tree_view.set_margin_start(12);
+        tree_view.set_margin_end(12);
         tree_view.set_headers_visible(false);
         tree_view.set_enable_search(false);
         tree_view.set_activate_on_single_click(true);
