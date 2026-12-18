@@ -145,25 +145,56 @@ fn dual_pane_test() {
 
     // Pump the main context (scans and transfer completions
     // are delivered through it) until `cond` holds.
-    let pump_until = |cond: &dyn Fn() -> bool| {
+    let pump_until = |what: &str, cond: &dyn Fn() -> bool| {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !cond() {
-            let context = glib::MainContext::default();
-            while context.pending() {
-                context.iteration(false);
+        loop {
+            if cond() {
+                return;
             }
             assert!(
                 Instant::now() < deadline,
-                "timed out waiting for async UI work"
+                "timed out waiting for async UI work: {what}"
             );
+            // Dispatch a bounded burst, re-checking the condition and
+            // deadline between iterations: recurring sources (e.g.
+            // the 200ms folder watcher) can keep the context pending
+            // indefinitely, and an unbounded drain loop would never
+            // re-check either one.
+            let context = glib::MainContext::default();
+            for _ in 0..200 {
+                if cond() {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for async UI work: {what}"
+                );
+                if !context.pending() {
+                    break;
+                }
+                context.iteration(false);
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
     };
     let page_path = |page: &rustfm::ui::BrowserPage| page.test_path();
     let select_named = |page: &rustfm::ui::BrowserPage, name: &str| {
-        pump_until(&|| page.test_entry_index(name).is_some());
+        // Entries are set before the GTK models are populated (the
+        // populate step runs as idle batches), so wait for the rows
+        // to exist before selecting by index.
+        pump_until("entry visible and models populated", &|| {
+            let (icon_rows, list_rows) = page.test_model_lens();
+            let populated = icon_rows.max(list_rows) as usize;
+            page.test_entry_index(name).is_some() && populated >= page.test_entry_count()
+        });
         let index = page.test_entry_index(name).unwrap();
         page.test_select(index);
+        pump_until("selection applied", &|| {
+            page.test_selected_paths().len() == 1
+                && page.test_selected_paths()[0]
+                    .file_name()
+                    .is_some_and(|n| n == name)
+        });
     };
 
     // Single pane to start.
@@ -230,13 +261,15 @@ fn dual_pane_test() {
     assert!(window.test_disk_bar().tooltip_text().is_some());
 
     window.copy_move_to_other_pane(source.clone(), false);
-    pump_until(&|| subdir.join("alpha.txt").exists());
+    pump_until("alpha copied", &|| subdir.join("alpha.txt").exists());
     assert!(work.join("alpha.txt").exists(), "copy keeps the source");
 
     // Move gamma.txt across; the source must be gone.
     select_named(&source, "gamma.txt");
     window.copy_move_to_other_pane(source.clone(), true);
-    pump_until(&|| subdir.join("gamma.txt").exists() && !work.join("gamma.txt").exists());
+    pump_until("gamma moved", &|| {
+        subdir.join("gamma.txt").exists() && !work.join("gamma.txt").exists()
+    });
 
     // Closing the last main-pane tab promotes pane 2's tab
     // instead of leaving a blank main pane.

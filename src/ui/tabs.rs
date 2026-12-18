@@ -307,7 +307,31 @@ impl BrowserPage {
     }
     #[doc(hidden)]
     #[allow(dead_code)]
+    pub fn test_selected_paths(&self) -> Vec<PathBuf> {
+        self.selected_paths()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_entry_count(&self) -> usize {
+        self.entries.borrow().len()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_model_lens(&self) -> (i32, i32) {
+        (
+            self.icon_store.iter_n_children(None),
+            self.list_store.iter_n_children(None),
+        )
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
     pub fn test_select(&self, index: usize) {
+        // Both views allow multiple selection and select_path only
+        // adds, so clear first: tests expect exactly this one item
+        // selected (a stale earlier selection can make a later
+        // transfer hit a replace-conflict dialog and block).
+        self.icon_view.unselect_all();
+        self.list_view.selection().unselect_all();
         let tree_path = gtk::TreePath::from_indicesv(&[index as i32]);
         self.icon_view.select_path(&tree_path);
         self.list_view.selection().select_path(&tree_path);
