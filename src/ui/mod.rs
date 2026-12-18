@@ -79,22 +79,21 @@ type ThumbnailCache = Rc<RefCell<HashMap<PathBuf, (Option<SystemTime>, i32, gdk_
 
 const APP_CSS: &str = r#"
 headerbar {
-    min-height: 44px;
-    padding: 0 6px;
+    min-height: 46px;
+    padding: 0 10px;
     background-image: none;
     background-color: @theme_base_color;
     border: none;
-    border-bottom: 1px solid alpha(@theme_fg_color, 0.14);
-    border-radius: 0;
+    border-bottom: 1px solid alpha(@theme_fg_color, 0.06);
     box-shadow: none;
 }
 headerbar button {
-    min-height: 22px;
-    min-width: 22px;
-    padding: 1px 2px;
-    margin: 11px 1px;
+    min-height: 20px;
+    min-width: 20px;
+    padding: 0 2px;
+    margin: 13px 3px;
     border: none;
-    border-radius: 0;
+    border-radius: 5px;
     background-image: none;
     background-color: transparent;
     box-shadow: none;
@@ -117,7 +116,7 @@ headerbar button:disabled {
     min-height: 32px;
     margin: 0 8px;
     padding: 0 14px;
-    border-radius: 0;
+    border-radius: 8px;
     border: 1px solid alpha(@theme_fg_color, 0.12);
     background-image: none;
     background-color: alpha(@theme_fg_color, 0.04);
@@ -130,10 +129,10 @@ headerbar button:disabled {
     background-color: @theme_base_color;
 }
 #rustfm-search {
-    min-height: 32px;
+    min-height: 24px;
     margin: 10px 12px 6px 12px;
     padding: 0 12px;
-    border-radius: 999px;
+    border-radius: 8px;
     border: 1px solid alpha(@theme_fg_color, 0.14);
     background-image: none;
     background-color: alpha(@theme_fg_color, 0.04);

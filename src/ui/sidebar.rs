@@ -164,8 +164,11 @@ impl MainWindow {
         path: &Path,
         icon_name: &str,
     ) -> Option<gtk::TreeIter> {
-        let icon = load_theme_icon(&self.state.icon_theme, icon_name, SIDEBAR_ICON_PX)
-            .or_else(|| load_theme_icon(&self.state.icon_theme, "folder", SIDEBAR_ICON_PX))
+        let theme = &self.state.icon_theme;
+        let icon = load_sidebar_icon(theme, icon_name, SIDEBAR_ICON_PX)
+            .or_else(|| load_theme_icon(theme, icon_name, SIDEBAR_ICON_PX))
+            .or_else(|| load_sidebar_icon(theme, "folder", SIDEBAR_ICON_PX))
+            .or_else(|| load_theme_icon(theme, "folder", SIDEBAR_ICON_PX))
             .unwrap_or_else(|| blank_pixbuf(SIDEBAR_ICON_PX));
         let uri = bookmarks::path_to_uri(path);
         let iter = self.tree_store.append(parent);

@@ -36,6 +36,11 @@ impl MainWindow {
         location.set_hexpand(true);
         header.set_custom_title(Some(&location));
 
+        let menu_button = toolbar_button("open-menu-symbolic", "Menu");
+        // Hamburger lives at the right end of the header bar, past
+        // the address bar (pack_end, not the left button cluster).
+        header.pack_end(&menu_button);
+
         let back = toolbar_button("go-previous-symbolic", "Back (Alt+Left)");
         let forward = toolbar_button("go-next-symbolic", "Forward (Alt+Right)");
         let up = toolbar_button("go-up-symbolic", "Up (Alt+Up)");
@@ -59,11 +64,6 @@ impl MainWindow {
         side_pane_toggle
             .set_active(config.show_side_pane && config.side_pane_mode != SidePaneMode::None);
         header.pack_start(&side_pane_toggle);
-
-        // Hamburger sits in the left cluster, immediately left of
-        // the address bar (packed last among the start widgets).
-        let menu_button = toolbar_button("open-menu-symbolic", "Menu");
-        header.pack_start(&menu_button);
 
         // Rectangular search bar at the top of the sidebar, above
         // the places list (Home first); packed into sidebar_box below.
@@ -115,6 +115,8 @@ impl MainWindow {
             glib::Type::STRING,
         ]);
         let tree_view = TreeView::with_model(&tree_store);
+        tree_view.set_margin_start(10);
+        tree_view.set_margin_end(10);
         tree_view.set_headers_visible(false);
         tree_view.set_enable_search(false);
         tree_view.set_activate_on_single_click(true);
@@ -122,10 +124,14 @@ impl MainWindow {
         tree_view.set_can_focus(true);
         let tree_column = TreeViewColumn::new();
         let tree_icon = CellRendererPixbuf::new();
+        glib::object::ObjectExt::set_property(&tree_icon, "xpad", 10u32);
+        glib::object::ObjectExt::set_property(&tree_icon, "ypad", 8u32);
         gtk::prelude::CellLayoutExt::pack_start(&tree_column, &tree_icon, false);
         gtk::prelude::CellLayoutExt::add_attribute(&tree_column, &tree_icon, "pixbuf", 0);
         let tree_text = CellRendererText::new();
         tree_text.set_ellipsize(pango::EllipsizeMode::End);
+        glib::object::ObjectExt::set_property(&tree_text, "xpad", 4u32);
+        glib::object::ObjectExt::set_property(&tree_text, "ypad", 8u32);
         gtk::prelude::CellLayoutExt::pack_start(&tree_column, &tree_text, true);
         gtk::prelude::CellLayoutExt::add_attribute(&tree_column, &tree_text, "text", 1);
         tree_view.append_column(&tree_column);
