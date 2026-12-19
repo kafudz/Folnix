@@ -744,7 +744,9 @@ impl MainWindow {
         }
     }
 
-    /// Flip the side pane's visibility (hamburger menu "Show Side Pane").
+    /// Flip the side pane's visibility (hamburger menu "Show Side
+    /// Pane" or F9 — the shortcut is the only way back when the
+    /// side pane, and its toolbar, is hidden).
     pub(crate) fn toggle_side_pane(&self) {
         let show = !self.sidebar_box.is_visible();
         self.state.config.borrow_mut().show_side_pane = show;
@@ -772,6 +774,7 @@ impl MainWindow {
         menu.append(&reload);
 
         let side_pane = gtk::CheckMenuItem::with_label(crate::i18n::translate("Show Side Pane"));
+        side_pane.set_tooltip_text(Some("F9"));
         side_pane.set_active(self.sidebar_box.is_visible());
         let this = self.clone();
         side_pane.connect_activate(move |_| this.toggle_side_pane());
@@ -934,6 +937,13 @@ impl MainWindow {
         }
         if control && key == keyname::q {
             self.state.app.quit();
+            return glib::Propagation::Stop;
+        }
+        // Toggle the side pane (and with it the toolbar, which
+        // lives there now). Before the entry-focus guard so it
+        // works from the search/location entries too.
+        if key == keyname::F9 {
+            self.toggle_side_pane();
             return glib::Propagation::Stop;
         }
         if focus_is_entry {
