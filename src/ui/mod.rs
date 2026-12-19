@@ -99,7 +99,9 @@ window.csd decoration {
 }
 #folnix-toolbar {
     padding: 0 4px 0 10px;
-    background-color: @theme_base_color;
+    /* The toolbar lives in the side pane now; blend into its
+       background instead of the main pane's. */
+    background-color: transparent;
 }
 #folnix-toolbar button {
     min-height: 20px;
@@ -925,13 +927,8 @@ impl MainWindow {
     }
 
     fn show_search(&self) {
-        // The search field lives in the sidebar; if the side pane is
-        // hidden, bring it back so Ctrl+F always lands somewhere.
-        if !self.sidebar_box.is_visible() {
-            self.state.config.borrow_mut().show_side_pane = true;
-            self.state.save_config();
-            self.apply_config_visibility();
-        }
+        // The search field lives at the top of the right pane, so
+        // it is always visible (unlike the side pane controls).
         self.search_entry.grab_focus();
         self.search_entry.select_region(0, -1);
     }

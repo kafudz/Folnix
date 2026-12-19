@@ -209,9 +209,9 @@ fn dual_pane_test() {
     assert!(!window.test_sidebar_box().is_visible());
     window.test_toggle_side_pane();
     assert!(window.test_sidebar_box().is_visible());
-    // The rectangular search bar lives in the sidebar,
-    // above the places list (no popover/button any more).
-    assert_eq!(
+    // The rectangular search bar lives at the top of the right
+    // pane now (the toolbar moved into the sidebar).
+    assert_ne!(
         window.test_search_entry().parent(),
         Some(window.test_sidebar_box().clone().upcast::<gtk::Widget>())
     );

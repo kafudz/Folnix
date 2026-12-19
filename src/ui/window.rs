@@ -20,7 +20,7 @@ impl MainWindow {
 
         // No title bar and no window close button: an empty zero-height
         // titlebar keeps client-side rounded corners and shadow while the
-        // toolbar lives in the right pane. Quit with Ctrl+Q (or the menu);
+        // toolbar lives in the side pane. Quit with Ctrl+Q (or the menu);
         // the toolbar row doubles as the drag handle.
         let titlebar = GtkBox::new(Orientation::Horizontal, 0);
         titlebar.set_widget_name("folnix-titlebar");
@@ -66,8 +66,8 @@ impl MainWindow {
             });
         }
 
-        // Rectangular search bar at the top of the sidebar, above
-        // the places list (Home first); packed into sidebar_box below.
+        // Rectangular search bar at the top of the right pane;
+        // packed into the right column below.
         let search_entry = SearchEntry::new();
         search_entry.set_widget_name("folnix-search");
         search_entry.set_placeholder_text(Some("Search…"));
@@ -256,7 +256,9 @@ impl MainWindow {
         // Name the box (not the treeview) so the background spans the full
         // height even when the treeview is shorter than the pane.
         sidebar_box.set_widget_name("folnix-sidebar");
-        sidebar_box.pack_start(&search_entry, false, false, 0);
+        // All toolbar controls live in the side pane, above the
+        // places list.
+        sidebar_box.pack_start(&toolbar_events, false, false, 0);
         sidebar_box.pack_start(&sidebar_scroll, true, true, 0);
 
         let notebook = Notebook::new();
@@ -346,11 +348,12 @@ impl MainWindow {
         status_bar.pack_end(&disk_status, false, false, 0);
         status_bar.pack_end(&disk_bar, false, false, 6);
 
-        // Right column: toolbar + address bar on top, then the tabs,
-        // then the status bar. The sidebar spans the full window height.
+        // Right column: search bar on top, then the tabs, then the
+        // status bar. The sidebar (toolbar + places) spans the full
+        // window height.
         let right_column = GtkBox::new(Orientation::Vertical, 0);
         right_column.set_widget_name("folnix-main");
-        right_column.pack_start(&toolbar_events, false, false, 0);
+        right_column.pack_start(&search_entry, false, false, 0);
         right_column.pack_start(&overlay, true, true, 0);
         right_column.pack_end(&status_bar, false, false, 0);
         let pane = Paned::new(Orientation::Horizontal);
