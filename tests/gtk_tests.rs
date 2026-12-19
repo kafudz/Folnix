@@ -203,23 +203,11 @@ fn dual_pane_test() {
     assert_eq!(window.test_pane_len(true), 0);
     assert!(!window.test_dual());
     assert_eq!(window.all_pages().len(), 1);
-    assert!(
-        window.test_reload().is_visible(),
-        "reload toolbar button shown"
-    );
-    // Toolbar side-pane toggle flips the sidebar visibility.
-    assert!(window.test_side_pane_toggle().is_active());
-    // Emitting "clicked" flips the toggle (its class handler)
-    // before our handler reads is_active(), like a real click.
-    window
-        .test_side_pane_toggle()
-        .emit_by_name::<()>("clicked", &[]);
-    assert!(!window.test_side_pane_toggle().is_active());
+    // The hamburger menu's "Show Side Pane" flips the sidebar visibility.
+    assert!(window.test_sidebar_box().is_visible());
+    window.test_toggle_side_pane();
     assert!(!window.test_sidebar_box().is_visible());
-    window
-        .test_side_pane_toggle()
-        .emit_by_name::<()>("clicked", &[]);
-    assert!(window.test_side_pane_toggle().is_active());
+    window.test_toggle_side_pane();
     assert!(window.test_sidebar_box().is_visible());
     // The rectangular search bar lives in the sidebar,
     // above the places list (no popover/button any more).

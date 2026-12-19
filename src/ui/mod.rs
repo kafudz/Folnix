@@ -717,8 +717,6 @@ pub struct MainWindow {
     back: Button,
     forward: Button,
     up: Button,
-    reload: Button,
-    side_pane_toggle: gtk::ToggleButton,
     location: Entry,
     menu_button: Button,
     search_entry: SearchEntry,
@@ -841,13 +839,8 @@ impl MainWindow {
     }
     #[doc(hidden)]
     #[allow(dead_code)]
-    pub fn test_reload(&self) -> Button {
-        self.reload.clone()
-    }
-    #[doc(hidden)]
-    #[allow(dead_code)]
-    pub fn test_side_pane_toggle(&self) -> gtk::ToggleButton {
-        self.side_pane_toggle.clone()
+    pub fn test_toggle_side_pane(&self) {
+        self.toggle_side_pane();
     }
     #[doc(hidden)]
     #[allow(dead_code)]
@@ -887,11 +880,9 @@ impl MainWindow {
         }
         self.location.set_visible(config.show_location_bar);
         self.status_bar.set_visible(config.show_statusbar);
-        for button in [&self.back, &self.forward, &self.up, &self.reload] {
+        for button in [&self.back, &self.forward, &self.up] {
             button.set_visible(config.show_toolbar);
         }
-        self.side_pane_toggle.set_visible(config.show_toolbar);
-        self.side_pane_toggle.set_active(show_side_pane);
         for pane in &self.panes {
             pane.sync_tabs_visibility(config.show_tabs);
             for page in pane.snapshot() {

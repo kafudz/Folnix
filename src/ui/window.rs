@@ -42,26 +42,10 @@ impl MainWindow {
         let back = toolbar_button("go-previous-symbolic", "Back (Alt+Left)");
         let forward = toolbar_button("go-next-symbolic", "Forward (Alt+Right)");
         let up = toolbar_button("go-up-symbolic", "Up (Alt+Up)");
-        let reload = toolbar_button("view-refresh-symbolic", "Reload (F5)");
 
-        // Show/hide side pane toggle, kept in sync with the config by
-        // apply_config_visibility (Preferences has the same setting).
-        let side_pane_toggle = gtk::ToggleButton::new();
-        side_pane_toggle.set_image(Some(&gtk::Image::from_icon_name(
-            Some("sidebar-show-symbolic"),
-            IconSize::Button,
-        )));
-        side_pane_toggle.set_relief(ReliefStyle::None);
-        side_pane_toggle.set_focus_on_click(false);
-        side_pane_toggle.set_tooltip_text(Some(crate::i18n::translate("Show Side Pane")));
-        side_pane_toggle.style_context().add_class("flat");
-        side_pane_toggle
-            .set_active(config.show_side_pane && config.side_pane_mode != SidePaneMode::None);
-        toolbar.pack_start(&side_pane_toggle, false, false, 0);
         toolbar.pack_start(&back, false, false, 0);
         toolbar.pack_start(&forward, false, false, 0);
         toolbar.pack_start(&up, false, false, 0);
-        toolbar.pack_start(&reload, false, false, 0);
         toolbar.pack_start(&location, true, true, 0);
         toolbar.pack_end(&menu_button, false, false, 0);
         // Drag the window by the toolbar's empty space.
@@ -370,8 +354,6 @@ impl MainWindow {
             back,
             forward,
             up,
-            reload,
-            side_pane_toggle,
             location,
             menu_button,
             search_entry,
@@ -426,20 +408,6 @@ impl MainWindow {
             if let Some(page) = this.active_page() {
                 page.go_up();
             }
-        });
-
-        let this = self.clone();
-        self.reload.connect_clicked(move |_| {
-            if let Some(page) = this.active_page() {
-                page.reload();
-            }
-        });
-
-        let this = self.clone();
-        self.side_pane_toggle.connect_clicked(move |button| {
-            this.state.config.borrow_mut().show_side_pane = button.is_active();
-            this.state.save_config();
-            this.apply_config_visibility();
         });
 
         let this = self.clone();
@@ -746,6 +714,20 @@ impl MainWindow {
         self.connect_volume_monitor();
     }
 
+    pub(crate) fn reload_active(&self) {
+        if let Some(page) = self.active_page() {
+            page.reload();
+        }
+    }
+
+    /// Flip the side pane's visibility (hamburger menu "Show Side Pane").
+    pub(crate) fn toggle_side_pane(&self) {
+        let show = !self.sidebar_box.is_visible();
+        self.state.config.borrow_mut().show_side_pane = show;
+        self.state.save_config();
+        self.apply_config_visibility();
+    }
+
     pub(crate) fn show_main_menu(&self, button: &Button) {
         let menu = gtk::Menu::new();
         let page = self.active_page();
@@ -758,7 +740,21 @@ impl MainWindow {
             menu.append(&gtk::SeparatorMenuItem::new());
         }
 
-        // "Show Side Pane" and "Dual Pane" live in Preferences, not here.
+        // Reload and the side-pane toggle live here instead of the
+        // toolbar (the toolbar only keeps Back/Forward/Up + address bar).
+        let reload = menu_item("Reload", "F5");
+        let this = self.clone();
+        reload.connect_activate(move |_| this.reload_active());
+        menu.append(&reload);
+
+        let side_pane = gtk::CheckMenuItem::with_label(crate::i18n::translate("Show Side Pane"));
+        side_pane.set_active(self.sidebar_box.is_visible());
+        let this = self.clone();
+        side_pane.connect_activate(move |_| this.toggle_side_pane());
+        menu.append(&side_pane);
+        menu.append(&gtk::SeparatorMenuItem::new());
+
+        // "Dual Pane" lives in Preferences, not here.
         if self.dual.get() {
             let close_pane = menu_item("Close Pane", "");
             let this = self.clone();
