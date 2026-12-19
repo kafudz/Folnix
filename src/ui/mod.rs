@@ -136,7 +136,7 @@ window.csd decoration {
     /* Same size and gaps as the sidebar search pill (2px corners) (window.rs
        raises both min-heights together to the measured row height). */
     min-height: 39px;
-    margin: 10px 12px 6px 8px;
+    margin: 10px 12px 6px 0;
     padding: 0 14px;
     border-radius: 2px;
     border: 1px solid alpha(@theme_fg_color, 0.14);

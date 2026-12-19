@@ -49,7 +49,6 @@ impl MainWindow {
         toolbar.pack_start(&back, false, false, 0);
         toolbar.pack_start(&forward, false, false, 0);
         toolbar.pack_start(&up, false, false, 0);
-        toolbar.pack_start(&location, true, true, 0);
         toolbar.pack_end(&menu_button, false, false, 0);
         // Drag the window by the toolbar's empty space.
         let toolbar_events = gtk::EventBox::new();
@@ -66,8 +65,8 @@ impl MainWindow {
             });
         }
 
-        // Rectangular search bar at the top of the right pane;
-        // packed into the right column below.
+        // Rectangular search bar at the top of the right pane,
+        // in the top row beside the address bar (packed below).
         let search_entry = SearchEntry::new();
         search_entry.set_widget_name("folnix-search");
         search_entry.set_placeholder_text(Some("Search…"));
@@ -348,12 +347,16 @@ impl MainWindow {
         status_bar.pack_end(&disk_status, false, false, 0);
         status_bar.pack_end(&disk_bar, false, false, 6);
 
-        // Right column: search bar on top, then the tabs, then the
-        // status bar. The sidebar (toolbar + places) spans the full
-        // window height.
+        // Right column: search bar (left) and address bar (right)
+        // on top, then the tabs, then the status bar. The sidebar
+        // (toolbar + places) spans the full window height.
         let right_column = GtkBox::new(Orientation::Vertical, 0);
         right_column.set_widget_name("folnix-main");
-        right_column.pack_start(&search_entry, false, false, 0);
+        let top_bar = GtkBox::new(Orientation::Horizontal, 0);
+        top_bar.set_widget_name("folnix-topbar");
+        top_bar.pack_start(&search_entry, true, true, 0);
+        top_bar.pack_start(&location, true, true, 0);
+        right_column.pack_start(&top_bar, false, false, 0);
         right_column.pack_start(&overlay, true, true, 0);
         right_column.pack_end(&status_bar, false, false, 0);
         let pane = Paned::new(Orientation::Horizontal);
