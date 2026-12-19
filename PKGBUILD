@@ -1,7 +1,7 @@
 # Maintainer: kafudz
 pkgname=folnix
 pkgver=0.3.2
-pkgrel=1
+pkgrel=2
 pkgdesc='Fast, memory-safe file manager written in Rust'
 arch=('x86_64' 'aarch64')
 url='https://github.com/kafudz/Folnix'
@@ -10,7 +10,7 @@ depends=('glibc' 'gtk3')
 makedepends=('rust' 'cargo' 'pkgconf')
 conflicts=('folnix-git' 'rustfm' 'pcmanfm-rust' 'pcmanfm-rust-git' 'pcmanfm-rs')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/${pkgver}.tar.gz")
-sha256sums=('8b317d1a6063be962bf3460812080567380822a7d718755768bd506a0449450e')
+sha256sums=('a265589c48274f965709d37690a0c4e42cff646c4c8143a6da02bd64ca4746ac')
 
 # GitHub's archive tarball's top-level directory is "Folnix-<version>"
 # (verified with `tar tzf`). There is no .git directory in it, so there
