@@ -77,6 +77,12 @@ const ICON_ZOOM_STEP: i32 = 16;
 type ThumbnailCache = Rc<RefCell<HashMap<PathBuf, (Option<SystemTime>, i32, gdk_pixbuf::Pixbuf)>>>;
 
 const APP_CSS: &str = r#"
+* {
+    border-radius: 2px;
+}
+radio {
+    border-radius: 50%;
+}
 window.csd {
     border-radius: 2px;
 }
@@ -190,7 +196,7 @@ paned > separator {
 }
 #folnix-disk-slider trough {
     min-height: 6px;
-    border-radius: 3px;
+    border-radius: 2px;
 }
 #folnix-transfer {
     background-color: @theme_bg_color;
