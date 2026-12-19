@@ -34,7 +34,7 @@ impl MainWindow {
         location.set_icon_from_icon_name(EntryIconPosition::Primary, Some("folder-symbolic"));
         location.set_icon_tooltip_text(EntryIconPosition::Primary, Some("Current location"));
         location.set_placeholder_text(Some("Location"));
-        location.set_width_chars(48);
+        location.set_width_chars(12);
         location.set_hexpand(true);
 
         let menu_button = toolbar_button("open-menu-symbolic", "Menu");
@@ -43,6 +43,9 @@ impl MainWindow {
         let forward = toolbar_button("go-next-symbolic", "Forward (Alt+Right)");
         let up = toolbar_button("go-up-symbolic", "Up (Alt+Up)");
 
+        for button in [&back, &forward, &up, &menu_button] {
+            button.set_valign(Align::Center);
+        }
         toolbar.pack_start(&back, false, false, 0);
         toolbar.pack_start(&forward, false, false, 0);
         toolbar.pack_start(&up, false, false, 0);
@@ -112,10 +115,11 @@ impl MainWindow {
         // metrics can settle late); only ever raised, never lowered.
         let applied_search_min_height = std::rc::Rc::new(std::cell::Cell::new(39));
         let search_for_sidebar = search_entry.clone();
+        let location_for_sidebar = location.clone();
         let sidebar_column_for_height = sidebar_column.clone();
         let apply_measured_row_height = {
             let applied = applied_search_min_height.clone();
-            move |search: &SearchEntry, row_height: i32| {
+            move |search: &SearchEntry, location: &Entry, row_height: i32| {
                 if row_height <= 0 {
                     return;
                 }
@@ -127,6 +131,14 @@ impl MainWindow {
                         format!("#folnix-search {{ min-height: {target}px; }}").as_bytes(),
                     );
                     search
+                        .style_context()
+                        .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
+                    // The address bar matches the search pill's height.
+                    let provider = gtk::CssProvider::new();
+                    let _ = provider.load_from_data(
+                        format!("#folnix-location {{ min-height: {target}px; }}").as_bytes(),
+                    );
+                    location
                         .style_context()
                         .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
                 }
@@ -146,14 +158,16 @@ impl MainWindow {
             } else {
                 first_area.height()
             };
-            apply_measured_row_height(&search_for_sidebar, row_height);
+            apply_measured_row_height(&search_for_sidebar, &location_for_sidebar, row_height);
         });
         let search_for_idle = search_entry.clone();
+        let location_for_idle = location.clone();
         let column_for_idle = sidebar_column.clone();
         let applied_for_idle = applied_search_min_height.clone();
         sidebar.connect_map(move |sidebar| {
             let sidebar = sidebar.clone();
             let search_for_idle = search_for_idle.clone();
+            let location_for_idle = location_for_idle.clone();
             let column_for_idle = column_for_idle.clone();
             let applied_for_idle = applied_for_idle.clone();
             glib::idle_add_local_once(move || {
@@ -179,6 +193,13 @@ impl MainWindow {
                             format!("#folnix-search {{ min-height: {target}px; }}").as_bytes(),
                         );
                         search_for_idle
+                            .style_context()
+                            .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
+                        let provider = gtk::CssProvider::new();
+                        let _ = provider.load_from_data(
+                            format!("#folnix-location {{ min-height: {target}px; }}").as_bytes(),
+                        );
+                        location_for_idle
                             .style_context()
                             .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
                     }

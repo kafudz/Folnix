@@ -78,10 +78,10 @@ type ThumbnailCache = Rc<RefCell<HashMap<PathBuf, (Option<SystemTime>, i32, gdk_
 
 const APP_CSS: &str = r#"
 window.csd {
-    border-radius: 12px;
+    border-radius: 2px;
 }
 window.csd decoration {
-    border-radius: 12px;
+    border-radius: 2px;
 }
 #folnix-titlebar {
     min-height: 0;
@@ -92,17 +92,16 @@ window.csd decoration {
     box-shadow: none;
 }
 #folnix-toolbar {
-    min-height: 46px;
-    padding: 0 10px;
+    padding: 0 4px 0 10px;
     background-color: @theme_base_color;
 }
 #folnix-toolbar button {
     min-height: 20px;
     min-width: 20px;
     padding: 0 2px;
-    margin: 13px 3px;
+    margin: 0 3px;
     border: none;
-    border-radius: 6px;
+    border-radius: 2px;
     background-image: none;
     background-color: transparent;
     box-shadow: none;
@@ -122,19 +121,20 @@ window.csd decoration {
     background-color: transparent;
 }
 #folnix-main {
-    border-radius: 0 12px 12px 0;
+    border-radius: 2px;
     background-color: @theme_base_color;
 }
 #folnix-location {
-    min-height: 32px;
-    margin: 0 8px;
+    /* Same size and gaps as the sidebar search pill (2px corners) (window.rs
+       raises both min-heights together to the measured row height). */
+    min-height: 39px;
+    margin: 10px 12px 6px 8px;
     padding: 0 14px;
-    border-radius: 8px;
-    border: 1px solid alpha(@theme_fg_color, 0.12);
+    border-radius: 2px;
+    border: 1px solid alpha(@theme_fg_color, 0.14);
     background-image: none;
     background-color: alpha(@theme_fg_color, 0.04);
     box-shadow: none;
-    font-weight: 500;
     -GtkEntry-primary-icon-spacing: 10;
 }
 #folnix-location:focus {
@@ -148,7 +148,7 @@ window.csd decoration {
     min-height: 39px;
     margin: 10px 12px 6px 12px;
     padding: 0 14px;
-    border-radius: 999px;
+    border-radius: 2px;
     border: 1px solid alpha(@theme_fg_color, 0.14);
     background-image: none;
     background-color: alpha(@theme_fg_color, 0.04);
@@ -161,7 +161,7 @@ window.csd decoration {
 }
 #folnix-sidebar {
     background-color: shade(@theme_bg_color, 1.02);
-    border-radius: 12px 0 0 12px;
+    border-radius: 2px;
 }
 paned {
     -GtkPaned-handle-size: 2;
@@ -181,7 +181,7 @@ paned > separator {
 #folnix-statusbar {
     background-color: shade(@theme_bg_color, 1.02);
     border-top: 1px solid alpha(@theme_fg_color, 0.08);
-    border-radius: 0 0 12px 0;
+    border-radius: 2px;
     padding: 2px 6px;
 }
 #folnix-disk-slider {
@@ -195,7 +195,7 @@ paned > separator {
 #folnix-transfer {
     background-color: @theme_bg_color;
     border: 1px solid alpha(@theme_fg_color, 0.22);
-    border-radius: 10px;
+    border-radius: 2px;
     box-shadow: 0 6px 20px alpha(black, 0.35);
     padding: 10px 14px;
 }
@@ -227,7 +227,7 @@ paned > separator {
     background-color: alpha(@theme_fg_color, 0.09);
     color: @theme_fg_color;
     border: none;
-    border-radius: 10px;
+    border-radius: 2px;
 }
 #folnix-notebook,
 #folnix-notebook2 {
@@ -247,7 +247,7 @@ paned > separator {
     margin: 3px 2px;
     padding: 0 8px;
     border: none;
-    border-radius: 6px;
+    border-radius: 2px;
     background-image: none;
     background-color: transparent;
     box-shadow: none;
@@ -269,7 +269,7 @@ paned > separator {
     min-height: 16px;
     min-width: 16px;
     padding: 0;
-    border-radius: 999px;
+    border-radius: 2px;
     background-image: none;
     background-color: transparent;
     box-shadow: none;
@@ -304,7 +304,7 @@ paned > separator {
 #folnix-notebook2 treeview.view:selected:focus {
     background-color: alpha(@theme_fg_color, 0.09);
     color: @theme_fg_color;
-    border-radius: 8px;
+    border-radius: 2px;
 }
 #folnix-notebook iconview,
 #folnix-notebook2 iconview {
@@ -316,14 +316,41 @@ paned > separator {
 #folnix-notebook2 iconview.cell:selected {
     background-color: alpha(@theme_fg_color, 0.09);
     color: @theme_fg_color;
-    border-radius: 10px;
+    border-radius: 2px;
+}
+menu,
+.popup,
+.csd.popup,
+.csd.popup decoration {
+    border-radius: 2px;
+}
+popover,
+popover.background,
+tooltip,
+tooltip.background,
+combobox window.popup,
+combobox menu,
+combobox menu menuitem,
+menu menuitem:hover,
+menu menuitem:selected,
+modelbutton,
+modelbutton:hover,
+.menu menuitem,
+.menu menuitem:hover,
+.context-menu,
+.context-menu menuitem,
+dialog.csd,
+dialog.csd decoration,
+messagedialog.csd,
+messagedialog.csd decoration {
+    border-radius: 2px;
 }
 menu {
     padding: 4px;
 }
 menuitem {
     padding: 4px 8px;
-    border-radius: 6px;
+    border-radius: 2px;
 }
 "#;
 
