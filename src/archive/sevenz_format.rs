@@ -583,22 +583,26 @@ fn decode_folder(folder: &Folder, packed: &[u8], out: &mut Vec<u8>) -> io::Resul
     if folder.coders.len() != 1 {
         return Err(invalid("7z: multi-coder folders are not supported"));
     }
+    let expected = folder.unpack_size as usize;
+    let before = out.len();
     let coder = &folder.coders[0];
     if coder.id.as_slice() == COPY_ID {
+        if packed.len() != expected {
+            return Err(invalid("7z: Copy folder packed/unpacked size mismatch"));
+        }
         out.extend_from_slice(packed);
     } else if coder.id.as_slice() == [0x03, 0x01, 0x01] {
         // LZMA1
         let (props, dict_size) = parse_lzma_props(&coder.properties)?;
-        let decoded = lzma1_decode(packed, folder.unpack_size as usize, props, dict_size)?;
+        let decoded = lzma1_decode(packed, expected, props, dict_size)?;
         out.extend_from_slice(&decoded);
     } else if coder.id.as_slice() == [0x21] {
-        let decoded = lzma2_decode(packed, &coder.properties)?;
-        out.extend_from_slice(&decoded);
+        lzma2_decode(packed, &coder.properties, expected, out)?;
     } else {
         return Err(invalid(format!("7z: unsupported coder {:02x?}", coder.id)));
     }
-    if out.len() as u64 != folder.unpack_size && !out.is_empty() {
-        // Tolerate: caller verifies exact sizes per entry/folder.
+    if out.len() - before != expected {
+        return Err(invalid("7z: folder unpack size mismatch"));
     }
     Ok(())
 }
@@ -619,12 +623,17 @@ fn lzma1_decode(
     input: &[u8],
     unpacked_size: usize,
     props: u8,
-    _dict_size: u32,
+    dict_size: u32,
 ) -> io::Result<Vec<u8>> {
-    crate::archive::lzma::decode(input, unpacked_size, props)
+    crate::archive::lzma::decode_with_dict(input, unpacked_size, props, dict_size)
 }
 
-fn lzma2_decode(input: &[u8], props: &[u8]) -> io::Result<Vec<u8>> {
+fn lzma2_decode(
+    input: &[u8],
+    props: &[u8],
+    expected_size: usize,
+    out: &mut Vec<u8>,
+) -> io::Result<()> {
     if props.len() != 1 {
         return Err(invalid("7z: bad LZMA2 properties"));
     }
@@ -632,10 +641,21 @@ fn lzma2_decode(input: &[u8], props: &[u8]) -> io::Result<Vec<u8>> {
     if level > 40 {
         return Err(invalid("7z: bad LZMA2 dictionary size"));
     }
-    // Dictionary actually decoded by the stateful decoder; the
-    // folder output accumulates every chunk (across dict resets).
-    let mut out: Vec<u8> = Vec::new();
+    // Dictionary window cap for this coder (level 40 encodes an
+    // unlimited dictionary; the expected-size cap below still
+    // bounds total output).
+    let dict_size: u32 = if level == 40 {
+        0
+    } else {
+        (2u32 + u32::from(level & 1)) << (u32::from(level) / 2 + 11)
+    };
+    let dict_limit = dict_size as usize;
+    // `dict` is the decoder window (trimmed to `dict_limit`);
+    // `dict_total` counts bytes since the last dictionary reset
+    // for position tracking across state-reset chunks.
     let mut dict: Vec<u8> = Vec::new();
+    let mut dict_total: usize = 0;
+    let mut decoded_total: usize = 0;
     let mut decoder: Option<crate::archive::lzma::Decoder> = None;
     let mut pos = 0usize;
     while pos < input.len() {
@@ -651,14 +671,23 @@ fn lzma2_decode(input: &[u8], props: &[u8]) -> io::Result<Vec<u8>> {
             }
             let size = usize::from(u16::from_be_bytes([input[pos], input[pos + 1]])) + 1;
             pos += 2;
-            if pos + size > input.len() {
+            if pos.checked_add(size).is_none_or(|end| end > input.len()) {
                 return Err(invalid("7z: truncated LZMA2 chunk"));
             }
+            decoded_total = decoded_total
+                .checked_add(size)
+                .filter(|total| *total <= expected_size)
+                .ok_or_else(|| invalid("7z: LZMA2 output exceeds declared unpack size"))?;
             if ctrl == 0x01 {
                 dict.clear();
+                dict_total = 0;
                 decoder = None;
+            } else if let Some(dec) = &mut decoder {
+                dec.advance_pos(size);
             }
             dict.extend_from_slice(&input[pos..pos + size]);
+            crate::archive::lzma::trim_dict(&mut dict, dict_limit);
+            dict_total = dict_total.saturating_add(size);
             out.extend_from_slice(&input[pos..pos + size]);
             pos += size;
             continue;
@@ -699,19 +728,31 @@ fn lzma2_decode(input: &[u8], props: &[u8]) -> io::Result<Vec<u8>> {
             } else {
                 None
             };
-            if pos + packed_size > input.len() {
+            if pos
+                .checked_add(packed_size)
+                .is_none_or(|end| end > input.len())
+            {
                 return Err(invalid("7z: truncated LZMA2 chunk"));
             }
+            // Cap before decoding: the chunk must fit the declared
+            // folder size, no matter what its header claims.
+            decoded_total = decoded_total
+                .checked_add(unpack_size)
+                .filter(|total| *total <= expected_size)
+                .ok_or_else(|| invalid("7z: LZMA2 output exceeds declared unpack size"))?;
             let chunk = &input[pos..pos + packed_size];
             pos += packed_size;
             let dec = match (reset, chunk_props, &mut decoder) {
                 (3, Some(p), slot) => {
                     dict.clear();
-                    *slot = Some(crate::archive::lzma::Decoder::new(p)?);
+                    dict_total = 0;
+                    *slot = Some(crate::archive::lzma::Decoder::with_dict_size(p, dict_size)?);
                     slot.as_mut().unwrap()
                 }
                 (2, Some(p), slot) => {
-                    *slot = Some(crate::archive::lzma::Decoder::new(p)?);
+                    let mut fresh = crate::archive::lzma::Decoder::with_dict_size(p, dict_size)?;
+                    fresh.resume_pos(dict_total);
+                    *slot = Some(fresh);
                     slot.as_mut().unwrap()
                 }
                 (1, _, Some(existing)) => {
@@ -721,14 +762,22 @@ fn lzma2_decode(input: &[u8], props: &[u8]) -> io::Result<Vec<u8>> {
                 (0, _, Some(existing)) => existing,
                 _ => return Err(invalid("7z: LZMA2 chunk without decoder state")),
             };
-            let before = dict.len();
-            dec.decode(chunk, unpack_size, &mut dict)?;
-            out.extend_from_slice(&dict[before..]);
+            dec.decode(chunk, unpack_size, &mut dict, out)?;
+            dict_total = dict_total.saturating_add(unpack_size);
             continue;
         }
         return Err(invalid("7z: malformed LZMA2 chunk"));
     }
-    Ok(out)
+    if decoded_total != expected_size {
+        return Err(invalid("7z: LZMA2 unpack size mismatch"));
+    }
+    Ok(())
+}
+
+fn checked_data_offset(pack_pos: u64) -> io::Result<u64> {
+    32u64
+        .checked_add(pack_pos)
+        .ok_or_else(|| invalid("7z: packed stream offset overflow"))
 }
 
 fn parse_header_bytes(data: &[u8], file: &mut File) -> io::Result<ArchiveInfo> {
@@ -744,14 +793,14 @@ fn parse_header_bytes(data: &[u8], file: &mut File) -> io::Result<ArchiveInfo> {
             Ok(ArchiveInfo {
                 entries,
                 folders: stream.folders,
-                data_offset: 32 + stream.pack_pos,
+                data_offset: checked_data_offset(stream.pack_pos)?,
             })
         }
         K_ENCODED_HEADER => {
             let hstream = parse_stream_info(&mut r)?;
             // Packed header stream is the first packed stream in the file.
             let mut decoded: Vec<u8> = Vec::new();
-            let mut offset = 32 + hstream.pack_pos;
+            let mut offset = checked_data_offset(hstream.pack_pos)?;
             for folder in &hstream.folders {
                 if folder.unpack_size > 64 * 1024 * 1024 {
                     return Err(invalid("7z: encoded header unpack size implausible"));
@@ -769,7 +818,9 @@ fn parse_header_bytes(data: &[u8], file: &mut File) -> io::Result<ArchiveInfo> {
                 {
                     return Err(invalid("7z: header unpack CRC mismatch"));
                 }
-                offset += folder.packed_size;
+                offset = offset
+                    .checked_add(folder.packed_size)
+                    .ok_or_else(|| invalid("7z: packed stream offset overflow"))?;
             }
             let mut hr = R {
                 data: &decoded,
@@ -784,7 +835,7 @@ fn parse_header_bytes(data: &[u8], file: &mut File) -> io::Result<ArchiveInfo> {
             let stream = parse_stream_info(&mut hr)?;
             let entries = parse_main(&mut hr, &stream)?;
             // Data for the main folders starts after the packed header stream(s).
-            let data_offset = 32 + stream.pack_pos;
+            let data_offset = checked_data_offset(stream.pack_pos)?;
             Ok(ArchiveInfo {
                 entries,
                 folders: stream.folders,
@@ -862,7 +913,9 @@ impl ArchiveInfo {
             .ok_or_else(|| invalid("7z: bad folder index"))?;
         let mut offset = self.data_offset;
         for f in &self.folders[..folder_index] {
-            offset += f.packed_size;
+            offset = offset
+                .checked_add(f.packed_size)
+                .ok_or_else(|| invalid("7z: packed stream offset overflow"))?;
         }
         let packed = read_exact_at(file, offset, folder.packed_size as usize)?;
         if let Some(crc) = folder.pack_crc {
@@ -1093,5 +1146,50 @@ mod tests {
     fn crc32_known_vector() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
         assert_eq!(crc32(b""), 0);
+    }
+
+    #[test]
+    fn lzma2_output_capped_at_declared_size() {
+        // One uncompressed chunk holding 10 bytes, then the end
+        // marker. Declaring fewer bytes than the chunk contains
+        // must fail instead of decompressing past the declared
+        // folder size.
+        let mut stream = vec![0x01, 0x00, 0x09];
+        stream.extend_from_slice(b"0123456789");
+        stream.push(0x00);
+        let mut out = Vec::new();
+        assert!(lzma2_decode(&stream, &[0], 5, &mut out).is_err());
+        let mut out = Vec::new();
+        lzma2_decode(&stream, &[0], 10, &mut out).unwrap();
+        assert_eq!(out, b"0123456789");
+        // Declaring more than the stream produces is also an error.
+        let mut out = Vec::new();
+        assert!(lzma2_decode(&stream, &[0], 11, &mut out).is_err());
+    }
+
+    #[test]
+    fn folder_offset_overflow_is_rejected() {
+        let folder = |packed_size| Folder {
+            coders: vec![Coder {
+                id: vec![0],
+                properties: Vec::new(),
+            }],
+            unpack_size: 0,
+            unpack_crc: None,
+            packed_size,
+            pack_crc: None,
+        };
+        let info = ArchiveInfo {
+            entries: Vec::new(),
+            folders: vec![folder(u64::MAX), folder(1)],
+            data_offset: 0,
+        };
+        let path =
+            std::env::temp_dir().join(format!("folnix-offset-overflow-{}", std::process::id()));
+        let mut file = File::create(&path).unwrap();
+        let mut out = Vec::new();
+        let result = info.decode_folder_at(&mut file, 1, &mut out);
+        let _ = std::fs::remove_file(&path);
+        assert!(result.is_err(), "overflowing packed offset must fail");
     }
 }

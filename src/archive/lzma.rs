@@ -159,10 +159,23 @@ pub(crate) struct Decoder {
     dist_align: Vec<u16>,
     state: usize,
     reps: [u32; 4],
+    /// Total bytes decoded since the last dictionary reset. Kept
+    /// separate from `dict.len()` because the dictionary storage is
+    /// windowed (trimmed to `dict_limit`), while pos-state and
+    /// literal contexts are functions of the absolute position.
+    pos: usize,
+    /// Dictionary window cap in bytes (0 = unlimited). Matches may
+    /// only reference this many bytes back, so older output can be
+    /// dropped instead of retained until the next reset.
+    dict_limit: usize,
 }
 
 impl Decoder {
-    pub(crate) fn new(props: u8) -> io::Result<Self> {
+    /// Decoder with a dictionary window cap (`dict_size` from the
+    /// coder properties; 0 means unlimited). The caller keeps `dict`
+    /// trimmed to the cap via [`trim_dict`]; match distances are
+    /// validated against the retained window.
+    pub(crate) fn with_dict_size(props: u8, dict_size: u32) -> io::Result<Self> {
         let mut dec = Self {
             lp: 0,
             lc: 0,
@@ -181,13 +194,34 @@ impl Decoder {
             dist_align: Vec::new(),
             state: 0,
             reps: [0; 4],
+            pos: 0,
+            dict_limit: dict_size as usize,
         };
         dec.reset(Some(props))?;
         Ok(dec)
     }
 
+    /// Absolute decoded position since the last dictionary reset.
+    /// Used by LZMA2 when a state-reset chunk creates a fresh
+    /// decoder mid-stream (dictionary continues, position too).
+    pub(crate) fn resume_pos(&mut self, pos: usize) {
+        self.pos = pos;
+    }
+
+    /// Advance the position without decoding (LZMA2 uncompressed
+    /// chunks with no dictionary reset).
+    pub(crate) fn advance_pos(&mut self, n: usize) {
+        self.pos = self.pos.saturating_add(n);
+    }
+
+    fn trim_dict(&self, dict: &mut Vec<u8>) {
+        trim_dict(dict, self.dict_limit);
+    }
+
     /// Reinitialize probability/state. With `props`, also adopts new
-    /// lc/lp/pb parameters (which resize the context arrays).
+    /// lc/lp/pb parameters (which resize the context arrays). Does
+    /// not reset `pos`: a state reset keeps the dictionary and the
+    /// absolute position (LZMA2 reset kinds 1-2).
     pub(crate) fn reset(&mut self, props: Option<u8>) -> io::Result<()> {
         if let Some(props) = props {
             if props >= 225 {
@@ -222,24 +256,28 @@ impl Decoder {
         Ok(())
     }
 
-    /// Decode one LZMA chunk appending exactly `unpacked_size` bytes
-    /// to `dict` (the dictionary/output since the last dict reset).
+    /// Decode one LZMA chunk appending exactly `unpacked_size`
+    /// bytes to `sink`. `dict` is the decoder's window (output
+    /// since the last dictionary reset, trimmed to the dictionary
+    /// cap); it must be a different vector from `sink`.
     pub(crate) fn decode(
         &mut self,
         input: &[u8],
         unpacked_size: usize,
         dict: &mut Vec<u8>,
+        sink: &mut Vec<u8>,
     ) -> io::Result<()> {
         if unpacked_size > (1usize << 31) {
             return Err(invalid("7z: LZMA unpack size implausible"));
         }
-        let start_len = dict.len();
+        let start_pos = self.pos;
         let mut dec = Dec::new(input)?;
         let mut end_marker = false;
-        while dict.len() - start_len < unpacked_size {
-            let pos_state = dict.len() & (self.pos_states - 1);
+        while self.pos - start_pos < unpacked_size {
+            let pos_state = self.pos & (self.pos_states - 1);
             if dec.bit(&mut self.is_match[self.state * self.pos_states + pos_state])? == 0 {
-                self.decode_literal(&mut dec, dict)?;
+                self.decode_literal(&mut dec, dict, sink)?;
+                self.trim_dict(dict);
                 continue;
             }
             let match_len;
@@ -312,27 +350,35 @@ impl Decoder {
                 return Err(invalid("7z: LZMA match distance out of range"));
             }
             for _ in 0..match_len {
-                if dict.len() - start_len >= unpacked_size {
+                if self.pos - start_pos >= unpacked_size {
                     return Err(invalid("7z: LZMA output overflow"));
                 }
                 let b = dict[dict.len() - dist];
                 dict.push(b);
+                sink.push(b);
+                self.pos += 1;
             }
+            self.trim_dict(dict);
         }
-        if dict.len() - start_len != unpacked_size {
+        if self.pos - start_pos != unpacked_size {
             let _ = end_marker;
             return Err(invalid("7z: LZMA unpack size mismatch"));
         }
         Ok(())
     }
 
-    fn decode_literal(&mut self, dec: &mut Dec<'_>, dict: &mut Vec<u8>) -> io::Result<()> {
+    fn decode_literal(
+        &mut self,
+        dec: &mut Dec<'_>,
+        dict: &mut Vec<u8>,
+        sink: &mut Vec<u8>,
+    ) -> io::Result<()> {
         let prev = dict.last().copied().unwrap_or(0);
         let ctx = if self.lc == 0 {
             0usize
         } else {
             usize::from(prev >> (8 - self.lc))
-        } + (((dict.len() as u32) & ((1u32 << self.lp) - 1)) << self.lc) as usize;
+        } + (((self.pos as u32) & ((1u32 << self.lp) - 1)) << self.lc) as usize;
         let lit_base = ctx * 0x300;
         let mut symbol = 1u32;
         if self.state >= 7 {
@@ -367,7 +413,10 @@ impl Decoder {
                 symbol = (symbol << 1) | bit;
             }
         }
-        dict.push((symbol & 0xFF) as u8);
+        let byte = (symbol & 0xFF) as u8;
+        dict.push(byte);
+        sink.push(byte);
+        self.pos += 1;
         self.state = if self.state < 4 {
             0
         } else if self.state < 10 {
@@ -379,10 +428,28 @@ impl Decoder {
     }
 }
 
+/// Trim `dict` to the last `limit` bytes (0 = unlimited). Called
+/// once the dictionary grows past `limit` by a slack margin so the
+/// cost is amortized; match distances never reach further back
+/// than the window, and `pos` is tracked separately.
+pub(crate) fn trim_dict(dict: &mut Vec<u8>, limit: usize) {
+    if limit == 0 || dict.len() <= limit.saturating_add(64 * 1024) {
+        return;
+    }
+    let excess = dict.len() - limit;
+    dict.drain(..excess);
+}
+
 /// One-shot LZMA1 decode (fresh dictionary and state).
-pub(crate) fn decode(input: &[u8], unpacked_size: usize, props: u8) -> io::Result<Vec<u8>> {
-    let mut decoder = Decoder::new(props)?;
+pub(crate) fn decode_with_dict(
+    input: &[u8],
+    unpacked_size: usize,
+    props: u8,
+    dict_size: u32,
+) -> io::Result<Vec<u8>> {
+    let mut decoder = Decoder::with_dict_size(props, dict_size)?;
+    let mut dict = Vec::new();
     let mut out = Vec::new();
-    decoder.decode(input, unpacked_size, &mut out)?;
+    decoder.decode(input, unpacked_size, &mut dict, &mut out)?;
     Ok(out)
 }

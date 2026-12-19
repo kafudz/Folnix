@@ -18,6 +18,7 @@ steps:
       - cargo install --locked cargo-fuzz
       - cargo +nightly fuzz build
       - cargo +nightly fuzz run parse_7z_listing -- -max_total_time=30
+      - cargo +nightly fuzz run extract_7z -- -max_total_time=30
       - cargo +nightly fuzz run parse_trashinfo -- -max_total_time=30
       - cargo +nightly fuzz run symlink_target -- -max_total_time=30
   - name: msrv

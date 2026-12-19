@@ -51,6 +51,7 @@ jobs:
         uses: taiki-e/install-action@cargo-fuzz
       - run: cargo fuzz build
       - run: cargo fuzz run parse_7z_listing -- -max_total_time=30
+      - run: cargo fuzz run extract_7z -- -max_total_time=30
       - run: cargo fuzz run parse_trashinfo -- -max_total_time=30
       - run: cargo fuzz run symlink_target -- -max_total_time=30
   fuzz-long:

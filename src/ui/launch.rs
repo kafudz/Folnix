@@ -521,6 +521,9 @@ pub(super) fn terminal_prefix(
         }
     }
     for name in [
+        // Default terminal when installed (inherits the child's
+        // cwd and takes a bare command, so no cwd args are needed).
+        "vexterm",
         "x-terminal-emulator",
         "gnome-terminal",
         "konsole",
