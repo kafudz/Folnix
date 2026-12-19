@@ -23,10 +23,9 @@ use gtk::{
     prelude::*,
     {
         Align, ApplicationWindow, Box as GtkBox, Button, CellRendererPixbuf, CellRendererText,
-        DestDefaults, DialogFlags, Entry, EntryIconPosition, HeaderBar, IconSize, IconView, Label,
-        ListStore, Notebook, Orientation, Paned, PolicyType, ReliefStyle, ResponseType,
-        ScrolledWindow, SearchEntry, SelectionMode, ShadowType, Stack, TreePath, TreeView,
-        TreeViewColumn,
+        DestDefaults, DialogFlags, Entry, EntryIconPosition, IconSize, IconView, Label, ListStore,
+        Notebook, Orientation, Paned, PolicyType, ReliefStyle, ResponseType, ScrolledWindow,
+        SearchEntry, SelectionMode, ShadowType, Stack, TreePath, TreeView, TreeViewColumn,
     },
 };
 
@@ -78,39 +77,53 @@ const ICON_ZOOM_STEP: i32 = 16;
 type ThumbnailCache = Rc<RefCell<HashMap<PathBuf, (Option<SystemTime>, i32, gdk_pixbuf::Pixbuf)>>>;
 
 const APP_CSS: &str = r#"
-headerbar {
-    min-height: 46px;
-    padding: 0 10px;
-    background-image: none;
-    background-color: @theme_base_color;
+window.csd {
+    border-radius: 12px;
+}
+window.csd decoration {
+    border-radius: 12px;
+}
+#folnix-titlebar {
+    min-height: 0;
+    padding: 0;
+    margin: 0;
     border: none;
-    border-bottom: 1px solid alpha(@theme_fg_color, 0.06);
+    background: none;
     box-shadow: none;
 }
-headerbar button {
+#folnix-toolbar {
+    min-height: 46px;
+    padding: 0 10px;
+    background-color: @theme_base_color;
+}
+#folnix-toolbar button {
     min-height: 20px;
     min-width: 20px;
     padding: 0 2px;
     margin: 13px 3px;
     border: none;
-    border-radius: 5px;
+    border-radius: 6px;
     background-image: none;
     background-color: transparent;
     box-shadow: none;
     color: alpha(@theme_fg_color, 0.82);
 }
-headerbar button:hover {
+#folnix-toolbar button:hover {
     background-color: alpha(@theme_fg_color, 0.07);
     color: @theme_fg_color;
 }
-headerbar button:checked,
-headerbar button:active {
+#folnix-toolbar button:checked,
+#folnix-toolbar button:active {
     background-color: alpha(@theme_fg_color, 0.09);
     color: @theme_fg_color;
 }
-headerbar button:disabled {
+#folnix-toolbar button:disabled {
     color: alpha(@theme_fg_color, 0.35);
     background-color: transparent;
+}
+#folnix-main {
+    border-radius: 0 12px 12px 0;
+    background-color: @theme_base_color;
 }
 #folnix-location {
     min-height: 32px;
@@ -134,8 +147,8 @@ headerbar button:disabled {
        Side insets match the places/tree views. */
     min-height: 39px;
     margin: 10px 12px 6px 12px;
-    padding: 0 12px;
-    border-radius: 2px;
+    padding: 0 14px;
+    border-radius: 999px;
     border: 1px solid alpha(@theme_fg_color, 0.14);
     background-image: none;
     background-color: alpha(@theme_fg_color, 0.04);
@@ -148,7 +161,7 @@ headerbar button:disabled {
 }
 #folnix-sidebar {
     background-color: shade(@theme_bg_color, 1.02);
-    box-shadow: inset 0 5px 4px -4px alpha(black, 0.1);
+    border-radius: 12px 0 0 12px;
 }
 paned {
     -GtkPaned-handle-size: 2;
@@ -168,6 +181,7 @@ paned > separator {
 #folnix-statusbar {
     background-color: shade(@theme_bg_color, 1.02);
     border-top: 1px solid alpha(@theme_fg_color, 0.08);
+    border-radius: 0 0 12px 0;
     padding: 2px 6px;
 }
 #folnix-disk-slider {
@@ -213,7 +227,7 @@ paned > separator {
     background-color: alpha(@theme_fg_color, 0.09);
     color: @theme_fg_color;
     border: none;
-    border-radius: 2px;
+    border-radius: 10px;
 }
 #folnix-notebook,
 #folnix-notebook2 {
@@ -224,8 +238,8 @@ paned > separator {
     background-color: @theme_base_color;
     background-image: none;
     border: none;
-    box-shadow: inset 0 5px 4px -4px alpha(black, 0.1);
-    padding: 6px 10px 2px 10px;
+    box-shadow: none;
+    padding: 0 10px 2px 10px;
 }
 #folnix-notebook > header > tabs > tab,
 #folnix-notebook2 > header > tabs > tab {

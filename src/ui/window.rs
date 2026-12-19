@@ -18,15 +18,17 @@ impl MainWindow {
             window.maximize();
         }
 
-        let header = HeaderBar::new();
-        header.set_show_close_button(true);
-        // Only keep the close button: minimize and maximize are not useful
-        // for this single-window file manager.
-        header.set_decoration_layout(Some(":close"));
-        window.set_titlebar(Some(&header));
+        // No title bar and no window close button: an empty zero-height
+        // titlebar keeps client-side rounded corners and shadow while the
+        // toolbar lives in the right pane. Quit with Ctrl+Q (or the menu);
+        // the toolbar row doubles as the drag handle.
+        let titlebar = GtkBox::new(Orientation::Horizontal, 0);
+        titlebar.set_widget_name("folnix-titlebar");
+        titlebar.set_size_request(-1, 0);
+        window.set_titlebar(Some(&titlebar));
+        let toolbar = GtkBox::new(Orientation::Horizontal, 0);
+        toolbar.set_widget_name("folnix-toolbar");
 
-        // The location entry takes the place of the window title so the
-        // address bar sits in the title area, browser-style.
         let location = Entry::new();
         location.set_widget_name("folnix-location");
         location.set_icon_from_icon_name(EntryIconPosition::Primary, Some("folder-symbolic"));
@@ -34,21 +36,13 @@ impl MainWindow {
         location.set_placeholder_text(Some("Location"));
         location.set_width_chars(48);
         location.set_hexpand(true);
-        header.set_custom_title(Some(&location));
 
         let menu_button = toolbar_button("open-menu-symbolic", "Menu");
-        // Hamburger lives at the right end of the header bar, past
-        // the address bar (pack_end, not the left button cluster).
-        header.pack_end(&menu_button);
 
         let back = toolbar_button("go-previous-symbolic", "Back (Alt+Left)");
         let forward = toolbar_button("go-next-symbolic", "Forward (Alt+Right)");
         let up = toolbar_button("go-up-symbolic", "Up (Alt+Up)");
         let reload = toolbar_button("view-refresh-symbolic", "Reload (F5)");
-        header.pack_start(&back);
-        header.pack_start(&forward);
-        header.pack_start(&up);
-        header.pack_start(&reload);
 
         // Show/hide side pane toggle, kept in sync with the config by
         // apply_config_visibility (Preferences has the same setting).
@@ -63,7 +57,27 @@ impl MainWindow {
         side_pane_toggle.style_context().add_class("flat");
         side_pane_toggle
             .set_active(config.show_side_pane && config.side_pane_mode != SidePaneMode::None);
-        header.pack_start(&side_pane_toggle);
+        toolbar.pack_start(&side_pane_toggle, false, false, 0);
+        toolbar.pack_start(&back, false, false, 0);
+        toolbar.pack_start(&forward, false, false, 0);
+        toolbar.pack_start(&up, false, false, 0);
+        toolbar.pack_start(&reload, false, false, 0);
+        toolbar.pack_start(&location, true, true, 0);
+        toolbar.pack_end(&menu_button, false, false, 0);
+        // Drag the window by the toolbar's empty space.
+        let toolbar_events = gtk::EventBox::new();
+        toolbar_events.set_widget_name("folnix-toolbar-drag");
+        toolbar_events.add(&toolbar);
+        {
+            let window = window.clone();
+            toolbar_events.connect_button_press_event(move |_, event| {
+                if event.button() == 1 {
+                    let (x, y) = event.root();
+                    window.begin_move_drag(1, x as i32, y as i32, event.time());
+                }
+                glib::Propagation::Proceed
+            });
+        }
 
         // Rectangular search bar at the top of the sidebar, above
         // the places list (Home first); packed into sidebar_box below.
@@ -270,13 +284,6 @@ impl MainWindow {
         split_pane.pack1(&notebook, true, false);
         split_pane.pack2(&notebook2, true, false);
 
-        let pane = Paned::new(Orientation::Horizontal);
-        // The handle is the only visible divider: a single 2px line
-        // spanning the full height (see APP_CSS paned rules).
-        pane.pack1(&sidebar_box, false, false);
-        pane.pack2(&split_pane, true, false);
-        pane.set_position(config.side_pane_width);
-
         let status = Label::new(Some("Ready"));
         status.set_halign(Align::Start);
         status.set_ellipsize(pango::EllipsizeMode::End);
@@ -325,7 +332,7 @@ impl MainWindow {
         transfer_card.set_visible(false);
 
         let overlay = gtk::Overlay::new();
-        overlay.add(&pane);
+        overlay.add(&split_pane);
         overlay.add_overlay(&transfer_card);
 
         let status_bar = GtkBox::new(Orientation::Horizontal, 0);
@@ -334,10 +341,19 @@ impl MainWindow {
         status_bar.pack_end(&disk_status, false, false, 0);
         status_bar.pack_end(&disk_bar, false, false, 6);
 
-        let content = GtkBox::new(Orientation::Vertical, 0);
-        content.pack_start(&overlay, true, true, 0);
-        content.pack_end(&status_bar, false, false, 0);
-        window.add(&content);
+        // Right column: toolbar + address bar on top, then the tabs,
+        // then the status bar. The sidebar spans the full window height.
+        let right_column = GtkBox::new(Orientation::Vertical, 0);
+        right_column.set_widget_name("folnix-main");
+        right_column.pack_start(&toolbar_events, false, false, 0);
+        right_column.pack_start(&overlay, true, true, 0);
+        right_column.pack_end(&status_bar, false, false, 0);
+        let pane = Paned::new(Orientation::Horizontal);
+        // The handle is the only visible divider (see APP_CSS paned rules).
+        pane.pack1(&sidebar_box, false, false);
+        pane.pack2(&right_column, true, false);
+        pane.set_position(config.side_pane_width);
+        window.add(&pane);
         drop(config);
 
         let main_window = Self {
