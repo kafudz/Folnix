@@ -98,13 +98,17 @@ window.csd decoration {
     box-shadow: none;
 }
 #folnix-toolbar {
-    padding: 0 4px 0 10px;
+    /* Same vertical padding as the search/address bars' margins,
+       so this row is exactly as tall as the right pane's top row. */
+    padding: 10px 4px 6px 10px;
     /* The toolbar lives in the side pane now; blend into its
        background instead of the main pane's. */
     background-color: transparent;
 }
 #folnix-toolbar button {
-    min-height: 20px;
+    /* Same height as the search/address bars (raised together
+       with them by the measured-row-height override in window.rs). */
+    min-height: 39px;
     min-width: 20px;
     padding: 0 2px;
     margin: 0 3px;

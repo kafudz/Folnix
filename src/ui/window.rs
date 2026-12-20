@@ -114,11 +114,10 @@ impl MainWindow {
         // metrics can settle late); only ever raised, never lowered.
         let applied_search_min_height = std::rc::Rc::new(std::cell::Cell::new(39));
         let search_for_sidebar = search_entry.clone();
-        let location_for_sidebar = location.clone();
         let sidebar_column_for_height = sidebar_column.clone();
         let apply_measured_row_height = {
             let applied = applied_search_min_height.clone();
-            move |search: &SearchEntry, location: &Entry, row_height: i32| {
+            move |search: &SearchEntry, row_height: i32| {
                 if row_height <= 0 {
                     return;
                 }
@@ -127,17 +126,12 @@ impl MainWindow {
                     applied.set(target);
                     let provider = gtk::CssProvider::new();
                     let _ = provider.load_from_data(
-                        format!("#folnix-search {{ min-height: {target}px; }}").as_bytes(),
+                        format!(
+                            "#folnix-search {{ min-height: {target}px; }} #folnix-location {{ min-height: {target}px; }} #folnix-toolbar button {{ min-height: {target}px; }}"
+                        )
+                        .as_bytes(),
                     );
                     search
-                        .style_context()
-                        .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
-                    // The address bar matches the search pill's height.
-                    let provider = gtk::CssProvider::new();
-                    let _ = provider.load_from_data(
-                        format!("#folnix-location {{ min-height: {target}px; }}").as_bytes(),
-                    );
-                    location
                         .style_context()
                         .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
                 }
@@ -157,16 +151,14 @@ impl MainWindow {
             } else {
                 first_area.height()
             };
-            apply_measured_row_height(&search_for_sidebar, &location_for_sidebar, row_height);
+            apply_measured_row_height(&search_for_sidebar, row_height);
         });
         let search_for_idle = search_entry.clone();
-        let location_for_idle = location.clone();
         let column_for_idle = sidebar_column.clone();
         let applied_for_idle = applied_search_min_height.clone();
         sidebar.connect_map(move |sidebar| {
             let sidebar = sidebar.clone();
             let search_for_idle = search_for_idle.clone();
-            let location_for_idle = location_for_idle.clone();
             let column_for_idle = column_for_idle.clone();
             let applied_for_idle = applied_for_idle.clone();
             glib::idle_add_local_once(move || {
@@ -189,16 +181,12 @@ impl MainWindow {
                         applied_for_idle.set(target);
                         let provider = gtk::CssProvider::new();
                         let _ = provider.load_from_data(
-                            format!("#folnix-search {{ min-height: {target}px; }}").as_bytes(),
+                            format!(
+                                "#folnix-search {{ min-height: {target}px; }} #folnix-location {{ min-height: {target}px; }} #folnix-toolbar button {{ min-height: {target}px; }}"
+                            )
+                            .as_bytes(),
                         );
                         search_for_idle
-                            .style_context()
-                            .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
-                        let provider = gtk::CssProvider::new();
-                        let _ = provider.load_from_data(
-                            format!("#folnix-location {{ min-height: {target}px; }}").as_bytes(),
-                        );
-                        location_for_idle
                             .style_context()
                             .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
                     }
