@@ -1,7 +1,7 @@
 # Maintainer: kafudz
 pkgname=folnix
-pkgver=0.3.3
-pkgrel=2
+pkgver=0.3.4
+pkgrel=1
 pkgdesc='Fast, memory-safe file manager written in Rust'
 arch=('x86_64' 'aarch64')
 url='https://github.com/kafudz/Folnix'
