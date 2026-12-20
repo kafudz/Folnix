@@ -70,7 +70,7 @@ impl MainWindow {
         let search_entry = SearchEntry::new();
         search_entry.set_widget_name("folnix-search");
         search_entry.set_placeholder_text(Some("Search…"));
-        search_entry.set_hexpand(true);
+        search_entry.set_width_chars(18);
         search_entry.set_tooltip_text(Some("Find files (Ctrl+F)"));
 
         let sidebar_store = ListStore::new(&[
@@ -335,15 +335,18 @@ impl MainWindow {
         status_bar.pack_end(&disk_status, false, false, 0);
         status_bar.pack_end(&disk_bar, false, false, 6);
 
-        // Right column: search bar (left) and address bar (right)
-        // on top, then the tabs, then the status bar. The sidebar
+        // Right column: address bar (left) and the shorter search
+        // bar (right) on top, then the tabs, then the status bar.
+        // The sidebar
         // (toolbar + places) spans the full window height.
         let right_column = GtkBox::new(Orientation::Vertical, 0);
         right_column.set_widget_name("folnix-main");
         let top_bar = GtkBox::new(Orientation::Horizontal, 0);
         top_bar.set_widget_name("folnix-topbar");
-        top_bar.pack_start(&search_entry, true, true, 0);
+        // Address bar first (expanding), search bar shorter on
+        // the right at its natural width.
         top_bar.pack_start(&location, true, true, 0);
+        top_bar.pack_start(&search_entry, false, true, 0);
         right_column.pack_start(&top_bar, false, false, 0);
         right_column.pack_start(&overlay, true, true, 0);
         right_column.pack_end(&status_bar, false, false, 0);
