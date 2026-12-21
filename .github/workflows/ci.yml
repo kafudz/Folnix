@@ -51,11 +51,11 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
-      - run: cargo fuzz build
-      - run: cargo fuzz run parse_7z_listing -- -max_total_time=30
-      - run: cargo fuzz run extract_7z -- -max_total_time=30
-      - run: cargo fuzz run parse_trashinfo -- -max_total_time=30
-      - run: cargo fuzz run symlink_target -- -max_total_time=30
+      - run: cargo fuzz build --target x86_64-unknown-linux-gnu
+      - run: cargo fuzz run --target x86_64-unknown-linux-gnu parse_7z_listing -- -max_total_time=30
+      - run: cargo fuzz run --target x86_64-unknown-linux-gnu extract_7z -- -max_total_time=30
+      - run: cargo fuzz run --target x86_64-unknown-linux-gnu parse_trashinfo -- -max_total_time=30
+      - run: cargo fuzz run --target x86_64-unknown-linux-gnu symlink_target -- -max_total_time=30
   fuzz-long:
     # Weekly deep run (Mondays 04:00 UTC): longer fuzzing than the
     # per-push 30s regression guard, to shake out deeper bugs.
@@ -73,10 +73,10 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
-      - run: cargo fuzz run extract_zip -- -max_total_time=600
-      - run: cargo fuzz run extract_tar -- -max_total_time=600
-      - run: cargo fuzz run extract_7z -- -max_total_time=600
-      - run: cargo fuzz run parse_7z_listing -- -max_total_time=600
-      - run: cargo fuzz run parse_trashinfo -- -max_total_time=600
-      - run: cargo fuzz run symlink_target -- -max_total_time=600
-      - run: cargo fuzz run decode_arguments -- -max_total_time=600
+      - run: cargo fuzz run --target x86_64-unknown-linux-gnu extract_zip -- -max_total_time=600
+      - run: cargo fuzz run --target x86_64-unknown-linux-gnu extract_tar -- -max_total_time=600
+      - run: cargo fuzz run --target x86_64-unknown-linux-gnu extract_7z -- -max_total_time=600
+      - run: cargo fuzz run --target x86_64-unknown-linux-gnu parse_7z_listing -- -max_total_time=600
+      - run: cargo fuzz run --target x86_64-unknown-linux-gnu parse_trashinfo -- -max_total_time=600
+      - run: cargo fuzz run --target x86_64-unknown-linux-gnu symlink_target -- -max_total_time=600
+      - run: cargo fuzz run --target x86_64-unknown-linux-gnu decode_arguments -- -max_total_time=600
