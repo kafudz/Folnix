@@ -1,0 +1,74 @@
+name: release
+
+# On a version tag push (e.g. 0.3.7), build the Arch Linux package
+# from the tag's source archive and attach it to a GitHub Release
+# for that tag (creating the release if needed). Also runnable
+# manually via workflow_dispatch with an existing tag name.
+
+on:
+  push:
+    tags:
+      - "[0-9]*.[0-9]*.[0-9]*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build a release for"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  arch-package:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Determine tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel rust cargo pkgconf gtk3 sudo curl xvfb-run xorg-server-xvfb
+
+      - name: Check out the tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+
+      - name: Download the tag archive and pin its checksum
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          URL="https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${TAG}.tar.gz"
+          curl -fsSL "$URL" -o "folnix-${TAG}.tar.gz"
+          gzip -t "folnix-${TAG}.tar.gz"
+          SUM="$(sha256sum "folnix-${TAG}.tar.gz" | cut -d' ' -f1)"
+          # The PKGBUILD inside the tag tree cannot contain its own
+          # archive's checksum (self-reference), so rewrite it here
+          # to the freshly downloaded archive's sum.
+          sed -i "s/sha256sums=('.*')/sha256sums=('${SUM}')/" PKGBUILD
+          grep -E "^pkgver|^pkgrel|sha256sums" PKGBUILD
+
+      - name: Build the package (makepkg refuses to run as root)
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          useradd -m builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          runuser -u builder -- bash -c "cd '$GITHUB_WORKSPACE' && xvfb-run -a makepkg --noconfirm"
+          ls -l ./*.pkg.tar.zst
+
+      - name: Attach package to the GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: Folnix ${{ steps.tag.outputs.tag }}
+          generate_release_notes: true
+          files: "*.pkg.tar.zst"
