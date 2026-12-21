@@ -35,7 +35,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-3-dev pkg-config
       - name: Install MSRV toolchain (matches rust-version in Cargo.toml)
-        uses: dtolnay/rust-toolchain@1.88
+        uses: dtolnay/rust-toolchain@1.89
       - run: cargo test --all-targets
   fuzz:
     runs-on: ubuntu-latest
@@ -48,7 +48,9 @@ jobs:
       - name: Install nightly Rust
         uses: dtolnay/rust-toolchain@nightly
       - name: Install cargo-fuzz
-        uses: taiki-e/install-action@cargo-fuzz
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
       - run: cargo fuzz build
       - run: cargo fuzz run parse_7z_listing -- -max_total_time=30
       - run: cargo fuzz run extract_7z -- -max_total_time=30
@@ -68,7 +70,9 @@ jobs:
       - name: Install nightly Rust
         uses: dtolnay/rust-toolchain@nightly
       - name: Install cargo-fuzz
-        uses: taiki-e/install-action@cargo-fuzz
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
       - run: cargo fuzz run extract_zip -- -max_total_time=600
       - run: cargo fuzz run extract_tar -- -max_total_time=600
       - run: cargo fuzz run extract_7z -- -max_total_time=600

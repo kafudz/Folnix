@@ -22,7 +22,7 @@ steps:
       - cargo +nightly fuzz run parse_trashinfo -- -max_total_time=30
       - cargo +nightly fuzz run symlink_target -- -max_total_time=30
   - name: msrv
-    image: rust:1.88-bookworm
+    image: rust:1.89-bookworm
     commands:
       - apt-get update && apt-get install -y --no-install-recommends libgtk-3-dev pkg-config
       - cargo test --all-targets

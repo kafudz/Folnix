@@ -58,7 +58,7 @@ listed there too.
 
 ## Build and install
 
-Requires Rust 1.88+ and GTK 3.24+ on an X11 or Wayland session.
+Requires Rust 1.89+ and GTK 3.24+ on an X11 or Wayland session.
 
 ```sh
 cargo build --release
@@ -112,7 +112,7 @@ cargo fuzz run extract_zip # fuzz targets need nightly + cargo-fuzz
 
 CI (Codeberg/Woodpecker and GitHub) runs formatting, tests, Clippy,
 the window smoke and dual-pane tests under Xvfb, `cargo deny`, a fuzz-target build,
-and an MSRV (1.88) job. Releases are git tags; the PKGBUILD tracks
+and an MSRV (1.89) job. Releases are git tags; the PKGBUILD tracks
 the latest tag.
 
 Version numbers restart at 0.1.0: this is a new version line for a
