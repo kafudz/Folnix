@@ -2,8 +2,9 @@
 
 use std::{
     ffi::OsString,
-    fs,
+    fs::{self, File, OpenOptions},
     io::{self, Read},
+    os::unix::fs::OpenOptionsExt,
     path::{Component, Path, PathBuf},
 };
 
@@ -24,6 +25,18 @@ pub(crate) fn safe_relative(path: &Path) -> Option<PathBuf> {
     } else {
         Some(clean)
     }
+}
+
+/// Create a new extraction file without following a symlink at
+/// the final component if one appeared since the ancestor check
+/// (defense in depth against check-then-create races; the staging
+/// tree is also private, 0700).
+pub(crate) fn open_new_no_follow(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
 }
 
 /// Fail if any existing ancestor of `relative` (below `root`) is a symlink, so

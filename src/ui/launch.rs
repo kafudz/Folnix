@@ -521,9 +521,6 @@ pub(super) fn terminal_prefix(
         }
     }
     for name in [
-        // Default terminal when installed (inherits the child's
-        // cwd and takes a bare command, so no cwd args are needed).
-        "vexterm",
         "x-terminal-emulator",
         "gnome-terminal",
         "konsole",
@@ -540,6 +537,10 @@ pub(super) fn terminal_prefix(
         "urxvt",
         "terminator",
         "xterm",
+        // Last resort only: a personal default would belong in the
+        // configured terminal or $TERMINAL, not ahead of the
+        // system defaults above.
+        "vexterm",
     ] {
         if program_in_path(name) {
             return from_command(name);

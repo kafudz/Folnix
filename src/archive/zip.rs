@@ -3,7 +3,7 @@ use super::limits::*;
 use super::paths::*;
 use super::{invalid, ExtractLimits};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, BufReader},
     os::unix::fs::{symlink, PermissionsExt},
     path::Path,
@@ -84,10 +84,7 @@ pub(super) fn extract_zip(
         if let Some(removed) = clear_for_file(&output)? {
             budget.sub_bytes(removed);
         }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&output)?;
+        let mut file = open_new_no_follow(&output)?;
         let mut entry_bytes = 0u64;
         copy_entry_capped(
             &mut entry,

@@ -274,24 +274,48 @@ impl TrashContext {
     }
 
     pub fn restore(&self, entry: &TrashEntry) -> io::Result<PathBuf> {
-        let destination = if crate::ops::path_exists(&entry.original)? {
+        // Atomically claim the destination: renameat2(RENAME_NOREPLACE)
+        // fails instead of overwriting if another process creates the
+        // name between the existence check and the rename, and the
+        // loop then retries with the next unique name. (Plain rename
+        // would silently overwrite the racer's file.)
+        let mut destination = if crate::ops::path_exists(&entry.original)? {
             unique_path(&entry.original)?
         } else {
             entry.original.clone()
         };
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        match rename_with_retry(&entry.trash_path, &destination) {
-            Ok(()) => {}
-            Err(error) if crate::ops::is_exdev(&error) => {
-                let metadata = fs::symlink_metadata(&entry.trash_path)?;
-                copy_then_remove(&entry.trash_path, &destination, &metadata)?;
+        for _ in 0..10_000 {
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent)?;
             }
-            Err(error) => return Err(error),
+            match rename_with_retry(&entry.trash_path, &destination) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&entry.info_path);
+                    return Ok(destination);
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    destination = unique_path(&entry.original)?;
+                }
+                Err(error) if crate::ops::is_exdev(&error) => {
+                    let metadata = fs::symlink_metadata(&entry.trash_path)?;
+                    match copy_then_remove(&entry.trash_path, &destination, &metadata) {
+                        Ok(()) => {
+                            let _ = fs::remove_file(&entry.info_path);
+                            return Ok(destination);
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                            destination = unique_path(&entry.original)?;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                Err(error) => return Err(error),
+            }
         }
-        let _ = fs::remove_file(&entry.info_path);
-        Ok(destination)
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "unable to allocate a unique restore name",
+        ))
     }
 
     pub fn remove_permanently(&self, entry: &TrashEntry) -> io::Result<()> {
@@ -559,6 +583,39 @@ fn absolute_path(path: &Path) -> PathBuf {
     }
 }
 
+/// Move `source` to `destination` without ever overwriting an
+/// existing destination: files/symlinks claim the name with an
+/// atomic hard link (EEXIST if a racer got there first), dirs
+/// claim it with a placeholder directory that the rename then
+/// replaces. Cross-device moves fail with EXDEV for the caller's
+/// copy fallback.
+fn rename_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(source)?;
+    if metadata.is_dir() && !metadata.file_type().is_symlink() {
+        // Claim the name atomically with a placeholder directory
+        // (EEXIST if a racer got there first), then rename over
+        // our own placeholder.
+        fs::create_dir(destination)?;
+        match fs::rename(source, destination) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = fs::remove_dir(destination);
+                Err(error)
+            }
+        }
+    } else {
+        // hard_link fails atomically with EEXIST instead of
+        // overwriting, and the destination is complete from the
+        // moment it appears; then drop the trash-side name.
+        fs::hard_link(source, destination)?;
+        if let Err(error) = fs::remove_file(source) {
+            let _ = fs::remove_file(destination);
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
 /// Rename, retrying once after making a read-only directory
 /// owner-writable: renaming a directory rewrites its `..` entry,
 /// which the kernel requires write permission on the directory
@@ -569,7 +626,7 @@ fn absolute_path(path: &Path) -> PathBuf {
 /// successful rename, so a trashed-then-restored read-only folder
 /// comes back with its original permissions.
 fn rename_with_retry(source: &Path, destination: &Path) -> io::Result<()> {
-    match fs::rename(source, destination) {
+    match rename_no_replace(source, destination) {
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             let is_dir = fs::symlink_metadata(source)
                 .map(|meta| meta.file_type().is_dir())
@@ -578,7 +635,7 @@ fn rename_with_retry(source: &Path, destination: &Path) -> io::Result<()> {
                 return Err(error);
             }
             let original = crate::ops::chmod_dir_owner_writable(source);
-            let result = fs::rename(source, destination);
+            let result = rename_no_replace(source, destination);
             if result.is_ok() {
                 if let Some(mode) = original {
                     crate::ops::restore_dir_mode(destination, mode);
@@ -688,7 +745,16 @@ fn copy_entry(source: &Path, destination: &Path, metadata: &fs::Metadata) -> io:
         crate::ops::apply_metadata_times(destination, metadata);
         Ok(())
     } else {
-        fs::copy(source, destination)?;
+        // create_new (not fs::copy): a destination created by a
+        // racing process since the restore check must fail with
+        // EEXIST instead of being truncated/overwritten.
+        let mut input = fs::File::open(source)?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)?;
+        io::copy(&mut input, &mut output)?;
+        drop(output);
         fs::set_permissions(destination, crate::ops::sanitized_permissions(metadata))?;
         crate::ops::apply_metadata_times(destination, metadata);
         Ok(())
@@ -1116,6 +1182,33 @@ mod tests {
         context.empty().unwrap();
         assert!(context.list().unwrap().is_empty());
         assert_eq!(fs::read_dir(context.files_dir()).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rename_no_replace_never_overwrites() {
+        let root = temp_dir();
+        let source = root.join("src.txt");
+        let dest = root.join("dst.txt");
+        fs::write(&source, b"new").unwrap();
+        fs::write(&dest, b"existing").unwrap();
+        let err = rename_no_replace(&source, &dest).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&dest).unwrap(), b"existing");
+        assert!(source.exists());
+
+        let dir_source = root.join("srcdir");
+        fs::create_dir(&dir_source).unwrap();
+        let dir_dest = root.join("dstdir");
+        fs::create_dir(&dir_dest).unwrap();
+        let err = rename_no_replace(&dir_source, &dir_dest).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(dir_source.exists());
+
+        let free = root.join("free.txt");
+        rename_no_replace(&source, &free).unwrap();
+        assert_eq!(fs::read(&free).unwrap(), b"new");
+        assert!(!source.exists());
         let _ = fs::remove_dir_all(root);
     }
 

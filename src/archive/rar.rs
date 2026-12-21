@@ -309,8 +309,9 @@ pub(super) fn extract_rar(
         .unwrap_or_default();
     // Best listing first: 7z -slt and bsdtar -tvf carry sizes and
     // symlink targets, which enables the pre-extraction audit.
-    // unrar lb is names-only, so that path relies on the
-    // staging-tree audit alone (it remains the weakest RAR path).
+    // unrar lb is names-only (no sizes/targets to pre-audit), so
+    // it is the last resort and relies on the staging-tree audit
+    // alone (plus the entry-count check below).
     let tools: Vec<(&str, Vec<OsString>, ListParse, Vec<OsString>)> = vec![
         (
             "7z",
@@ -330,6 +331,17 @@ pub(super) fn extract_rar(
             ],
         ),
         (
+            "bsdtar",
+            vec![OsString::from("-tvf"), archive_arg.clone()],
+            ListParse::BsdtarVerbose,
+            vec![
+                OsString::from("-xf"),
+                archive_arg.clone(),
+                OsString::from("-C"),
+                staging_arg,
+            ],
+        ),
+        (
             "unrar",
             vec![
                 OsString::from("lb"),
@@ -344,17 +356,6 @@ pub(super) fn extract_rar(
                 OsString::from("--"),
                 archive_arg.clone(),
                 staging_slash,
-            ],
-        ),
-        (
-            "bsdtar",
-            vec![OsString::from("-tvf"), archive_arg.clone()],
-            ListParse::BsdtarVerbose,
-            vec![
-                OsString::from("-xf"),
-                archive_arg.clone(),
-                OsString::from("-C"),
-                staging_arg,
             ],
         ),
     ];
@@ -388,6 +389,11 @@ pub(super) fn extract_rar(
         }
         if let Some(entries) = &audit_entries {
             pre_audit_listing(entries, archive, limits)?;
+        } else if names.len() > limits.max_entries {
+            return Err(invalid(format!(
+                "archive exceeds the maximum of {} entries",
+                limits.max_entries
+            )));
         }
         let extracted = run_extraction(program, extract_args)?;
         if extracted.status.success() {

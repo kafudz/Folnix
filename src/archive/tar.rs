@@ -3,7 +3,7 @@ use super::limits::*;
 use super::paths::*;
 use super::{invalid, ExtractLimits};
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::{self, Read},
     os::unix::fs::{symlink, PermissionsExt},
     path::{Path, PathBuf},
@@ -63,10 +63,7 @@ pub(super) fn extract_tar<R: Read>(
                 if let Some(removed) = clear_for_file(&output)? {
                     budget.sub_bytes(removed);
                 }
-                let mut file = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&output)?;
+                let mut file = open_new_no_follow(&output)?;
                 let mut entry_bytes = 0u64;
                 let name = raw_name.to_string_lossy().into_owned();
                 copy_entry_capped(

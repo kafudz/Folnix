@@ -4,7 +4,7 @@ use super::paths::*;
 use super::sevenz_format;
 use super::ExtractLimits;
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::{self, Write},
     path::Path,
 };
@@ -71,10 +71,7 @@ pub(super) fn extract_7z(
             if let Some(removed) = clear_for_file(&output)? {
                 budget.sub_bytes(removed);
             }
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&output)?;
+            open_new_no_follow(&output)?;
             continue;
         };
         let offset = *folder_offsets.get(&folder_index).unwrap_or(&0);
@@ -111,10 +108,7 @@ pub(super) fn extract_7z(
         if let Some(removed) = clear_for_file(&output)? {
             budget.sub_bytes(removed);
         }
-        let mut file_out = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&output)?;
+        let mut file_out = open_new_no_follow(&output)?;
         budget.add_bytes(slice.len() as u64)?;
         file_out.write_all(slice)?;
         file_out.flush()?;
