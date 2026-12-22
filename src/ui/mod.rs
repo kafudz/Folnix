@@ -80,9 +80,6 @@ const APP_CSS: &str = r#"
 * {
     border-radius: 2px;
 }
-radio {
-    border-radius: 50%;
-}
 window.csd {
     border-radius: 2px;
 }
@@ -100,18 +97,16 @@ window.csd decoration {
 #folnix-toolbar {
     /* Same vertical padding as the search/address bars' margins,
        so this row is exactly as tall as the right pane's top row. */
-    padding: 10px 4px 6px 10px;
-    /* The toolbar lives in the side pane now; blend into its
-       background instead of the main pane's. */
+    padding: 0 0 6px 0;
     background-color: transparent;
 }
 #folnix-toolbar button {
     /* Same height as the search/address bars (raised together
        with them by the measured-row-height override in window.rs). */
-    min-height: 39px;
-    min-width: 20px;
+    min-height: 30px;
+    min-width: 30px;
     padding: 0 2px;
-    margin: 0 3px;
+    margin: 0 6px 0 0;
     border: none;
     border-radius: 2px;
     background-image: none;
@@ -132,6 +127,28 @@ window.csd decoration {
     color: alpha(@theme_fg_color, 0.35);
     background-color: transparent;
 }
+#folnix-navrow {
+    padding: 0 0 0 6px;
+}
+#folnix-navrow #folnix-topbar-button {
+    margin: 0 6px 6px 0;
+}
+#folnix-topbar-button {
+    min-height: 30px;
+    min-width: 30px;
+    padding: 0 2px;
+    margin: 10px 6px 6px 6px;
+    border: none;
+    border-radius: 2px;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    color: alpha(@theme_fg_color, 0.82);
+}
+#folnix-topbar-button:hover {
+    background-color: alpha(@theme_fg_color, 0.07);
+    color: @theme_fg_color;
+}
 #folnix-main {
     border-radius: 2px;
     background-color: @theme_base_color;
@@ -139,8 +156,8 @@ window.csd decoration {
 #folnix-location {
     /* Same size and gaps as the sidebar search pill (2px corners) (window.rs
        raises both min-heights together to the measured row height). */
-    min-height: 39px;
-    margin: 10px 0 6px 12px;
+    min-height: 30px;
+    margin: 10px 0 6px 6px;
     padding: 0 14px;
     border-radius: 2px;
     border: 1px solid alpha(@theme_fg_color, 0.14);
@@ -157,7 +174,7 @@ window.csd decoration {
     /* Default height; window.rs raises this via a CSS override to
        match the measured sidebar row height on the current theme.
        Side insets match the places/tree views. */
-    min-height: 39px;
+    min-height: 30px;
     margin: 10px 12px 6px 12px;
     padding: 0 14px;
     border-radius: 2px;
@@ -251,11 +268,11 @@ paned > separator {
     background-image: none;
     border: none;
     box-shadow: none;
-    padding: 0 10px 2px 10px;
+    padding: 4px 10px 4px 10px;
 }
 #folnix-notebook > header > tabs > tab,
 #folnix-notebook2 > header > tabs > tab {
-    min-height: 24px;
+    min-height: 34px;
     margin: 3px 2px;
     padding: 0 8px;
     border: none;
@@ -303,7 +320,7 @@ paned > separator {
     padding: 0 10px;
     border: none;
     border-bottom: 1px solid alpha(@theme_fg_color, 0.08);
-    border-radius: 0;
+    border-radius: 2px;
     background-image: none;
     background-color: transparent;
     box-shadow: none;
@@ -763,6 +780,7 @@ pub struct MainWindow {
     disk_bar: gtk::LevelBar,
     sidebar: TreeView,
     sidebar_box: GtkBox,
+    side_pane_toggle: Button,
     sidebar_store: ListStore,
     tree_view: TreeView,
     tree_store: gtk::TreeStore,
@@ -931,8 +949,13 @@ impl MainWindow {
     }
 
     fn show_search(&self) {
-        // The search field lives at the top of the right pane, so
-        // it is always visible (unlike the side pane controls).
+        // The search field lives in the side pane; if the pane is
+        // hidden, bring it back so Ctrl+F always lands somewhere.
+        if !self.sidebar_box.is_visible() {
+            self.state.config.borrow_mut().show_side_pane = true;
+            self.state.save_config();
+            self.apply_config_visibility();
+        }
         self.search_entry.grab_focus();
         self.search_entry.select_region(0, -1);
     }

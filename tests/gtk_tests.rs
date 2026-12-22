@@ -209,9 +209,9 @@ fn dual_pane_test() {
     assert!(!window.test_sidebar_box().is_visible());
     window.test_toggle_side_pane();
     assert!(window.test_sidebar_box().is_visible());
-    // The rectangular search bar lives at the top of the right
-    // pane now (the toolbar moved into the sidebar).
-    assert_ne!(
+    // The search bar lives at the top of the side pane
+    // (the toolbar is in the main pane's top row).
+    assert_eq!(
         window.test_search_entry().parent(),
         Some(window.test_sidebar_box().clone().upcast::<gtk::Widget>())
     );

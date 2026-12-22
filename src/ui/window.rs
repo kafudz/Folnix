@@ -20,7 +20,7 @@ impl MainWindow {
 
         // No title bar and no window close button: an empty zero-height
         // titlebar keeps client-side rounded corners and shadow while the
-        // toolbar lives in the side pane. Quit with Ctrl+Q (or the menu);
+        // toolbar lives in the main pane. Quit with Ctrl+Q (or the menu);
         // the toolbar row doubles as the drag handle.
         let titlebar = GtkBox::new(Orientation::Horizontal, 0);
         titlebar.set_widget_name("folnix-titlebar");
@@ -46,10 +46,11 @@ impl MainWindow {
         for button in [&back, &forward, &up, &menu_button] {
             button.set_valign(Align::Center);
         }
+        // Left-aligned cluster: hamburger, back, forward, up.
+        toolbar.pack_start(&menu_button, false, false, 0);
         toolbar.pack_start(&back, false, false, 0);
         toolbar.pack_start(&forward, false, false, 0);
         toolbar.pack_start(&up, false, false, 0);
-        toolbar.pack_end(&menu_button, false, false, 0);
         // Drag the window by the toolbar's empty space.
         let toolbar_events = gtk::EventBox::new();
         toolbar_events.set_widget_name("folnix-toolbar-drag");
@@ -70,7 +71,7 @@ impl MainWindow {
         let search_entry = SearchEntry::new();
         search_entry.set_widget_name("folnix-search");
         search_entry.set_placeholder_text(Some("Search…"));
-        search_entry.set_width_chars(18);
+        search_entry.set_hexpand(true);
         search_entry.set_tooltip_text(Some("Find files (Ctrl+F)"));
 
         let sidebar_store = ListStore::new(&[
@@ -104,96 +105,6 @@ impl MainWindow {
         gtk::prelude::CellLayoutExt::pack_start(&sidebar_column, &sidebar_text, true);
         gtk::prelude::CellLayoutExt::add_attribute(&sidebar_column, &sidebar_text, "text", 1);
         sidebar.append_column(&sidebar_column);
-        // Match the search field height to the measured places-row
-        // height so both sidebar rectangles stay the same size on
-        // any theme/font (row height is theme-dependent). The drawn
-        // height is driven by CSS min-height, so measurement results
-        // are applied through a user-priority provider (the
-        // stylesheet's 39px is the floor/default). Measurements are
-        // taken on size-allocate and once more on idle (font
-        // metrics can settle late); only ever raised, never lowered.
-        let applied_search_min_height = std::rc::Rc::new(std::cell::Cell::new(39));
-        let search_for_sidebar = search_entry.clone();
-        let sidebar_column_for_height = sidebar_column.clone();
-        let apply_measured_row_height = {
-            let applied = applied_search_min_height.clone();
-            move |search: &SearchEntry, row_height: i32| {
-                if row_height <= 0 {
-                    return;
-                }
-                let target = (row_height - 2).max(39);
-                if target > applied.get() {
-                    applied.set(target);
-                    let provider = gtk::CssProvider::new();
-                    let _ = provider.load_from_data(
-                        format!(
-                            "#folnix-search {{ min-height: {target}px; }} #folnix-location {{ min-height: {target}px; }} #folnix-toolbar button {{ min-height: {target}px; }}"
-                        )
-                        .as_bytes(),
-                    );
-                    search
-                        .style_context()
-                        .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
-                }
-            }
-        };
-        sidebar.connect_size_allocate(move |sidebar, _allocation| {
-            if !sidebar.is_realized() {
-                return;
-            }
-            let first = gtk::TreePath::from_indicesv(&[0]);
-            let second = gtk::TreePath::from_indicesv(&[1]);
-            let first_area = sidebar.cell_area(Some(&first), Some(&sidebar_column_for_height));
-            let second_area = sidebar.cell_area(Some(&second), Some(&sidebar_column_for_height));
-            let stride = second_area.y() - first_area.y();
-            let row_height = if stride > 0 {
-                stride
-            } else {
-                first_area.height()
-            };
-            apply_measured_row_height(&search_for_sidebar, row_height);
-        });
-        let search_for_idle = search_entry.clone();
-        let column_for_idle = sidebar_column.clone();
-        let applied_for_idle = applied_search_min_height.clone();
-        sidebar.connect_map(move |sidebar| {
-            let sidebar = sidebar.clone();
-            let search_for_idle = search_for_idle.clone();
-            let column_for_idle = column_for_idle.clone();
-            let applied_for_idle = applied_for_idle.clone();
-            glib::idle_add_local_once(move || {
-                if !sidebar.is_realized() {
-                    return;
-                }
-                let first = gtk::TreePath::from_indicesv(&[0]);
-                let second = gtk::TreePath::from_indicesv(&[1]);
-                let first_area = sidebar.cell_area(Some(&first), Some(&column_for_idle));
-                let second_area = sidebar.cell_area(Some(&second), Some(&column_for_idle));
-                let stride = second_area.y() - first_area.y();
-                let row_height = if stride > 0 {
-                    stride
-                } else {
-                    first_area.height()
-                };
-                if row_height > 0 {
-                    let target = (row_height - 2).max(39);
-                    if target > applied_for_idle.get() {
-                        applied_for_idle.set(target);
-                        let provider = gtk::CssProvider::new();
-                        let _ = provider.load_from_data(
-                            format!(
-                                "#folnix-search {{ min-height: {target}px; }} #folnix-location {{ min-height: {target}px; }} #folnix-toolbar button {{ min-height: {target}px; }}"
-                            )
-                            .as_bytes(),
-                        );
-                        search_for_idle
-                            .style_context()
-                            .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
-                    }
-                }
-            });
-        });
-
         // Folder-tree sidebar (Preferences: directory-tree mode):
         // same columns/store shape, lazily expanded by row_activated
         // / test-expand in sidebar.rs.
@@ -243,9 +154,8 @@ impl MainWindow {
         // Name the box (not the treeview) so the background spans the full
         // height even when the treeview is shorter than the pane.
         sidebar_box.set_widget_name("folnix-sidebar");
-        // All toolbar controls live in the side pane, above the
-        // places list.
-        sidebar_box.pack_start(&toolbar_events, false, false, 0);
+        // Search bar at the top of the side pane, above the places list.
+        sidebar_box.pack_start(&search_entry, false, false, 0);
         sidebar_box.pack_start(&sidebar_scroll, true, true, 0);
 
         let notebook = Notebook::new();
@@ -345,9 +255,29 @@ impl MainWindow {
         top_bar.set_widget_name("folnix-topbar");
         // Address bar first (expanding), search bar shorter on
         // the right at its natural width.
+        // Always-visible side-pane toggle (the sidebar toolbar hides
+        // with the pane), then the short search, the address bar and
+        // the window close button on the right.
+        let side_pane_toggle = toolbar_button("sidebar-show-symbolic", "Show Side Pane (F9)");
+        side_pane_toggle.set_valign(Align::Center);
+        side_pane_toggle.set_widget_name("folnix-topbar-button");
+        let close_window = toolbar_button("window-close-symbolic", "Close (Ctrl+Q)");
+        close_window.set_valign(Align::Center);
+        close_window.set_widget_name("folnix-topbar-button");
+        {
+            let window = window.clone();
+            close_window.connect_clicked(move |_| window.close());
+        }
         top_bar.pack_start(&location, true, true, 0);
-        top_bar.pack_start(&search_entry, false, true, 0);
+        top_bar.pack_end(&close_window, false, false, 0);
+        // Navigation row below the address bar: side-pane toggle, then
+        // the Menu / Back / Forward / Up toolbar.
+        let nav_row = GtkBox::new(Orientation::Horizontal, 0);
+        nav_row.set_widget_name("folnix-navrow");
+        nav_row.pack_start(&side_pane_toggle, false, false, 0);
+        nav_row.pack_start(&toolbar_events, false, false, 0);
         right_column.pack_start(&top_bar, false, false, 0);
+        right_column.pack_start(&nav_row, false, false, 0);
         right_column.pack_start(&overlay, true, true, 0);
         right_column.pack_end(&status_bar, false, false, 0);
         let pane = Paned::new(Orientation::Horizontal);
@@ -374,6 +304,7 @@ impl MainWindow {
             up,
             location,
             menu_button,
+            side_pane_toggle,
             search_entry,
             disk_status,
             disk_bar,
@@ -427,6 +358,10 @@ impl MainWindow {
                 page.go_up();
             }
         });
+
+        let this = self.clone();
+        self.side_pane_toggle
+            .connect_clicked(move |_| this.toggle_side_pane());
 
         let this = self.clone();
         self.location.connect_activate(move |entry| {
