@@ -10,7 +10,7 @@ depends=('glibc' 'gtk3')
 makedepends=('rust' 'cargo' 'pkgconf')
 conflicts=('folnix-git' 'rustfm' 'pcmanfm-rust' 'pcmanfm-rust-git' 'pcmanfm-rs')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/${pkgver}.tar.gz")
-sha256sums=('0927719a0775911d15cc66dc7efcdc20d7dd5f79f2d3f8c31c2f3ac8b7db89ef')
+sha256sums=('5a837c68150a834d11cab602447bd76c5f79fab9fc1f6097a974339148d06902')
 
 # GitHub's archive tarball's top-level directory is "Folnix-<version>"
 # (verified with `tar tzf`). There is no .git directory in it, so there
