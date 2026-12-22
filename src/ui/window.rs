@@ -42,15 +42,27 @@ impl MainWindow {
         let back = toolbar_button("go-previous-symbolic", "Back (Alt+Left)");
         let forward = toolbar_button("go-next-symbolic", "Forward (Alt+Right)");
         let up = toolbar_button("go-up-symbolic", "Up (Alt+Up)");
+        let reload_button = toolbar_button("view-refresh-symbolic", "Reload (F5)");
+        let bookmark_button = toolbar_button("bookmark-new-symbolic", "Add Bookmark");
 
-        for button in [&back, &forward, &up, &menu_button] {
+        for button in [
+            &back,
+            &forward,
+            &up,
+            &menu_button,
+            &reload_button,
+            &bookmark_button,
+        ] {
             button.set_valign(Align::Center);
         }
-        // Left-aligned cluster: hamburger, back, forward, up.
+        // Left-aligned cluster: hamburger, back, forward, up,
+        // reload, add bookmark.
         toolbar.pack_start(&menu_button, false, false, 0);
         toolbar.pack_start(&back, false, false, 0);
         toolbar.pack_start(&forward, false, false, 0);
         toolbar.pack_start(&up, false, false, 0);
+        toolbar.pack_start(&reload_button, false, false, 0);
+        toolbar.pack_start(&bookmark_button, false, false, 0);
         // Drag the window by the toolbar's empty space.
         let toolbar_events = gtk::EventBox::new();
         toolbar_events.set_widget_name("folnix-toolbar-drag");
@@ -255,12 +267,6 @@ impl MainWindow {
         top_bar.set_widget_name("folnix-topbar");
         // Address bar first (expanding), search bar shorter on
         // the right at its natural width.
-        // Always-visible side-pane toggle (the sidebar toolbar hides
-        // with the pane), then the short search, the address bar and
-        // the window close button on the right.
-        let side_pane_toggle = toolbar_button("sidebar-show-symbolic", "Show Side Pane (F9)");
-        side_pane_toggle.set_valign(Align::Center);
-        side_pane_toggle.set_widget_name("folnix-topbar-button");
         let close_window = toolbar_button("window-close-symbolic", "Close (Ctrl+Q)");
         close_window.set_valign(Align::Center);
         close_window.set_widget_name("folnix-topbar-button");
@@ -270,11 +276,10 @@ impl MainWindow {
         }
         top_bar.pack_start(&location, true, true, 0);
         top_bar.pack_end(&close_window, false, false, 0);
-        // Navigation row below the address bar: side-pane toggle, then
-        // the Menu / Back / Forward / Up toolbar.
+        // Navigation row below the address bar: the Menu / Back /
+        // Forward / Up / Reload / Add Bookmark toolbar.
         let nav_row = GtkBox::new(Orientation::Horizontal, 0);
         nav_row.set_widget_name("folnix-navrow");
-        nav_row.pack_start(&side_pane_toggle, false, false, 0);
         nav_row.pack_start(&toolbar_events, false, false, 0);
         right_column.pack_start(&top_bar, false, false, 0);
         right_column.pack_start(&nav_row, false, false, 0);
@@ -304,7 +309,8 @@ impl MainWindow {
             up,
             location,
             menu_button,
-            side_pane_toggle,
+            reload_button,
+            bookmark_button,
             search_entry,
             disk_status,
             disk_bar,
@@ -360,8 +366,12 @@ impl MainWindow {
         });
 
         let this = self.clone();
-        self.side_pane_toggle
-            .connect_clicked(move |_| this.toggle_side_pane());
+        self.reload_button
+            .connect_clicked(move |_| this.reload_active());
+
+        let this = self.clone();
+        self.bookmark_button
+            .connect_clicked(move |_| this.add_active_bookmark());
 
         let this = self.clone();
         self.location.connect_activate(move |entry| {
@@ -673,9 +683,25 @@ impl MainWindow {
         }
     }
 
+    /// Bookmark the active page's folder (toolbar bookmark button).
+    pub(crate) fn add_active_bookmark(&self) {
+        if let Some(page) = self.active_page() {
+            let path = page.path.borrow().clone();
+            let label = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .filter(|name| !name.is_empty());
+            let mut bookmarks = self.state.bookmarks.borrow_mut();
+            if bookmarks.add(path, label) {
+                let _ = bookmarks.save();
+                drop(bookmarks);
+                self.rebuild_sidebar();
+            }
+        }
+    }
+
     /// Flip the side pane's visibility (hamburger menu "Show Side
-    /// Pane" or F9 — the shortcut is the only way back when the
-    /// side pane, and its toolbar, is hidden).
+    /// Pane" or F9).
     pub(crate) fn toggle_side_pane(&self) {
         let show = !self.sidebar_box.is_visible();
         self.state.config.borrow_mut().show_side_pane = show;
@@ -695,13 +721,8 @@ impl MainWindow {
             menu.append(&gtk::SeparatorMenuItem::new());
         }
 
-        // Reload and the side-pane toggle live here instead of the
-        // toolbar (the toolbar only keeps Back/Forward/Up + address bar).
-        let reload = menu_item("Reload", "F5");
-        let this = self.clone();
-        reload.connect_activate(move |_| this.reload_active());
-        menu.append(&reload);
-
+        // Reload and Add Bookmark live in the toolbar now; the
+        // side-pane toggle stays here (and on F9).
         let side_pane = gtk::CheckMenuItem::with_label(crate::i18n::translate("Show Side Pane"));
         side_pane.set_tooltip_text(Some("F9"));
         side_pane.set_active(self.sidebar_box.is_visible());
@@ -718,25 +739,6 @@ impl MainWindow {
             menu.append(&close_pane);
         }
         menu.append(&gtk::SeparatorMenuItem::new());
-
-        let bookmark = menu_item("Add Bookmark", "");
-        let this = self.clone();
-        bookmark.connect_activate(move |_| {
-            if let Some(page) = this.active_page() {
-                let path = page.path.borrow().clone();
-                let label = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .filter(|name| !name.is_empty());
-                let mut bookmarks = this.state.bookmarks.borrow_mut();
-                if bookmarks.add(path, label) {
-                    let _ = bookmarks.save();
-                    drop(bookmarks);
-                    this.rebuild_sidebar();
-                }
-            }
-        });
-        menu.append(&bookmark);
 
         let preferences = menu_item("Preferences", "");
         let this = self.clone();

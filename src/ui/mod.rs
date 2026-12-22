@@ -130,9 +130,6 @@ window.csd decoration {
 #folnix-navrow {
     padding: 0 0 0 6px;
 }
-#folnix-navrow #folnix-topbar-button {
-    margin: 0 6px 6px 0;
-}
 #folnix-topbar-button {
     min-height: 30px;
     min-width: 30px;
@@ -780,7 +777,8 @@ pub struct MainWindow {
     disk_bar: gtk::LevelBar,
     sidebar: TreeView,
     sidebar_box: GtkBox,
-    side_pane_toggle: Button,
+    reload_button: Button,
+    bookmark_button: Button,
     sidebar_store: ListStore,
     tree_view: TreeView,
     tree_store: gtk::TreeStore,
