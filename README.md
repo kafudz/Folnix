@@ -14,11 +14,12 @@ listed there too.
 
 ## Features
 
-- Tabs with Back/Forward/Up history, editable location bar, and
+- Tabs with Back/Forward/Up history, editable location bar, a
+  navigation row (Back/Forward/Up/Reload/Add Bookmark/Menu), and
   single-instance forwarding (`--new-win` over a Unix socket)
 - Dual-pane mode: “Open in New Pane” in file/sidebar context menus
   opens a folder side-by-side in a second tabbed pane (drag between
-  panes works as usual), toggled from the main menu as “Dual Pane”.
+  panes works as usual), or enable it in Preferences (“Dual Pane”).
   Selected items can be copied or moved straight across with
   “Copy/Move to Other Pane”. Close the second pane from its tab-bar
   × or “Close Pane”; the divider keeps its proportion when the
@@ -28,13 +29,15 @@ listed there too.
   (external converters used only when gdk-pixbuf has no loader)
 - Places sidebar: XDG directories, Trash (empty/full icon), GTK
   bookmarks, and mounted volumes (mount on click, unmount / safely
-  remove, live updates)
+  remove, live updates); optionally a lazily expanded Folder Tree
+  instead (Preferences → side pane mode)
 - Live folder watching: external creates, deletes, renames, and edits
   update just the affected entries, preserving selection and scroll
 - Status bar with a disk-usage slider for the current folder's
   filesystem next to the free-space readout
 - Full keyboard and context-menu operations: open / Open With
   (terminal-aware), copy/cut/paste, Copy Path / Copy Path as URI,
+  F9 toggles the side pane,
   rename (extension-preserving), new file/folder, Trash and permanent
   delete, and Properties (folder size/count, executable toggle,
   filesystem free space)
@@ -66,7 +69,15 @@ cargo build --release
 cargo test --all-targets
 ```
 
-Arch Linux (builds the current tagged release):
+Arch Linux — install the prebuilt package attached to the
+[GitHub Release](https://github.com/kafudz/Folnix/releases):
+
+```sh
+sudo pacman -U folnix-*-1-x86_64.pkg.tar.zst
+```
+
+or build the current tagged release from a checkout of this repo
+with the PKGBUILD:
 
 ```sh
 makepkg -si
@@ -96,8 +107,12 @@ ones today:
   their local FUSE path (e.g. Android MTP via `gvfs-mtp`, iPhone AFC
   via `gvfs-afc`); seamless `sftp://`/`smb://` browsing and remote
   trash are not there yet
-- No custom context-menu actions, no `computer://`/`trash://`/
-  `applications://` virtual places, no folder-tree sidebar
+- No custom context-menu actions and no `computer://` /
+  `applications://` virtual places (`trash://` and the folder-tree
+  sidebar are built in)
+- 7z extraction supports only single-coder Copy/LZMA/LZMA2
+  folders; archives using BCJ/ARM/Delta filters or multi-coder
+  chains are rejected with an error
 - Desktop mode has no saved icon positions or per-monitor wallpapers
 - Translation coverage is menu/toolbar strings, not every dialog
 
@@ -107,17 +122,16 @@ ones today:
 cargo test --all-targets
 cargo clippy --all-targets -- -D warnings
 cargo deny check          # advisories, licences, bans
-cargo fuzz run extract_zip # fuzz targets need nightly + cargo-fuzz
+cargo fuzz run extract_7z  # fuzz targets need nightly + cargo-fuzz
 ```
 
 CI (Codeberg/Woodpecker and GitHub) runs formatting, tests, Clippy,
 the window smoke and dual-pane tests under Xvfb, `cargo deny`, a fuzz-target build,
-and an MSRV (1.89) job. Releases are git tags; the PKGBUILD tracks
-the latest tag.
+and an MSRV (1.89) job.
 
-Version numbers restart at 0.1.0: this is a new version line for a
-new codebase, so 0.1.x is *not* older than the 2.5.1 used by an
-earlier, unrelated line of development — the numbers simply start
-over and increase from here.
+Releases are git version tags (e.g. `0.3.8`). Pushing a tag runs
+the release workflow, which builds the Arch Linux package from
+the tag's source archive and attaches it to the GitHub Release;
+the PKGBUILD in this repo tracks the latest tag.
 
 License: GPL-2.0-or-later (see `COPYING`).
