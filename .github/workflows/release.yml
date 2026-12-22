@@ -35,7 +35,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          pacman -Syu --noconfirm --needed base-devel rust pkgconf gtk3 sudo curl xorg-server-xvfb
+          pacman -Syu --noconfirm --needed base-devel rust pkgconf gtk3 sudo curl
 
       - name: Check out the tag
         uses: actions/checkout@v4
@@ -62,7 +62,10 @@ jobs:
         run: |
           useradd -m builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
-          runuser -u builder -- bash -c "cd '$GITHUB_WORKSPACE' && (Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &) && sleep 2 && DISPLAY=:99 makepkg --noconfirm"
+          # --nocheck: the same tree already passed the full CI
+          # check job (fmt/test/clippy/gtk) on the main push; this
+          # job only needs the package built.
+          runuser -u builder -- bash -c "cd '$GITHUB_WORKSPACE' && makepkg --noconfirm --nocheck"
           ls -l ./*.pkg.tar.zst
 
       - name: Attach package to the GitHub Release

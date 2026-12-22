@@ -88,19 +88,36 @@ fn folder_tree_test() {
         .expect("registered app is a GtkApplication");
     let root = std::env::temp_dir().join(format!("folnix-tree-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("home/SubDir")).unwrap();
-    std::fs::write(root.join("home/file.txt"), b"x").unwrap();
-    // Tree roots are Home (real $HOME) and File System ("/"); the
-    // probe dir hangs off "/" via a symlink-free path: use root dir
-    // children of "/" is too broad, so instead expand Home and
-    // assert its children loaded (non-empty), plus expand a known
-    // probe by creating it under $HOME would pollute the real home.
+    std::fs::create_dir_all(root.join("config")).unwrap();
+    // Tree roots are Home (the real $HOME) and File System ("/").
+    // Plant a uniquely named visible directory in $HOME so the
+    // lazy-load assertion does not depend on whatever happens to
+    // live in the test runner's home (a fresh container home has
+    // only dotfiles, which the tree filters out).
+    let probe_name = format!("folnix-tree-probe-{}", std::process::id());
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let probe = home.as_ref().map(|home| {
+        let dir = home.join(&probe_name);
+        std::fs::create_dir_all(dir.join("SubDir")).expect("create $HOME probe dir");
+        std::fs::write(dir.join("file.txt"), b"x").expect("create $HOME probe file");
+        dir
+    });
     let state = folnix::ui::AppState::for_tests(app.clone(), root.join("config"));
     let window = folnix::ui::MainWindow::for_tests(state.clone());
     window.test_register(&state);
     window.test_expand_tree_first_row();
     let children = window.test_tree_children();
-    assert!(!children.is_empty(), "lazy children loaded: {children:?}");
+    if let Some(probe) = &probe {
+        let _ = std::fs::remove_dir_all(probe);
+    }
+    if probe.is_some() {
+        assert!(
+            children.iter().any(|n| n == &probe_name),
+            "lazy children loaded (probe present): {children:?}"
+        );
+    } else {
+        assert!(!children.is_empty(), "lazy children loaded: {children:?}");
+    }
     assert!(
         children.iter().all(|n| !n.starts_with('.')),
         "hidden skipped: {children:?}"
