@@ -68,8 +68,33 @@ pub(super) fn collapse_after_close(closed_pane: usize, remaining: [usize; 2]) ->
 /// payload paths, so restore/delete work unchanged.
 pub(in crate::ui) const TRASH_VIEW_PATH: &str = "trash://";
 
+/// Virtual location listing mounted volumes (opened by the
+/// sidebar's Computer place), like PCManFM's computer://.
+pub(in crate::ui) const COMPUTER_VIEW_PATH: &str = "computer://";
+
 pub(in crate::ui) fn is_virtual_path(path: &Path) -> bool {
-    path == Path::new(TRASH_VIEW_PATH)
+    path == Path::new(TRASH_VIEW_PATH) || path == Path::new(COMPUTER_VIEW_PATH)
+}
+
+/// Entries for the computer:// view: the root file system plus
+/// every mounted volume's root (deduplicated by path). Unmounted
+/// volumes are left to the sidebar, which mounts on click.
+pub(in crate::ui) fn computer_view_entries() -> Vec<FileEntry> {
+    let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut entries = Vec::new();
+    let root = PathBuf::from("/");
+    seen.insert(root.clone());
+    entries.push(virtual_entry(root, "File System", true));
+    for mount in gio::VolumeMonitor::get().mounts() {
+        let Some(path) = mount.root().path() else {
+            continue;
+        };
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        entries.push(virtual_entry(path, mount.name().as_ref(), true));
+    }
+    entries
 }
 
 fn virtual_entry(path: PathBuf, name: &str, is_directory: bool) -> FileEntry {
@@ -186,6 +211,8 @@ impl BrowserPage {
     fn load_virtual(&self, directory: &Path, extra: Option<String>) {
         let entries = if directory == Path::new(TRASH_VIEW_PATH) {
             trash_view_entries()
+        } else if directory == Path::new(COMPUTER_VIEW_PATH) {
+            computer_view_entries()
         } else {
             Vec::new()
         };

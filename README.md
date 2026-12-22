@@ -107,8 +107,8 @@ ones today:
   their local FUSE path (e.g. Android MTP via `gvfs-mtp`, iPhone AFC
   via `gvfs-afc`); seamless `sftp://`/`smb://` browsing and remote
   trash are not there yet
-- No custom context-menu actions and no `computer://` /
-  `applications://` virtual places (`trash://` and the folder-tree
+- No custom context-menu actions and no `applications://`
+  virtual place (`trash://`, `computer://` and the folder-tree
   sidebar are built in)
 - 7z extraction supports only single-coder Copy/LZMA/LZMA2
   folders; archives using BCJ/ARM/Delta filters or multi-coder

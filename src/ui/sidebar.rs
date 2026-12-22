@@ -408,6 +408,14 @@ impl MainWindow {
             Path::new("/"),
             "drive-harddisk",
         );
+        // Computer opens the computer:// view (drives + volumes).
+        add_place_uri(
+            &self.sidebar_store,
+            &self.state.icon_theme,
+            "Computer",
+            COMPUTER_VIEW_PATH,
+            "computer",
+        );
 
         // Mounted volumes/devices (includes Android MTP when exposed as a GVFS
         // FUSE mount, e.g. /run/user/<uid>/gvfs/mtp:...).
@@ -559,6 +567,8 @@ impl MainWindow {
         let page_path = page.path.borrow().clone();
         let uri = if page_path.as_path() == Path::new(TRASH_VIEW_PATH) {
             TRASH_VIEW_PATH.to_owned()
+        } else if page_path.as_path() == Path::new(COMPUTER_VIEW_PATH) {
+            COMPUTER_VIEW_PATH.to_owned()
         } else {
             bookmarks::path_to_uri(&page_path)
         };

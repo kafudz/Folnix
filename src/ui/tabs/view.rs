@@ -331,8 +331,12 @@ impl BrowserPage {
     }
 
     pub(crate) fn sync_location(&self) {
+        // Leading spaces are display-only padding between the
+        // entry's folder icon and the path text (the activate
+        // handler trims them); GtkEntry ignores the CSS
+        // primary-icon-spacing property in this GTK build.
         self.location
-            .set_text(&self.path.borrow().to_string_lossy());
+            .set_text(&format!("   {}", self.path.borrow().to_string_lossy()));
         self.location.set_position(-1);
     }
 

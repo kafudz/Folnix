@@ -27,7 +27,7 @@ Status key: ✅ implemented · ◐ partial · ❌ missing
 | Volume automount preference | ✅ | ❌ | — |
 | Trash | ✅ (via GVFS) | ◐ | Local + per-volume `.Trash-$uid`/`.Trash/$uid`; remote GVFS trash not handled |
 | Remote filesystems | ✅ seamless `sftp://`, `dav(s)://`, `smb://`, … | ◐ | Connect mounts via GIO, then browses the local FUSE path; no seamless URI browsing |
-| `computer://`, `trash://`, `applications://` places | ✅ | ❌ | — |
+| `computer://`, `trash://`, `applications://` places | ✅ | ◐ | `computer://` (File System + mounted volumes) and `trash://` built in; `applications://` not implemented |
 | Desktop management | ✅ wallpaper + icons, per-workspace/monitor wallpapers | ◐ | Icons (sorted), wallpaper, context menu; no saved icon positions or per-monitor wallpapers |
 | Thumbnails | ✅ local pictures, EXIF option | ◐ | Local pictures + HEIF/AVIF/TIFF converters; no thumbnail-cache-spec interop, EXIF handling left to the pixbuf loader |
 | Search | ✅ advanced search | ◐ | Recursive name search; no content/date/size/type filters yet |
@@ -57,8 +57,8 @@ Status key: ✅ implemented · ◐ partial · ❌ missing
    translator contributions.
 5. **Search filters** — type/size/date filters and optional content
    search in the existing worker.
-6. **Virtual places** — `computer://`, `trash://`, and
-   `applications://` entries in the sidebar via GIO.
+6. **Virtual places** — `computer://` and `trash://` are built in;
+   `applications://` entries in the sidebar via GIO remain.
 7. **Thumbnail cache interop** — freedesktop thumbnail cache spec
    (`~/.cache/thumbnails`) so other apps' thumbnails are reused.
 

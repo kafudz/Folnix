@@ -519,7 +519,7 @@ impl MainWindow {
                 }
                 return;
             }
-            if uri == TRASH_VIEW_PATH {
+            if uri == TRASH_VIEW_PATH || uri == COMPUTER_VIEW_PATH {
                 this.open_path(Path::new(&uri), false);
             } else if let Some(path) = bookmarks::uri_to_path(&uri) {
                 if let Some(page) = this.active_page() {
@@ -587,6 +587,32 @@ impl MainWindow {
             let Some(target) = bookmarks::uri_to_path(&uri) else {
                 return glib::Propagation::Proceed;
             };
+            let is_bookmark = this
+                .state
+                .bookmarks
+                .borrow()
+                .entries
+                .iter()
+                .any(|entry| entry.path == target);
+            if is_bookmark {
+                // Right-click menu for a bookmark place.
+                let menu = gtk::Menu::new();
+                let remove = menu_item("Remove Bookmark", "");
+                let t = this.clone();
+                let target = target.clone();
+                remove.connect_activate(move |_| {
+                    let mut bookmarks = t.state.bookmarks.borrow_mut();
+                    if bookmarks.remove(&target) {
+                        let _ = bookmarks.save();
+                        drop(bookmarks);
+                        t.rebuild_sidebar();
+                    }
+                });
+                menu.append(&remove);
+                menu.show_all();
+                menu.popup_easy(event.button(), event.time());
+                return glib::Propagation::Stop;
+            }
 
             this.show_sidebar_context_menu(target, event);
             glib::Propagation::Stop
