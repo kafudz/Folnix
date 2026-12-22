@@ -83,9 +83,16 @@ with the PKGBUILD:
 makepkg -si
 ```
 
-Runtime dependencies: `gtk3`. Optional external helpers, used only
-when present: `heif-convert`, ImageMagick or `ffmpeg` (thumbnails),
-`unrar` / `7z` / `bsdtar` (RAR extraction).
+Runtime dependencies: `gtk3`. Optional external helpers (declared
+as `optdepends` in the PKGBUILD), used only when present:
+`heif-convert` (`libheif`), ImageMagick or `ffmpeg` (thumbnails),
+`unrar` / `7z` (`7zip`) / `bsdtar` (`libarchive`) (RAR extraction),
+and a terminal such as `xterm` for "Open in Terminal" (or set
+`$TERMINAL` / configure a terminal command).
+
+Package builds remap cargo registry and source paths via
+`--remap-path-prefix`, so binaries do not embed builder-specific
+`/home/.../.cargo` paths.
 
 ## Usage notes
 

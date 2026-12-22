@@ -1,6 +1,6 @@
 # Maintainer: kafudz
 pkgname=folnix
-pkgver=0.3.10
+pkgver=0.3.11
 pkgrel=1
 pkgdesc='Fast, memory-safe file manager written in Rust'
 arch=('x86_64' 'aarch64')
@@ -8,6 +8,15 @@ url='https://github.com/kafudz/Folnix'
 license=('GPL-2.0-or-later')
 depends=('glibc' 'gtk3')
 makedepends=('rust' 'cargo' 'pkgconf')
+optdepends=(
+  'libheif: HEIF/AVIF thumbnails (heif-convert)'
+  'imagemagick: image thumbnails and format fallback (magick/convert)'
+  'ffmpeg: video thumbnails'
+  'unrar: RAR extraction'
+  '7zip: RAR extraction fallback (7z)'
+  'libarchive: RAR extraction fallback (bsdtar)'
+  'xterm: fallback terminal for "Open in Terminal" (or set $TERMINAL)'
+)
 conflicts=('folnix-git' 'rustfm' 'pcmanfm-rust' 'pcmanfm-rust-git' 'pcmanfm-rs')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/${pkgver}.tar.gz")
 sha256sums=('a82fb98daa4e608d6172609a3cea42afd8dd347fe06ce81e532e59e9575542c3')
@@ -22,13 +31,22 @@ prepare() {
   cargo fetch --locked
 }
 
+# Remap build-time absolute paths so the binary is reproducible
+# regardless of where makepkg ran (dependency paths from the cargo
+# registry would otherwise leak into panic-location strings).
+_remap_flags() {
+  export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=/build/folnix"
+}
+
 build() {
   cd "$_srcdir"
+  _remap_flags
   cargo build --release --locked --offline
 }
 
 check() {
   cd "$_srcdir"
+  _remap_flags
   cargo test --release --locked --offline
 }
 
