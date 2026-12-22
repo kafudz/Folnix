@@ -711,18 +711,32 @@ impl MainWindow {
 
     /// Bookmark the active page's folder (toolbar bookmark button).
     pub(crate) fn add_active_bookmark(&self) {
-        if let Some(page) = self.active_page() {
-            let path = page.path.borrow().clone();
-            let label = path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .filter(|name| !name.is_empty());
-            let mut bookmarks = self.state.bookmarks.borrow_mut();
-            if bookmarks.add(path, label) {
-                let _ = bookmarks.save();
+        let Some(page) = self.active_page() else {
+            return;
+        };
+        let path = page.path.borrow().clone();
+        // Virtual places (trash://, computer://) are not
+        // bookmarkable folders; bookmarking them would store a
+        // bogus entry labelled e.g. "trash:".
+        if is_virtual_path(&path) {
+            return;
+        }
+        let label = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty());
+        let mut bookmarks = self.state.bookmarks.borrow_mut();
+        if bookmarks.add(path, label) {
+            if let Err(error) = bookmarks.save() {
                 drop(bookmarks);
-                self.rebuild_sidebar();
+                crate::dialogs::show_error(
+                    Some(&self.window),
+                    &format!("Cannot save bookmark: {error}"),
+                );
+                return;
             }
+            drop(bookmarks);
+            self.rebuild_sidebar();
         }
     }
 

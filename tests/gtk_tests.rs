@@ -78,6 +78,29 @@ fn gtk_integration_suite() {
 /// Lives in the test binary (no test-only code in the library);
 /// state is built via the hidden `for_tests` constructors with an
 /// explicit scratch config dir, so no env vars are mutated.
+/// Temporarily point $HOME at a scratch dir for one subtest,
+/// restoring the previous value on drop (including panic unwind
+/// via run_subtest's catch_unwind). The suite runs subtests
+/// serially on one thread, so this cannot race another test.
+struct HomeGuard(Option<std::ffi::OsString>);
+
+impl HomeGuard {
+    fn set(home: &std::path::Path) -> Self {
+        let previous = std::env::var_os("HOME");
+        std::env::set_var("HOME", home);
+        Self(previous)
+    }
+}
+
+impl Drop for HomeGuard {
+    fn drop(&mut self) {
+        match &self.0 {
+            Some(value) => std::env::set_var("HOME", value),
+            None => std::env::remove_var("HOME"),
+        }
+    }
+}
+
 fn folder_tree_test() {
     // Expand the Home root and confirm lazy children appear.
     // Reuse the (already registered) application from the dual-pane
@@ -89,35 +112,22 @@ fn folder_tree_test() {
     let root = std::env::temp_dir().join(format!("folnix-tree-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("config")).unwrap();
-    // Tree roots are Home (the real $HOME) and File System ("/").
-    // Plant a uniquely named visible directory in $HOME so the
-    // lazy-load assertion does not depend on whatever happens to
-    // live in the test runner's home (a fresh container home has
-    // only dotfiles, which the tree filters out).
-    let probe_name = format!("folnix-tree-probe-{}", std::process::id());
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let probe = home.as_ref().map(|home| {
-        let dir = home.join(&probe_name);
-        std::fs::create_dir_all(dir.join("SubDir")).expect("create $HOME probe dir");
-        std::fs::write(dir.join("file.txt"), b"x").expect("create $HOME probe file");
-        dir
-    });
+    std::fs::create_dir_all(root.join("home/SubDir")).unwrap();
+    std::fs::write(root.join("home/file.txt"), b"x").unwrap();
+    // Point $HOME at the scratch home (instead of writing a probe
+    // into the real home, whose contents a clean container runner
+    // may lack entirely): the tree's Home root then has known
+    // visible children, and nothing outside the temp dir is touched.
+    let _home_guard = HomeGuard::set(&root.join("home"));
     let state = folnix::ui::AppState::for_tests(app.clone(), root.join("config"));
     let window = folnix::ui::MainWindow::for_tests(state.clone());
     window.test_register(&state);
     window.test_expand_tree_first_row();
     let children = window.test_tree_children();
-    if let Some(probe) = &probe {
-        let _ = std::fs::remove_dir_all(probe);
-    }
-    if probe.is_some() {
-        assert!(
-            children.iter().any(|n| n == &probe_name),
-            "lazy children loaded (probe present): {children:?}"
-        );
-    } else {
-        assert!(!children.is_empty(), "lazy children loaded: {children:?}");
-    }
+    assert!(
+        children.iter().any(|n| n == "SubDir") && children.iter().any(|n| n == "file.txt"),
+        "lazy children loaded: {children:?}"
+    );
     assert!(
         children.iter().all(|n| !n.starts_with('.')),
         "hidden skipped: {children:?}"

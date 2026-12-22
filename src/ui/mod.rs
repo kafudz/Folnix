@@ -393,7 +393,7 @@ mod tabs;
 mod window;
 
 use self::{desktop::*, icons::*, launch::*, pane::*, preferences::*, sidebar::*};
-use tabs::{COMPUTER_VIEW_PATH, TRASH_VIEW_PATH};
+use tabs::{is_virtual_path, COMPUTER_VIEW_PATH, TRASH_VIEW_PATH};
 
 /// Test-binary surface (tests/gtk_tests.rs).
 #[doc(hidden)]
