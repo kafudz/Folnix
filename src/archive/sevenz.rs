@@ -4,7 +4,6 @@ use super::paths::*;
 use super::sevenz_format;
 use super::ExtractLimits;
 use std::{
-    fs,
     io::{self, Write},
     path::Path,
 };
@@ -41,6 +40,7 @@ pub(super) fn extract_7z(
         std::collections::HashMap::new();
     let mut folder_cache: std::collections::HashMap<usize, Vec<u8>> =
         std::collections::HashMap::new();
+    let root = Root::open(staging)?;
     for entry in &info.entries {
         if let Some(cancel) = &budget.cancel {
             if cancel.is_cancelled() {
@@ -54,24 +54,18 @@ pub(super) fn extract_7z(
         check_entry_size(entry.size, limits)?;
         let relative = safe_relative(Path::new(&entry.name))
             .ok_or_else(|| super::invalid(format!("unsafe path in archive: {}", entry.name)))?;
-        ensure_no_symlink_ancestors(staging, &relative)?;
-        let output = staging.join(&relative);
         if entry.anti {
             continue; // deletion marker, not a file to create
         }
         if entry.is_dir {
-            fs::create_dir_all(&output)?;
+            root.create_dir(&relative)?;
             continue;
         }
         let Some(folder_index) = entry.folder_index else {
             // Streamless file entry: create empty file.
-            if let Some(parent) = output.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            if let Some(removed) = clear_for_file(&output)? {
+            if let (_, Some(removed)) = root.create_file(&relative)? {
                 budget.sub_bytes(removed);
             }
-            open_new_no_follow(&output)?;
             continue;
         };
         let offset = *folder_offsets.get(&folder_index).unwrap_or(&0);
@@ -102,13 +96,10 @@ pub(super) fn extract_7z(
             }
         }
         folder_offsets.insert(folder_index, offset + entry.size);
-        if let Some(parent) = output.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        if let Some(removed) = clear_for_file(&output)? {
+        let (mut file_out, removed) = root.create_file(&relative)?;
+        if let Some(removed) = removed {
             budget.sub_bytes(removed);
         }
-        let mut file_out = open_new_no_follow(&output)?;
         budget.add_bytes(slice.len() as u64)?;
         file_out.write_all(slice)?;
         file_out.flush()?;

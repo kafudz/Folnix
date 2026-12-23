@@ -66,6 +66,9 @@ pub(super) fn load_icon(
     icon_px: i32,
     thumbnail_px: i32,
 ) -> gdk_pixbuf::Pixbuf {
+    if let Some(pixbuf) = application_icon(&state.icon_theme, &entry.path, icon_px) {
+        return pixbuf;
+    }
     if thumbnail && !entry.is_directory && crate::thumbs::is_image(&entry.path) {
         let cached = state
             .thumbnail_cache
@@ -104,10 +107,30 @@ pub(super) fn load_icon(
 pub(super) fn load_list_icon(state: &AppState, entry: &FileEntry, size: i32) -> gdk_pixbuf::Pixbuf {
     let name = icon_name_for(entry);
     let theme = &state.icon_theme;
+    if let Some(pixbuf) = application_icon(theme, &entry.path, size) {
+        return pixbuf;
+    }
     load_theme_icon(theme, name, size)
         .or_else(|| load_theme_icon(theme, "text-x-generic", size))
         .or_else(|| load_theme_icon(theme, "folder", size))
         .unwrap_or_else(|| blank_pixbuf(size))
+}
+
+/// The icon declared by an installed application's `.desktop` file.
+fn application_icon(theme: &gtk::IconTheme, path: &Path, size: i32) -> Option<gdk_pixbuf::Pixbuf> {
+    use gtk::gio::prelude::AppInfoExt;
+    let installed = path.extension().is_some_and(|ext| ext == "desktop")
+        && crate::apps::application_dirs()
+            .iter()
+            .any(|dir| path.starts_with(dir));
+    if !installed {
+        return None;
+    }
+    let icon = gtk::gio::DesktopAppInfo::from_filename(path)?.icon()?;
+    theme
+        .lookup_by_gicon(&icon, size, gtk::IconLookupFlags::FORCE_SIZE)?
+        .load_icon()
+        .ok()
 }
 
 pub(super) fn blank_pixbuf(size: i32) -> gdk_pixbuf::Pixbuf {

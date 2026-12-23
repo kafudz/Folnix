@@ -5,7 +5,7 @@ use super::{invalid, ExtractLimits};
 use std::{
     fs::{self, File},
     io::{self, BufReader},
-    os::unix::fs::{symlink, PermissionsExt},
+    os::unix::fs::PermissionsExt,
     path::Path,
 };
 
@@ -45,6 +45,7 @@ pub(super) fn extract_zip(
     let mut budget = ExtractBudget::with_compressed(compressed_bytes, *limits);
     budget.cancel = cancel.cloned();
     let mut done = 0u64;
+    let root = Root::open(staging)?;
     for (index, &declared_size) in declared_sizes.iter().enumerate() {
         let mut entry = zip.by_index(index).map_err(io::Error::from)?;
         let raw_name = match entry.name() {
@@ -55,36 +56,29 @@ pub(super) fn extract_zip(
             .enclosed_name()
             .and_then(|path| safe_relative(&path))
             .ok_or_else(|| invalid(format!("unsafe path in archive: {raw_name}")))?;
-        ensure_no_symlink_ancestors(staging, &relative)?;
         budget.count_entry()?;
         check_entry_size(declared_size, limits)?;
-        let output = staging.join(&relative);
 
         if entry.is_dir() {
-            if let Some(removed) = clear_for_dir(&output)? {
+            if let Some(removed) = root.create_dir(&relative)? {
                 budget.sub_bytes(removed);
             }
-            fs::create_dir_all(&output)?;
             progress(done, Some(total), &raw_name);
             continue;
-        }
-        if let Some(parent) = output.parent() {
-            fs::create_dir_all(parent)?;
         }
         let mode = entry.unix_mode();
         if mode.is_some_and(|mode| mode & 0o170_000 == 0o120_000) {
             let target = read_zip_symlink_target(&mut entry)?;
             validate_symlink_target(&relative, &target)?;
-            if let Some(removed) = clear_for_file(&output)? {
+            if let Some(removed) = root.symlink(&target, &relative)? {
                 budget.sub_bytes(removed);
             }
-            symlink(target, &output)?;
             continue;
         }
-        if let Some(removed) = clear_for_file(&output)? {
+        let (mut file, removed) = root.create_file(&relative)?;
+        if let Some(removed) = removed {
             budget.sub_bytes(removed);
         }
-        let mut file = open_new_no_follow(&output)?;
         let mut entry_bytes = 0u64;
         copy_entry_capped(
             &mut entry,
@@ -96,9 +90,8 @@ pub(super) fn extract_zip(
                 progress(done, Some(total), &raw_name);
             },
         )?;
-        drop(file);
         if let Some(mode) = mode {
-            fs::set_permissions(&output, fs::Permissions::from_mode(mode & 0o777))?;
+            file.set_permissions(fs::Permissions::from_mode(mode & 0o777))?;
         }
     }
     check_compression_ratios(budget.total_bytes, fs::metadata(archive)?.len(), limits)?;

@@ -31,6 +31,10 @@ listed there too.
   bookmarks, and mounted volumes (mount on click, unmount / safely
   remove, live updates); optionally a lazily expanded Folder Tree
   instead (Preferences → side pane mode)
+- `applications://` (sidebar: Applications): installed programs from
+  the XDG `applications` directories, with their icons and localised
+  names; open one to launch it. The view is read-only, as is
+  `computer://`
 - Live folder watching: external creates, deletes, renames, and edits
   update just the affected entries, preserving selection and scroll
 - Status bar with a disk-usage slider for the current folder's
@@ -49,15 +53,28 @@ listed there too.
   those plus `.tgz` and `.rar` (via installed `unrar`/`7z`/`bsdtar`).
   Extraction is traversal-safe with entry, total-size, and
   compression-ratio limits enforced **during** extraction
-  (overridable with `FOLNIX_EXTRACT_*` environment variables)
+  (overridable with `FOLNIX_EXTRACT_*` environment variables).
+  The built-in zip, tar and 7z extractors write through directory
+  handles (`openat` with `O_NOFOLLOW`), so a parent swapped for a
+  symlink mid-extraction cannot redirect a write
 - freedesktop Trash covering the home trash and per-volume
   `.Trash-$uid` / `.Trash/$uid` directories, with restore and empty
   (including orphaned items)
 - Desktop mode with sorted Desktop icons and a right-click menu
   (Open in Terminal, Reload, Change Wallpaper, Preferences)
 - Localisation for menu/toolbar strings via the standard locale
-  environment (`LANG`/`LC_ALL`); Indonesian and German catalogs ship
-  in-tree — unknown locales fall back to English
+  environment (`LANG`/`LC_ALL`): Indonesian, German, Spanish, French,
+  Portuguese (Brazilian wording) and Japanese ship in-tree; unknown
+  locales fall back to English
+
+## Arch Linux packages
+
+| Directory | Builds | Command |
+|-----------|--------|---------|
+| `package/local/` | this checkout, including uncommitted changes | `cd package/local && makepkg -si` |
+| `package/git/` | the latest commit on GitHub (`folnix-git`) | `cd package/git && makepkg -si` |
+
+The `PKGBUILD` in the repository root builds tagged releases.
 
 ## Build and install
 
@@ -114,14 +131,14 @@ ones today:
   their local FUSE path (e.g. Android MTP via `gvfs-mtp`, iPhone AFC
   via `gvfs-afc`); seamless `sftp://`/`smb://` browsing and remote
   trash are not there yet
-- No custom context-menu actions and no `applications://`
-  virtual place (`trash://`, `computer://` and the folder-tree
-  sidebar are built in)
+- No custom context-menu actions
 - 7z extraction supports only single-coder Copy/LZMA/LZMA2
   folders; archives using BCJ/ARM/Delta filters or multi-coder
   chains are rejected with an error
 - Desktop mode has no saved icon positions or per-monitor wallpapers
-- Translation coverage is menu/toolbar strings, not every dialog
+- Translation coverage is menu/toolbar strings and the Applications
+  place, not every dialog; the newer catalogs have not been reviewed
+  by native speakers
 
 ## Development
 
@@ -130,11 +147,21 @@ cargo test --all-targets
 cargo clippy --all-targets -- -D warnings
 cargo deny check          # advisories, licences, bans
 cargo fuzz run extract_7z  # fuzz targets need nightly + cargo-fuzz
+cargo llvm-cov --summary-only --lib --bins  # coverage (cargo-llvm-cov)
 ```
+
+GTK 3 bindings are tied to glib 0.18, so `vendor/glib` carries that
+release with the fix for RUSTSEC-2024-0429 backported (see
+[`vendor/README.md`](vendor/README.md)).
+
+The UI lives in `src/ui/`: `state.rs` (application state),
+`main_window.rs`, `window.rs`, `tabs/`, `sidebar.rs`, and `style.css`.
 
 CI (Codeberg/Woodpecker and GitHub) runs formatting, tests, Clippy,
 the window smoke and dual-pane tests under Xvfb, `cargo deny`, a fuzz-target build,
-and an MSRV (1.89) job.
+and an MSRV (1.89) job. GitHub also reports test coverage in a separate
+job (about 58% of lines when last measured; dialogs and preferences are
+untested).
 
 Releases are git version tags (e.g. `0.3.8`). Pushing a tag runs
 the release workflow, which builds the Arch Linux package from

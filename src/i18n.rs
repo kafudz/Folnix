@@ -5,11 +5,14 @@
 //! `LC_ALL`/`LC_MESSAGES`/`LANG`/`LANGUAGE`, so e.g. `LANG=id_ID.UTF-8`
 //! selects Indonesian. The catalogs cover the shared menu and toolbar
 //! strings created through `menu_item`/`toolbar_button`; adding a
-//! language means adding one match arm in `translate_with`.
+//! language means adding a column to `i18n/catalogs.rs` (or, for `id` and
+//! `de`, a match arm here).
 //!
 //! This is deliberately dependency-free (no gettext system headers or
 //! compiled message catalogs to ship), at the cost of not covering
 //! every label in the preferences dialog yet.
+
+mod catalogs;
 
 use std::sync::OnceLock;
 
@@ -35,7 +38,7 @@ pub fn normalize_locale(raw: &str) -> String {
     }
 }
 
-fn current_locale() -> &'static str {
+pub(crate) fn current_locale() -> &'static str {
     static LOCALE: OnceLock<String> = OnceLock::new();
     LOCALE.get_or_init(|| {
         for var in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
@@ -61,6 +64,7 @@ pub fn translate_with<'a>(locale: &str, text: &'a str) -> &'a str {
     match locale {
         "id" => match text {
             "About" => "Tentang",
+            "Applications" => "Aplikasi",
             "Add Bookmark" => "Tambah Marka",
             "Back" => "Kembali",
             "Back (Alt+Left)" => "Kembali (Alt+Left)",
@@ -115,6 +119,7 @@ pub fn translate_with<'a>(locale: &str, text: &'a str) -> &'a str {
         },
         "de" => match text {
             "About" => "Info",
+            "Applications" => "Anwendungen",
             "Add Bookmark" => "Lesezeichen hinzufügen",
             "Back" => "Zurück",
             "Back (Alt+Left)" => "Zurück (Alt+Left)",
@@ -167,6 +172,10 @@ pub fn translate_with<'a>(locale: &str, text: &'a str) -> &'a str {
             "Up" => "Nach oben",
             _ => text,
         },
+        "es" => catalogs::lookup(&catalogs::ES, text),
+        "fr" => catalogs::lookup(&catalogs::FR, text),
+        "pt" => catalogs::lookup(&catalogs::PT, text),
+        "ja" => catalogs::lookup(&catalogs::JA, text),
         _ => text,
     }
 }
@@ -190,7 +199,9 @@ mod tests {
         assert_eq!(translate_with("id", "Open"), "Buka");
         assert_eq!(translate_with("de", "Paste"), "Einfügen");
         assert_eq!(translate_with("en", "Open"), "Open");
-        assert_eq!(translate_with("fr", "Open"), "Open");
+        assert_eq!(translate_with("fr", "Open"), "Ouvrir");
+        assert_eq!(translate_with("zz", "Open"), "Open");
         assert_eq!(translate_with("id", "No Such String"), "No Such String");
+        assert_eq!(translate_with("ja", "No Such String"), "No Such String");
     }
 }

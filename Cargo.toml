@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
 
 [dependencies]
 gtk = { version = "0.18", features = ["v3_24"] }
@@ -36,3 +37,7 @@ all = "warn"
 gtk = { version = "0.18", features = ["v3_24"] }
 gio = "0.18"
 glib = "0.18"
+
+# glib 0.18.5 with the RUSTSEC-2024-0429 fix backported (vendor/README.md).
+[patch.crates-io]
+glib = { path = "vendor/glib" }

@@ -5,7 +5,7 @@ use super::{invalid, ExtractLimits};
 use std::{
     fs,
     io::{self, Read},
-    os::unix::fs::{symlink, PermissionsExt},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -28,6 +28,7 @@ pub(super) fn extract_tar<R: Read>(
     // extracting the directory's own children, and the kernel refuses
     // to rename a read-only directory afterwards.
     let mut deferred_dir_modes: Vec<(PathBuf, u32)> = Vec::new();
+    let root = Root::open(staging)?;
     for entry in archive.entries()? {
         let mut entry = entry?;
         budget.count_entry()?;
@@ -36,8 +37,6 @@ pub(super) fn extract_tar<R: Read>(
         check_entry_size(entry_size, limits)?;
         let relative = safe_relative(&raw_name)
             .ok_or_else(|| invalid(format!("unsafe path in archive: {}", raw_name.display())))?;
-        ensure_no_symlink_ancestors(staging, &relative)?;
-        let output = staging.join(&relative);
         match entry.header().entry_type() {
             // PAX metadata headers: 'g' (global, e.g. GitHub/git archive
             // tarballs carry a pax_global_header entry) and 'x' (per-file
@@ -48,22 +47,18 @@ pub(super) fn extract_tar<R: Read>(
             | tar::EntryType::GNULongName
             | tar::EntryType::GNULongLink => {}
             tar::EntryType::Directory => {
-                if let Some(removed) = clear_for_dir(&output)? {
+                if let Some(removed) = root.create_dir(&relative)? {
                     budget.sub_bytes(removed);
                 }
-                fs::create_dir_all(&output)?;
                 if let Ok(mode) = entry.header().mode() {
                     deferred_dir_modes.push((relative.clone(), mode & 0o777));
                 }
             }
             tar::EntryType::Regular | tar::EntryType::Continuous => {
-                if let Some(parent) = output.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                if let Some(removed) = clear_for_file(&output)? {
+                let (mut file, removed) = root.create_file(&relative)?;
+                if let Some(removed) = removed {
                     budget.sub_bytes(removed);
                 }
-                let mut file = open_new_no_follow(&output)?;
                 let mut entry_bytes = 0u64;
                 let name = raw_name.to_string_lossy().into_owned();
                 copy_entry_capped(
@@ -77,7 +72,7 @@ pub(super) fn extract_tar<R: Read>(
                     },
                 )?;
                 if let Ok(mode) = entry.header().mode() {
-                    let _ = fs::set_permissions(&output, fs::Permissions::from_mode(mode & 0o777));
+                    let _ = file.set_permissions(fs::Permissions::from_mode(mode & 0o777));
                 }
             }
             tar::EntryType::GNUSparse => {
@@ -96,13 +91,9 @@ pub(super) fn extract_tar<R: Read>(
                         raw_name.display()
                     ))
                 })?;
-                if let Some(parent) = output.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                if let Some(removed) = clear_for_file(&output)? {
+                if let Some(removed) = root.symlink(&target, &relative)? {
                     budget.sub_bytes(removed);
                 }
-                symlink(target, &output)?;
             }
             tar::EntryType::Link => {
                 let target_name = entry.link_name()?.ok_or_else(|| {
@@ -111,26 +102,14 @@ pub(super) fn extract_tar<R: Read>(
                 let target_relative = safe_relative(&target_name).ok_or_else(|| {
                     invalid(format!("unsafe path in archive: {}", target_name.display()))
                 })?;
-                ensure_no_symlink_ancestors(staging, &target_relative)?;
-                if let Some(parent) = output.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let target_path = staging.join(&target_relative);
-                let target_meta = fs::symlink_metadata(&target_path)?;
-                if target_meta.file_type().is_symlink() || !target_meta.is_file() {
-                    return Err(invalid(format!(
-                        "hard-link target is not a regular extracted file: {}",
-                        target_name.display()
-                    )));
-                }
-                if let Some(removed) = clear_for_file(&output)? {
+                let (target_len, removed) = root.hard_link(&target_relative, &relative)?;
+                if let Some(removed) = removed {
                     budget.sub_bytes(removed);
                 }
-                fs::hard_link(&target_path, &output)?;
                 // A hard link shares the target's inode: it adds no new
                 // bytes to the budget (verify_extracted_total likewise
                 // counts each inode once).
-                check_entry_size(target_meta.len(), limits)?;
+                check_entry_size(target_len, limits)?;
             }
             _ => {
                 return Err(invalid(format!(
@@ -150,7 +129,10 @@ pub(super) fn extract_tar<R: Read>(
 /// Apply deferred tar directory modes under `base` (deepest paths last
 /// collected applied first, so parents go read-only after children).
 pub(super) fn apply_deferred_dir_modes(base: &Path, modes: &[(PathBuf, u32)]) {
+    let Ok(root) = Root::open(base) else {
+        return;
+    };
     for (relative, mode) in modes.iter().rev() {
-        let _ = fs::set_permissions(base.join(relative), fs::Permissions::from_mode(*mode));
+        let _ = root.set_dir_mode(relative, *mode);
     }
 }

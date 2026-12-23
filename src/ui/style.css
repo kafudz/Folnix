@@ -1,0 +1,301 @@
+* {
+    border-radius: 2px;
+}
+window.csd {
+    border-radius: 2px;
+}
+window.csd decoration {
+    border-radius: 2px;
+}
+#folnix-titlebar {
+    min-height: 0;
+    padding: 0;
+    margin: 0;
+    border: none;
+    background: none;
+    box-shadow: none;
+}
+#folnix-toolbar {
+    /* Same vertical padding as the search/address bars' margins,
+       so this row is exactly as tall as the right pane's top row. */
+    padding: 0 0 6px 0;
+    background-color: transparent;
+}
+#folnix-toolbar button {
+    /* Same height as the search/address bars (raised together
+       with them by the measured-row-height override in window.rs). */
+    min-height: 30px;
+    min-width: 30px;
+    padding: 0 2px;
+    margin: 0 6px 0 0;
+    border: none;
+    border-radius: 2px;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    color: alpha(@theme_fg_color, 0.82);
+}
+#folnix-toolbar button:hover {
+    background-color: alpha(@theme_fg_color, 0.07);
+    color: @theme_fg_color;
+}
+#folnix-toolbar button:checked,
+#folnix-toolbar button:active {
+    background-color: alpha(@theme_fg_color, 0.09);
+    color: @theme_fg_color;
+}
+#folnix-toolbar button:disabled {
+    color: alpha(@theme_fg_color, 0.35);
+    background-color: transparent;
+}
+#folnix-navrow {
+    padding: 0 0 0 6px;
+}
+#folnix-topbar-button {
+    min-height: 30px;
+    min-width: 30px;
+    padding: 0 2px;
+    margin: 10px 6px 6px 6px;
+    border: none;
+    border-radius: 2px;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    color: alpha(@theme_fg_color, 0.82);
+}
+#folnix-topbar-button:hover {
+    background-color: alpha(@theme_fg_color, 0.07);
+    color: @theme_fg_color;
+}
+#folnix-main {
+    border-radius: 2px;
+    background-color: @theme_base_color;
+}
+#folnix-location {
+    /* Same size and gaps as the sidebar search pill (2px corners) (window.rs
+       raises both min-heights together to the measured row height). */
+    min-height: 30px;
+    margin: 10px 0 6px 6px;
+    padding: 0 14px;
+    border-radius: 2px;
+    border: 1px solid alpha(@theme_fg_color, 0.14);
+    background-image: none;
+    background-color: alpha(@theme_fg_color, 0.04);
+    box-shadow: none;
+    -GtkEntry-primary-icon-spacing: 10;
+}
+#folnix-location:focus {
+    border-color: alpha(@theme_selected_bg_color, 0.7);
+    background-color: @theme_base_color;
+}
+#folnix-search {
+    /* Default height; window.rs raises this via a CSS override to
+       match the measured sidebar row height on the current theme.
+       Side insets match the places/tree views. */
+    min-height: 30px;
+    margin: 10px 12px 6px 12px;
+    padding: 0 14px;
+    border-radius: 2px;
+    border: 1px solid alpha(@theme_fg_color, 0.14);
+    background-image: none;
+    background-color: alpha(@theme_fg_color, 0.04);
+    box-shadow: none;
+    -GtkEntry-primary-icon-spacing: 10;
+}
+#folnix-search:focus {
+    border-color: alpha(@theme_selected_bg_color, 0.7);
+    background-color: @theme_base_color;
+}
+#folnix-sidebar {
+    background-color: shade(@theme_bg_color, 1.02);
+    border-radius: 2px;
+}
+paned {
+    -GtkPaned-handle-size: 2;
+}
+#folnix-notebook scrolledwindow,
+#folnix-notebook2 scrolledwindow {
+    border-left: none;
+    border-right: none;
+}
+paned > separator {
+    min-width: 2px;
+    background-color: alpha(@theme_fg_color, 0.1);
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+#folnix-statusbar {
+    background-color: shade(@theme_bg_color, 1.02);
+    border-top: 1px solid alpha(@theme_fg_color, 0.08);
+    border-radius: 2px;
+    padding: 2px 6px;
+}
+#folnix-disk-slider {
+    min-width: 90px;
+    min-height: 6px;
+}
+#folnix-disk-slider trough {
+    min-height: 6px;
+    border-radius: 2px;
+}
+#folnix-transfer {
+    background-color: @theme_bg_color;
+    border: 1px solid alpha(@theme_fg_color, 0.22);
+    border-radius: 2px;
+    box-shadow: 0 6px 20px alpha(black, 0.35);
+    padding: 10px 14px;
+}
+#folnix-sidebar treeview {
+    padding: 2px 0;
+    border: none;
+    box-shadow: none;
+    background-color: transparent;
+    font-weight: 500;
+    color: alpha(@theme_fg_color, 0.82);
+}
+#folnix-sidebar scrollbar {
+    opacity: 0;
+    min-width: 0;
+}
+#folnix-status {
+    min-height: 28px;
+    padding: 1px 10px;
+    font-weight: 500;
+    color: alpha(@theme_fg_color, 0.75);
+}
+.icon-view {
+    padding: 8px;
+}
+#folnix-sidebar treeview.view:selected,
+#folnix-sidebar treeview.view:selected:focus,
+#folnix-sidebar treeview:selected,
+#folnix-sidebar treeview:selected:focus {
+    background-color: alpha(@theme_fg_color, 0.09);
+    color: @theme_fg_color;
+    border: none;
+    border-radius: 2px;
+}
+#folnix-notebook,
+#folnix-notebook2 {
+    background-color: @theme_base_color;
+}
+#folnix-notebook > header,
+#folnix-notebook2 > header {
+    background-color: @theme_base_color;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    padding: 4px 10px 4px 10px;
+}
+#folnix-notebook > header > tabs > tab,
+#folnix-notebook2 > header > tabs > tab {
+    min-height: 34px;
+    margin: 3px 2px;
+    padding: 0 8px;
+    border: none;
+    border-radius: 2px;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    font-weight: 500;
+    color: alpha(@theme_fg_color, 0.75);
+}
+#folnix-notebook > header > tabs > tab:hover,
+#folnix-notebook2 > header > tabs > tab:hover {
+    background-color: alpha(@theme_fg_color, 0.05);
+}
+#folnix-notebook > header > tabs > tab:checked,
+#folnix-notebook2 > header > tabs > tab:checked {
+    background-color: alpha(@theme_fg_color, 0.09);
+    color: @theme_fg_color;
+    box-shadow: none;
+}
+#folnix-notebook > header > tabs > tab button,
+#folnix-notebook2 > header > tabs > tab button {
+    min-height: 16px;
+    min-width: 16px;
+    padding: 0;
+    border-radius: 2px;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+}
+#folnix-notebook > header > tabs > tab button:hover,
+#folnix-notebook2 > header > tabs > tab button:hover {
+    background-color: alpha(@theme_fg_color, 0.12);
+}
+#folnix-notebook treeview.view,
+#folnix-notebook2 treeview.view {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    color: alpha(@theme_fg_color, 0.88);
+}
+#folnix-notebook treeview.view header button,
+#folnix-notebook2 treeview.view header button {
+    min-height: 34px;
+    padding: 0 10px;
+    border: none;
+    border-bottom: 1px solid alpha(@theme_fg_color, 0.08);
+    border-radius: 2px;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    font-weight: 600;
+    color: alpha(@theme_fg_color, 0.6);
+}
+#folnix-notebook treeview.view:selected,
+#folnix-notebook treeview.view:selected:focus,
+#folnix-notebook2 treeview.view:selected,
+#folnix-notebook2 treeview.view:selected:focus {
+    background-color: alpha(@theme_fg_color, 0.09);
+    color: @theme_fg_color;
+    border-radius: 2px;
+}
+#folnix-notebook iconview,
+#folnix-notebook2 iconview {
+    background-color: transparent;
+}
+#folnix-notebook iconview:selected,
+#folnix-notebook iconview.cell:selected,
+#folnix-notebook2 iconview:selected,
+#folnix-notebook2 iconview.cell:selected {
+    background-color: alpha(@theme_fg_color, 0.09);
+    color: @theme_fg_color;
+    border-radius: 2px;
+}
+menu,
+.popup,
+.csd.popup,
+.csd.popup decoration {
+    border-radius: 2px;
+}
+popover,
+popover.background,
+tooltip,
+tooltip.background,
+combobox window.popup,
+combobox menu,
+combobox menu menuitem,
+menu menuitem:hover,
+menu menuitem:selected,
+modelbutton,
+modelbutton:hover,
+.menu menuitem,
+.menu menuitem:hover,
+.context-menu,
+.context-menu menuitem,
+dialog.csd,
+dialog.csd decoration,
+messagedialog.csd,
+messagedialog.csd decoration {
+    border-radius: 2px;
+}
+menu {
+    padding: 4px;
+}
+menuitem {
+    padding: 4px 8px;
+    border-radius: 2px;
+}

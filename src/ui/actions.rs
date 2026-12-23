@@ -92,7 +92,7 @@ impl MainWindow {
 
     pub(super) fn cut_selection(&self) {
         if let Some((page, paths)) = self.selected_page() {
-            if !paths.is_empty() {
+            if !paths.is_empty() && !page.in_listing() {
                 self.state.clipboard.borrow_mut().paths = paths.clone();
                 self.state.clipboard.borrow_mut().cut = true;
                 set_clipboard_paths(&paths);
@@ -193,7 +193,7 @@ impl MainWindow {
         let Some((page, paths)) = self.selected_page() else {
             return;
         };
-        if paths.is_empty() {
+        if paths.is_empty() || page.in_listing() {
             return;
         }
         let in_trash = page.in_trash();
@@ -275,6 +275,9 @@ impl MainWindow {
         let Some((page, paths)) = self.selected_page() else {
             return;
         };
+        if page.in_listing() {
+            return;
+        }
         if paths.len() != 1 {
             page.set_status("Select one item to rename");
             return;
@@ -313,6 +316,9 @@ impl MainWindow {
         let Some(page) = self.active_page() else {
             return;
         };
+        if is_virtual_path(&page.path.borrow()) {
+            return;
+        }
         let Some(name) =
             crate::dialogs::ask_text(&self.window, "New Folder", "Folder name:", "New Folder")
         else {
@@ -335,6 +341,9 @@ impl MainWindow {
         let Some(page) = self.active_page() else {
             return;
         };
+        if is_virtual_path(&page.path.borrow()) {
+            return;
+        }
         let Some(name) =
             crate::dialogs::ask_text(&self.window, "New File", "File name:", "New File")
         else {
@@ -363,6 +372,9 @@ impl MainWindow {
             return;
         };
         let path = page.path.borrow().clone();
+        if is_virtual_path(&path) {
+            return;
+        }
 
         let mut candidates: Vec<(OsString, Vec<OsString>)> = Vec::new();
         let configured = self.state.config.borrow().terminal_command.clone();

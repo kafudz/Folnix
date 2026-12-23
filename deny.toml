@@ -1,12 +1,8 @@
 [advisories]
 version = 2
-ignore = [
-  # glib 0.18 VariantStrIter unsoundness (fixed by passing &mut p).
-  # Not reachable: nothing in this codebase uses VariantStrIter or
-  # VariantStr at all. The fixed glib needs the post-0.18 gtk-rs
-  # stack; revisit this ignore when that upgrade happens.
-  { id = "RUSTSEC-2024-0429", reason = "glib 0.18 VariantStrIter unsoundness; unused API in this codebase, fix requires post-0.18 gtk-rs stack" },
-]
+# RUSTSEC-2024-0429 (glib) is fixed by the patched copy in vendor/glib;
+# nothing is ignored here.
+ignore = []
 
 [licenses]
 version = 2

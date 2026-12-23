@@ -4,8 +4,26 @@ use super::*;
 
 /// Virtual-place constants/helpers shared with the sidebar.
 pub(super) use navigation::{
-    is_virtual_path, trash_view_entries, COMPUTER_VIEW_PATH, TRASH_VIEW_PATH,
+    is_listing_path, is_virtual_path, trash_view_entries, APPLICATIONS_VIEW_PATH,
+    COMPUTER_VIEW_PATH, TRASH_VIEW_PATH,
 };
+
+/// Start the application described by a `.desktop` file.
+fn launch_application(window: &ApplicationWindow, path: &Path) {
+    use gtk::gio::prelude::AppInfoExt;
+    let result = match gtk::gio::DesktopAppInfo::from_filename(path) {
+        Some(app) => app
+            .launch(&[], gtk::gio::AppLaunchContext::NONE)
+            .map_err(|error| error.to_string()),
+        None => Err("not a launchable application".to_owned()),
+    };
+    if let Err(error) = result {
+        crate::dialogs::show_error(
+            Some(window),
+            &format!("Cannot start {}: {error}", path.display()),
+        );
+    }
+}
 
 mod dnd;
 mod fileops;
@@ -555,6 +573,13 @@ impl BrowserPage {
         } else {
             self.icon_view.path_at_pos(x as i32, y as i32)
         };
+        if self.in_listing() {
+            if let Some(tree_path) = tree_path {
+                self.mark_for_context_menu(&tree_path);
+                self.show_listing_menu(&tree_path, event);
+            }
+            return glib::Propagation::Stop;
+        }
         let Some(tree_path) = tree_path else {
             // Right-clicking empty space acts on the open folder rather than
             // on a selected item.
@@ -798,11 +823,38 @@ impl BrowserPage {
             self.set_status("Restore the item to open it");
             return;
         }
-        if entry.is_directory {
+        if self.path.borrow().as_path() == Path::new(APPLICATIONS_VIEW_PATH) {
+            launch_application(&self.window, &entry.path);
+        } else if entry.is_directory {
             self.navigate_to(entry.path.clone(), true);
         } else {
             launch_path(Some(&self.window), &entry.path);
         }
+    }
+
+    pub(super) fn in_listing(&self) -> bool {
+        is_listing_path(&self.path.borrow())
+    }
+
+    /// Context menu for computer:// and applications://: opening only,
+    /// no operations that would change the listed files.
+    fn show_listing_menu(&self, tree_path: &TreePath, event: &gdk::EventButton) {
+        let menu = gtk::Menu::new();
+        let open = menu_item("Open", "");
+        let this = self.clone();
+        let target = tree_path.clone();
+        open.connect_activate(move |_| this.activate_path(&target));
+        menu.append(&open);
+        let properties = menu_item("Properties", "");
+        let this = self.clone();
+        properties.connect_activate(move |_| {
+            if let Some(path) = this.selected_paths().first() {
+                crate::properties::show_properties(&this.window, path);
+            }
+        });
+        menu.append(&properties);
+        menu.show_all();
+        menu.popup_easy(event.button(), event.time());
     }
 
     pub(super) fn entry_at(&self, tree_path: &TreePath) -> Option<FileEntry> {

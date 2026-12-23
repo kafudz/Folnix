@@ -72,8 +72,24 @@ pub(in crate::ui) const TRASH_VIEW_PATH: &str = "trash://";
 /// sidebar's Computer place), like PCManFM's computer://.
 pub(in crate::ui) const COMPUTER_VIEW_PATH: &str = "computer://";
 
+/// Virtual location listing installed applications.
+pub(in crate::ui) const APPLICATIONS_VIEW_PATH: &str = "applications://";
+
 pub(in crate::ui) fn is_virtual_path(path: &Path) -> bool {
-    path == Path::new(TRASH_VIEW_PATH) || path == Path::new(COMPUTER_VIEW_PATH)
+    path == Path::new(TRASH_VIEW_PATH) || is_listing_path(path)
+}
+
+/// Virtual places whose entries must not be renamed, moved or deleted.
+pub(in crate::ui) fn is_listing_path(path: &Path) -> bool {
+    path == Path::new(COMPUTER_VIEW_PATH) || path == Path::new(APPLICATIONS_VIEW_PATH)
+}
+
+fn application_view_entries() -> Vec<FileEntry> {
+    let dirs = crate::apps::application_dirs();
+    crate::apps::list_applications(&dirs, crate::i18n::current_locale())
+        .into_iter()
+        .map(|app| virtual_entry(app.path, &app.name, false))
+        .collect()
 }
 
 /// Entries for the computer:// view: the root file system plus
@@ -213,6 +229,8 @@ impl BrowserPage {
             trash_view_entries()
         } else if directory == Path::new(COMPUTER_VIEW_PATH) {
             computer_view_entries()
+        } else if directory == Path::new(APPLICATIONS_VIEW_PATH) {
+            application_view_entries()
         } else {
             Vec::new()
         };
@@ -303,6 +321,10 @@ impl BrowserPage {
         let pattern = pattern.trim().to_owned();
         if pattern.is_empty() {
             self.reload();
+            return;
+        }
+        if is_virtual_path(&self.path.borrow()) {
+            self.set_status("Search is not available here");
             return;
         }
         self.cancel_scan();
@@ -517,7 +539,7 @@ impl MainWindow {
     /// "Copy/Move to Other Pane" actions; drag-and-drop between panes
     /// goes through the usual drop handling instead.
     pub fn copy_move_to_other_pane(&self, source: BrowserPage, cut: bool) {
-        if !self.dual.get() {
+        if !self.dual.get() || (cut && source.in_listing()) {
             return;
         }
         let Some(from_index) = self.pane_index_of(&source.root) else {

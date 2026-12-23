@@ -729,6 +729,10 @@ pub(super) fn window_default_path(config: &AppConfig) -> PathBuf {
 }
 
 pub(super) fn resolve_path(path: &Path) -> PathBuf {
+    // trash://, computer:// and applications:// look relative.
+    if is_virtual_path(path) {
+        return path.to_path_buf();
+    }
     let path = expand_tilde(path);
     if path.is_absolute() {
         path

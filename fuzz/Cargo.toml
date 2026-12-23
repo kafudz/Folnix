@@ -41,3 +41,7 @@ opt-level = 1
 
 [package.metadata]
 cargo-fuzz = true
+
+# Same patched glib as the main crate (RUSTSEC-2024-0429).
+[patch.crates-io]
+glib = { path = "../vendor/glib" }

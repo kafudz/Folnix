@@ -416,6 +416,13 @@ impl MainWindow {
             COMPUTER_VIEW_PATH,
             "computer",
         );
+        add_place_uri(
+            &self.sidebar_store,
+            &self.state.icon_theme,
+            crate::i18n::translate("Applications"),
+            APPLICATIONS_VIEW_PATH,
+            "system-run",
+        );
 
         // Mounted volumes/devices (includes Android MTP when exposed as a GVFS
         // FUSE mount, e.g. /run/user/<uid>/gvfs/mtp:...).
@@ -569,6 +576,8 @@ impl MainWindow {
             TRASH_VIEW_PATH.to_owned()
         } else if page_path.as_path() == Path::new(COMPUTER_VIEW_PATH) {
             COMPUTER_VIEW_PATH.to_owned()
+        } else if page_path.as_path() == Path::new(APPLICATIONS_VIEW_PATH) {
+            APPLICATIONS_VIEW_PATH.to_owned()
         } else {
             bookmarks::path_to_uri(&page_path)
         };

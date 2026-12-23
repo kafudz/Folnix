@@ -27,14 +27,14 @@ Status key: ✅ implemented · ◐ partial · ❌ missing
 | Volume automount preference | ✅ | ❌ | — |
 | Trash | ✅ (via GVFS) | ◐ | Local + per-volume `.Trash-$uid`/`.Trash/$uid`; remote GVFS trash not handled |
 | Remote filesystems | ✅ seamless `sftp://`, `dav(s)://`, `smb://`, … | ◐ | Connect mounts via GIO, then browses the local FUSE path; no seamless URI browsing |
-| `computer://`, `trash://`, `applications://` places | ✅ | ◐ | `computer://` (File System + mounted volumes) and `trash://` built in; `applications://` not implemented |
+| `computer://`, `trash://`, `applications://` places | ✅ | ✅ | All built in; `applications://` is a flat list (no category folders) |
 | Desktop management | ✅ wallpaper + icons, per-workspace/monitor wallpapers | ◐ | Icons (sorted), wallpaper, context menu; no saved icon positions or per-monitor wallpapers |
 | Thumbnails | ✅ local pictures, EXIF option | ◐ | Local pictures + HEIF/AVIF/TIFF converters; no thumbnail-cache-spec interop, EXIF handling left to the pixbuf loader |
 | Search | ✅ advanced search | ◐ | Recursive name search; no content/date/size/type filters yet |
 | File associations / Open With | ✅ | ✅ | Via GIO app info; terminal wrapping for TUI apps |
 | Single-click to open | ✅ preference | ✅ | Preference, persisted |
 | Custom actions (user context-menu commands) | ✅ | ❌ | — |
-| Translations | ✅ gettext, many languages | ◐ | Dependency-free catalogs (id/de) for menus/toolbar; dialogs/preferences still English |
+| Translations | ✅ gettext, many languages | ◐ | Dependency-free catalogs (id/de/es/fr/pt/ja) for menus/toolbar; dialogs/preferences still English |
 | Single instance | ✅ | ✅ | Unix-socket forwarding, `--new-win` |
 | Twin/split pane | ✅ (in some builds) | ✅ | Dual pane via “Open in New Pane” context menus or the Dual Pane main-menu toggle, with “Copy/Move to Other Pane” for cross-pane transfers like drag-and-drop; close it from the second pane’s tab-bar × or the “Close Pane” menu entries; closing the last tab of either pane collapses to the remaining pane (second-pane tabs are promoted into the main pane), and the divider keeps its proportion across window resizes |
 | Preferences storage | GSettings | config file | Deliberate divergence: `folnix/<profile>/folnix.conf`, unknown keys preserved |
@@ -57,8 +57,8 @@ Status key: ✅ implemented · ◐ partial · ❌ missing
    translator contributions.
 5. **Search filters** — type/size/date filters and optional content
    search in the existing worker.
-6. **Virtual places** — `computer://` and `trash://` are built in;
-   `applications://` entries in the sidebar via GIO remain.
+6. **Virtual places** — `computer://`, `trash://` and `applications://`
+   are built in; grouping applications by category remains.
 7. **Thumbnail cache interop** — freedesktop thumbnail cache spec
    (`~/.cache/thumbnails`) so other apps' thumbnails are reused.
 

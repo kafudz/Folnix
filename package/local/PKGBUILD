@@ -1,0 +1,66 @@
+# Builds the checkout this file sits in, including uncommitted changes.
+#
+#   cd package/local && makepkg -si
+#
+# Keep pkgver in step with the version in Cargo.toml.
+pkgname=folnix
+pkgver=0.3.11
+pkgrel=4
+pkgdesc='Fast, memory-safe file manager written in Rust (local build)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/kafudz/Folnix'
+license=('GPL-2.0-or-later')
+depends=('glibc' 'gtk3')
+makedepends=('rust' 'cargo' 'pkgconf')
+checkdepends=('xorg-server-xvfb')
+optdepends=(
+  'libheif: HEIF/AVIF thumbnails (heif-convert)'
+  'imagemagick: image thumbnails and format fallback (magick/convert)'
+  'ffmpeg: video thumbnails'
+  'unrar: RAR extraction'
+  '7zip: RAR extraction fallback (7z)'
+  'libarchive: RAR extraction fallback (bsdtar)'
+  'xterm: fallback terminal for "Open in Terminal" (or set $TERMINAL)'
+)
+conflicts=('folnix-git' 'rustfm' 'pcmanfm-rust' 'pcmanfm-rust-git' 'pcmanfm-rs')
+source=()
+sha256sums=()
+
+prepare() {
+  # Copy the tree, leaving out build output and this packaging directory.
+  rm -rf "$srcdir/folnix"
+  mkdir -p "$srcdir/folnix"
+  tar -C "$startdir/../.." --exclude=./.git --exclude=./package \
+    --exclude=./target --exclude=./fuzz/target -cf - . |
+    tar -C "$srcdir/folnix" -xf -
+  cd "$srcdir/folnix"
+  cargo fetch --locked
+}
+
+# Remap build-time absolute paths so the binary does not embed the
+# build directory or the cargo registry location.
+_remap_flags() {
+  export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=/build/folnix"
+}
+
+build() {
+  cd "$srcdir/folnix"
+  _remap_flags
+  cargo build --release --locked --offline
+}
+
+check() {
+  cd "$srcdir/folnix"
+  _remap_flags
+  # The GTK tests need a display; use a throwaway X server.
+  xvfb-run -a cargo test --release --locked --offline -- --test-threads=1
+}
+
+package() {
+  cd "$srcdir/folnix"
+  install -Dm755 target/release/folnix "$pkgdir/usr/bin/folnix"
+  install -Dm644 data/folnix.desktop "$pkgdir/usr/share/applications/folnix.desktop"
+  install -Dm644 data/folnix.1 "$pkgdir/usr/share/man/man1/folnix.1"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"
+}

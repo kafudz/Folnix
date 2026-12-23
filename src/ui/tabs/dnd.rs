@@ -22,7 +22,7 @@ impl BrowserPage {
 
         let this = self.clone();
         widget.connect_drag_data_get(move |_, _, data, info, _| {
-            if info != crate::dnd::URI_INFO {
+            if info != crate::dnd::URI_INFO || this.in_listing() {
                 return;
             }
             // Use the snapshot taken in drag-begin: hover highlighting changes
@@ -149,6 +149,10 @@ impl BrowserPage {
         let this = self.clone();
         widget.connect_drag_data_received(move |_, context, x, y, data, info, time| {
             this.clear_drop_target();
+            if is_virtual_path(&this.path.borrow()) && !this.in_trash() {
+                context.drag_finish(false, false, time);
+                return;
+            }
             if info == crate::dnd::XDS_INFO {
                 match data.data().first().copied() {
                     Some(b'S') => {

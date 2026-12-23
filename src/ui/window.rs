@@ -519,7 +519,7 @@ impl MainWindow {
                 }
                 return;
             }
-            if uri == TRASH_VIEW_PATH || uri == COMPUTER_VIEW_PATH {
+            if is_virtual_path(Path::new(&uri)) {
                 this.open_path(Path::new(&uri), false);
             } else if let Some(path) = bookmarks::uri_to_path(&uri) {
                 if let Some(page) = this.active_page() {
