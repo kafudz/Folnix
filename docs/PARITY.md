@@ -38,7 +38,7 @@ Status key: ✅ implemented · ◐ partial · ❌ missing
 | Single instance | ✅ | ✅ | Unix-socket forwarding, `--new-win` |
 | Twin/split pane | ✅ (in some builds) | ✅ | Dual pane via “Open in New Pane” context menus or the Dual Pane main-menu toggle, with “Copy/Move to Other Pane” for cross-pane transfers like drag-and-drop; close it from the second pane’s tab-bar × or the “Close Pane” menu entries; closing the last tab of either pane collapses to the remaining pane (second-pane tabs are promoted into the main pane), and the divider keeps its proportion across window resizes |
 | Preferences storage | GSettings | config file | Deliberate divergence: `folnix/<profile>/folnix.conf`, unknown keys preserved |
-| Archive compression/extraction | via external tools | ✅ built in | Deliberate extra: zip/7z/tar/rar with traversal, size, and ratio guards. The built-in 7z reader is intentionally narrow: unencrypted archives with single-coder Copy/LZMA/LZMA2 folders only — multi-coder chains and BCJ (x86/ARM), Delta and other filter coders are rejected with an error (safe failure), so some real-world archives (e.g. executables compressed with BCJ) cannot be extracted yet |
+| Archive compression/extraction | via external tools | ✅ built in | Deliberate extra: zip/7z/tar/rar with traversal, size, and ratio guards. The built-in 7z reader handles unencrypted Copy/LZMA/LZMA2 folders, including coder chains with Delta, BCJ (x86/ARM/ARM-Thumb/ARM64/PowerPC/IA-64/SPARC) and BCJ2. Encryption, Deflate, BZip2, PPMd, Zstandard and RISC-V are rejected with an error |
 | Transfer cancellation | — | ✅ | Deliberate extra: Cancel button on the transfer card |
 
 ## Roadmap toward parity (priority order)

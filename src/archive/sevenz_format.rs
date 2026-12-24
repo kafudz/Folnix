@@ -1,12 +1,15 @@
 //! Minimal in-tree 7z reader/writer (replaces the unmaintained
 //! sevenz-rust crate; RUSTSEC-2026-0245/0246).
 //!
-//! Supported: unencrypted archives, plain and encoded headers,
-//! Copy / LZMA / LZMA2 coders (7z's defaults and our own writer).
-//! Encryption, BCJ/Delta filters and unknown coders are rejected
-//! as invalid data. CRCs are verified on read and write; the
-//! caller (`super::sevenz`) owns all path/budget validation.
+//! Supported: unencrypted archives, plain and encoded headers, folders
+//! of chained Copy / LZMA / LZMA2 coders with the Delta, BCJ (x86, ARM,
+//! ARM-Thumb, ARM64, PowerPC, IA-64, SPARC) and BCJ2 filters.
+//! Encryption and other coders are rejected as invalid data. CRCs are
+//! verified on read and write; the caller (`super::sevenz`) owns all
+//! path/budget validation.
+use super::sevenz_filters;
 use std::{
+    borrow::Cow,
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
@@ -87,7 +90,8 @@ impl<'a> R<'a> {
         }
         // Trailing bytes are little-endian: the first one is the
         // least significant byte of the value.
-        let mut value = if extra >= 8 {
+        // With 7 or 8 extra bytes the first byte carries no value bits.
+        let mut value = if extra >= 7 {
             0
         } else {
             u64::from(first & (0xFFu8 >> (extra + 1))) << (8 * extra)
@@ -170,18 +174,39 @@ fn write_u64v(out: &mut Vec<u8>, value: u64) {
     }
 }
 
-#[derive(Clone)]
+const BCJ2_ID: &[u8] = &[0x03, 0x03, 0x01, 0x1B];
+/// More than any real method chain (BCJ2 plus three compressors is 4).
+const MAX_CODERS: usize = 8;
+
 struct Coder {
     id: Vec<u8>,
     properties: Vec<u8>,
+    inputs: usize,
 }
 
 struct Folder {
     coders: Vec<Coder>,
+    /// (input stream index, index of the coder feeding it).
+    binds: Vec<(usize, usize)>,
+    /// Input stream indices fed by packed streams, in file order.
+    packed_inputs: Vec<usize>,
+    /// Output size of each coder.
+    unpack_sizes: Vec<u64>,
+    /// The coder producing the folder's output, and that output's size.
+    main_coder: usize,
     unpack_size: u64,
     unpack_crc: Option<u32>,
-    packed_size: u64,
-    pack_crc: Option<u32>,
+    /// Size and CRC of each packed stream.
+    packed: Vec<(u64, Option<u32>)>,
+}
+
+impl Folder {
+    fn packed_size(&self) -> io::Result<u64> {
+        self.packed
+            .iter()
+            .try_fold(0u64, |total, (size, _)| total.checked_add(*size))
+            .ok_or_else(|| invalid("7z: packed stream offset overflow"))
+    }
 }
 
 pub(super) struct Entry {
@@ -200,20 +225,35 @@ pub(super) struct ArchiveInfo {
     data_offset: u64,
 }
 
-fn parse_coders(r: &mut R<'_>, count: usize) -> io::Result<Vec<Coder>> {
-    let mut coders = Vec::with_capacity(count);
-    for _ in 0..count {
+/// Parse one folder's coders, bind pairs and packed stream indices.
+fn parse_folder(r: &mut R<'_>) -> io::Result<Folder> {
+    let coder_count = r.u64v()? as usize;
+    if coder_count == 0 || coder_count > MAX_CODERS {
+        return Err(invalid("7z: implausible coder count"));
+    }
+    let mut coders = Vec::with_capacity(coder_count);
+    for _ in 0..coder_count {
         let main = r.byte()?;
         let has_props = main & 0x20 != 0;
         let is_complex = main & 0x10 != 0;
         let id_len = usize::from(main & 0x0F);
-        if id_len == 0 || id_len > 16 {
-            return Err(invalid("7z: bad coder id length"));
+        if main & 0x80 != 0 {
+            return Err(invalid("7z: alternative coder methods are not supported"));
         }
-        let id = r.bytes(id_len)?.to_vec();
-        if is_complex {
-            let _total_in = r.u64v()?;
-            let _total_out = r.u64v()?;
+        // Copy may be written with an empty id.
+        let id = if id_len == 0 {
+            COPY_ID.to_vec()
+        } else {
+            r.bytes(id_len)?.to_vec()
+        };
+        let (inputs, outputs) = if is_complex {
+            (r.u64v()?, r.u64v()?)
+        } else {
+            (1, 1)
+        };
+        let expected_inputs = if id == BCJ2_ID { 4 } else { 1 };
+        if inputs != expected_inputs || outputs != 1 {
+            return Err(invalid("7z: unsupported coder stream layout"));
         }
         let properties = if has_props {
             let n = r.u64v()? as usize;
@@ -224,9 +264,61 @@ fn parse_coders(r: &mut R<'_>, count: usize) -> io::Result<Vec<Coder>> {
         } else {
             Vec::new()
         };
-        coders.push(Coder { id, properties });
+        coders.push(Coder {
+            id,
+            properties,
+            inputs: expected_inputs as usize,
+        });
     }
-    Ok(coders)
+    let input_count: usize = coders.iter().map(|coder| coder.inputs).sum();
+    let mut bound_inputs = vec![false; input_count];
+    let mut bound_outputs = vec![false; coder_count];
+    let mut binds = Vec::with_capacity(coder_count - 1);
+    for _ in 1..coder_count {
+        let input = r.u64v()? as usize;
+        let output = r.u64v()? as usize;
+        if input >= input_count
+            || output >= coder_count
+            || std::mem::replace(&mut bound_inputs[input], true)
+            || std::mem::replace(&mut bound_outputs[output], true)
+        {
+            return Err(invalid("7z: invalid coder bind pair"));
+        }
+        binds.push((input, output));
+    }
+    // coder_count - 1 distinct outputs are bound, so exactly one is not.
+    let main_coder = bound_outputs
+        .iter()
+        .position(|bound| !bound)
+        .ok_or_else(|| invalid("7z: folder has no output"))?;
+    let packed_count = input_count - binds.len();
+    let packed_inputs = if packed_count == 1 {
+        bound_inputs
+            .iter()
+            .position(|bound| !bound)
+            .into_iter()
+            .collect()
+    } else {
+        let mut indices = Vec::with_capacity(packed_count);
+        for _ in 0..packed_count {
+            let input = r.u64v()? as usize;
+            if input >= input_count || std::mem::replace(&mut bound_inputs[input], true) {
+                return Err(invalid("7z: invalid packed stream index"));
+            }
+            indices.push(input);
+        }
+        indices
+    };
+    Ok(Folder {
+        coders,
+        binds,
+        packed_inputs,
+        unpack_sizes: Vec::new(),
+        main_coder,
+        unpack_size: 0,
+        unpack_crc: None,
+        packed: Vec::new(),
+    })
 }
 
 struct StreamInfo {
@@ -285,33 +377,17 @@ fn parse_stream_info(r: &mut R<'_>) -> io::Result<StreamInfo> {
                 if r.byte()? != 0 {
                     return Err(invalid("7z: external folders are not supported"));
                 }
-                let mut all_coders: Vec<Coder> = Vec::new();
                 for _ in 0..folder_count {
-                    let coder_count = r.u64v()? as usize;
-                    if coder_count == 0 || coder_count > 4096 {
-                        return Err(invalid("7z: implausible coder count"));
-                    }
-                    if coder_count != 1 {
-                        return Err(invalid("7z: multi-coder folders are not supported"));
-                    }
-                    let mut coders = parse_coders(r, coder_count)?;
-                    all_coders.push(coders.pop().unwrap());
+                    folders.push(parse_folder(r)?);
                 }
-                folders = all_coders
-                    .into_iter()
-                    .map(|coder| Folder {
-                        coders: vec![coder],
-                        unpack_size: 0,
-                        unpack_crc: None,
-                        packed_size: 0,
-                        pack_crc: None,
-                    })
-                    .collect();
                 if r.byte()? != K_CODERS_UNPACK_SIZE {
                     return Err(invalid("7z: missing CodersUnpackSize"));
                 }
                 for folder in &mut folders {
-                    folder.unpack_size = r.u64v()?;
+                    for _ in 0..folder.coders.len() {
+                        folder.unpack_sizes.push(r.u64v()?);
+                    }
+                    folder.unpack_size = folder.unpack_sizes[folder.main_coder];
                 }
                 loop {
                     match r.byte()? {
@@ -382,18 +458,19 @@ fn parse_stream_info(r: &mut R<'_>) -> io::Result<StreamInfo> {
             other => return Err(invalid(format!("7z: unknown StreamInfo tag {other:#x}"))),
         }
     }
-    if !folders.is_empty() && pack_sizes.len() != folders.len() {
-        return Err(invalid(
-            "7z: packed stream count does not match folders (unsupported layout)",
-        ));
+    let needed: usize = folders.iter().map(|f| f.packed_inputs.len()).sum();
+    if !folders.is_empty() && pack_sizes.len() != needed {
+        return Err(invalid("7z: packed stream count does not match folders"));
     }
-    for (i, folder) in folders.iter_mut().enumerate() {
-        if let Some(s) = pack_sizes.get(i) {
-            folder.packed_size = *s;
+    let mut next = 0;
+    for folder in &mut folders {
+        let count = folder.packed_inputs.len();
+        for (index, &size) in pack_sizes.iter().enumerate().skip(next).take(count) {
+            folder
+                .packed
+                .push((size, pack_crcs.get(index).copied().flatten()));
         }
-        if let Some(c) = pack_crcs.get(i) {
-            folder.pack_crc = *c;
-        }
+        next += folder.packed_inputs.len();
     }
     if sub_nums.is_empty() {
         sub_nums = vec![1; folders.len()];
@@ -579,32 +656,105 @@ fn parse_main(r: &mut R<'_>, stream: &StreamInfo) -> io::Result<Vec<Entry>> {
     parse_files_info(r, num, stream)
 }
 
-fn decode_folder(folder: &Folder, packed: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
-    if folder.coders.len() != 1 {
-        return Err(invalid("7z: multi-coder folders are not supported"));
-    }
-    let expected = folder.unpack_size as usize;
-    let before = out.len();
-    let coder = &folder.coders[0];
-    if coder.id.as_slice() == COPY_ID {
-        if packed.len() != expected {
-            return Err(invalid("7z: Copy folder packed/unpacked size mismatch"));
+/// Read and CRC-check each of a folder's packed streams, which are
+/// stored back to back from `offset`.
+fn read_packed(
+    file: &mut File,
+    mut offset: u64,
+    folder: &Folder,
+    what: &str,
+) -> io::Result<Vec<Vec<u8>>> {
+    let mut streams = Vec::with_capacity(folder.packed.len());
+    for &(size, crc) in &folder.packed {
+        let data = read_exact_at(file, offset, size as usize)?;
+        if crc.is_some_and(|crc| crc32(&data) != crc) {
+            return Err(invalid(format!("7z: {what} CRC mismatch")));
         }
-        out.extend_from_slice(packed);
-    } else if coder.id.as_slice() == [0x03, 0x01, 0x01] {
-        // LZMA1
-        let (props, dict_size) = parse_lzma_props(&coder.properties)?;
-        let decoded = lzma1_decode(packed, expected, props, dict_size)?;
-        out.extend_from_slice(&decoded);
-    } else if coder.id.as_slice() == [0x21] {
-        lzma2_decode(packed, &coder.properties, expected, out)?;
-    } else {
-        return Err(invalid(format!("7z: unsupported coder {:02x?}", coder.id)));
+        offset = offset
+            .checked_add(size)
+            .ok_or_else(|| invalid("7z: packed stream offset overflow"))?;
+        streams.push(data);
     }
-    if out.len() - before != expected {
-        return Err(invalid("7z: folder unpack size mismatch"));
+    Ok(streams)
+}
+
+fn decode_folder(folder: &Folder, packed: &[Vec<u8>], out: &mut Vec<u8>) -> io::Result<()> {
+    // The caller budgets the folder's output; no intermediate stream of
+    // a genuine chain is much larger than that.
+    let limit = folder
+        .unpack_size
+        .saturating_add(folder.unpack_size / 4)
+        .saturating_add(1 << 16);
+    if folder.unpack_sizes.iter().any(|&size| size > limit) {
+        return Err(invalid("7z: implausible intermediate stream size"));
     }
+    let mut used = vec![false; folder.coders.len()];
+    let decoded = run_coder(folder, folder.main_coder, packed, &mut used)?;
+    if used.iter().any(|used| !used) {
+        return Err(invalid("7z: disconnected coder in folder"));
+    }
+    out.extend_from_slice(&decoded);
     Ok(())
+}
+
+/// Produce the output of coder `index`, first producing its inputs.
+/// `used` rejects cycles and bounds the recursion.
+fn run_coder(
+    folder: &Folder,
+    index: usize,
+    packed: &[Vec<u8>],
+    used: &mut [bool],
+) -> io::Result<Vec<u8>> {
+    if std::mem::replace(&mut used[index], true) {
+        return Err(invalid("7z: cyclic coder chain"));
+    }
+    let coder = &folder.coders[index];
+    let first_input: usize = folder.coders[..index].iter().map(|c| c.inputs).sum();
+    let mut inputs: Vec<Cow<'_, [u8]>> = Vec::with_capacity(coder.inputs);
+    for input in first_input..first_input + coder.inputs {
+        if let Some(&(_, source)) = folder.binds.iter().find(|(bound, _)| *bound == input) {
+            inputs.push(Cow::Owned(run_coder(folder, source, packed, used)?));
+        } else {
+            let stream = folder
+                .packed_inputs
+                .iter()
+                .position(|&packed_input| packed_input == input)
+                .and_then(|position| packed.get(position))
+                .ok_or_else(|| invalid("7z: coder input is not connected"))?;
+            inputs.push(Cow::Borrowed(stream.as_slice()));
+        }
+    }
+    let expected = folder.unpack_sizes[index] as usize;
+    let output = if coder.id == BCJ2_ID {
+        sevenz_filters::bcj2(&inputs[0], &inputs[1], &inputs[2], &inputs[3], expected)?
+    } else {
+        let input = inputs
+            .pop()
+            .ok_or_else(|| invalid("7z: coder has no input"))?;
+        match coder.id.as_slice() {
+            id if id == COPY_ID => input.into_owned(),
+            [0x03, 0x01, 0x01] => {
+                let (props, dict_size) = parse_lzma_props(&coder.properties)?;
+                lzma1_decode(&input, expected, props, dict_size)?
+            }
+            [0x21] => {
+                let mut output = Vec::new();
+                lzma2_decode(&input, &coder.properties, expected, &mut output)?;
+                output
+            }
+            id => {
+                let mut output = input.into_owned();
+                if !sevenz_filters::apply(id, &coder.properties, &mut output)? {
+                    return Err(invalid(format!("7z: unsupported coder {id:02x?}")));
+                }
+                output
+            }
+        }
+    };
+    if output.len() != expected {
+        return Err(invalid("7z: coder unpack size mismatch"));
+    }
+    Ok(output)
 }
 
 fn parse_lzma_props(props: &[u8]) -> io::Result<(u8, u32)> {
@@ -805,12 +955,7 @@ fn parse_header_bytes(data: &[u8], file: &mut File) -> io::Result<ArchiveInfo> {
                 if folder.unpack_size > 64 * 1024 * 1024 {
                     return Err(invalid("7z: encoded header unpack size implausible"));
                 }
-                let packed = read_exact_at(file, offset, folder.packed_size as usize)?;
-                if let Some(crc) = folder.pack_crc {
-                    if crc32(&packed) != crc {
-                        return Err(invalid("7z: packed header CRC mismatch"));
-                    }
-                }
+                let packed = read_packed(file, offset, folder, "packed header")?;
                 let before = decoded.len();
                 decode_folder(folder, &packed, &mut decoded)?;
                 if Some(crc32(&decoded[before..])) != folder.unpack_crc
@@ -819,7 +964,7 @@ fn parse_header_bytes(data: &[u8], file: &mut File) -> io::Result<ArchiveInfo> {
                     return Err(invalid("7z: header unpack CRC mismatch"));
                 }
                 offset = offset
-                    .checked_add(folder.packed_size)
+                    .checked_add(folder.packed_size()?)
                     .ok_or_else(|| invalid("7z: packed stream offset overflow"))?;
             }
             let mut hr = R {
@@ -914,15 +1059,10 @@ impl ArchiveInfo {
         let mut offset = self.data_offset;
         for f in &self.folders[..folder_index] {
             offset = offset
-                .checked_add(f.packed_size)
+                .checked_add(f.packed_size()?)
                 .ok_or_else(|| invalid("7z: packed stream offset overflow"))?;
         }
-        let packed = read_exact_at(file, offset, folder.packed_size as usize)?;
-        if let Some(crc) = folder.pack_crc {
-            if crc32(&packed) != crc {
-                return Err(invalid("7z: packed stream CRC mismatch"));
-            }
-        }
+        let packed = read_packed(file, offset, folder, "packed stream")?;
         let before = out.len();
         decode_folder(folder, &packed, out)?;
         if let Some(crc) = folder.unpack_crc {
@@ -1149,6 +1289,19 @@ mod tests {
     }
 
     #[test]
+    fn long_integers_do_not_overflow() {
+        for first in [0xFEu8, 0xFF] {
+            let mut data = vec![first];
+            data.extend([1u8; 8]);
+            let mut r = R {
+                data: &data,
+                pos: 0,
+            };
+            assert!(r.u64v().unwrap() > 0);
+        }
+    }
+
+    #[test]
     fn lzma2_output_capped_at_declared_size() {
         // One uncompressed chunk holding 10 bytes, then the end
         // marker. Declaring fewer bytes than the chunk contains
@@ -1173,11 +1326,15 @@ mod tests {
             coders: vec![Coder {
                 id: vec![0],
                 properties: Vec::new(),
+                inputs: 1,
             }],
+            binds: Vec::new(),
+            packed_inputs: vec![0],
+            unpack_sizes: vec![0],
+            main_coder: 0,
             unpack_size: 0,
             unpack_crc: None,
-            packed_size,
-            pack_crc: None,
+            packed: vec![(packed_size, None)],
         };
         let info = ArchiveInfo {
             entries: Vec::new(),

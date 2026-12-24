@@ -4,6 +4,7 @@ use super::paths::*;
 use super::sevenz_format;
 use super::ExtractLimits;
 use std::{
+    collections::hash_map::Entry,
     io::{self, Write},
     path::Path,
 };
@@ -69,13 +70,14 @@ pub(super) fn extract_7z(
             continue;
         };
         let offset = *folder_offsets.get(&folder_index).unwrap_or(&0);
-        let decoded = match folder_cache.get(&folder_index) {
-            Some(data) => data.clone(),
-            None => {
+        // Borrow from the cache: copying a solid folder per entry would
+        // be quadratic.
+        let decoded = match folder_cache.entry(folder_index) {
+            Entry::Occupied(cached) => cached.into_mut(),
+            Entry::Vacant(slot) => {
                 let mut data = Vec::new();
                 info.decode_folder_at(&mut file, folder_index, &mut data)?;
-                folder_cache.insert(folder_index, data.clone());
-                data
+                slot.insert(data)
             }
         };
         let start = offset as usize;

@@ -5,7 +5,7 @@
 # Keep pkgver in step with the version in Cargo.toml.
 pkgname=folnix
 pkgver=0.3.11
-pkgrel=5
+pkgrel=6
 pkgdesc='Fast, memory-safe file manager written in Rust (local build)'
 arch=('x86_64' 'aarch64')
 url='https://github.com/kafudz/Folnix'

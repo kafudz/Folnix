@@ -32,6 +32,7 @@ mod lzma;
 mod paths;
 mod rar;
 mod sevenz;
+mod sevenz_filters;
 mod sevenz_format;
 mod tar;
 mod zip;

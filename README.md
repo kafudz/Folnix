@@ -57,6 +57,9 @@ listed there too.
   The built-in zip, tar and 7z extractors write through directory
   handles (`openat` with `O_NOFOLLOW`), so a parent swapped for a
   symlink mid-extraction cannot redirect a write
+- 7z extraction reads Copy, LZMA and LZMA2, including chains with the
+  Delta, BCJ (x86, ARM, ARM-Thumb, ARM64, PowerPC, IA-64, SPARC) and
+  BCJ2 filters that 7-Zip uses for executables
 - freedesktop Trash covering the home trash and per-volume
   `.Trash-$uid` / `.Trash/$uid` directories, with restore and empty
   (including orphaned items)
@@ -136,9 +139,9 @@ ones today:
   via `gvfs-afc`); seamless `sftp://`/`smb://` browsing and remote
   trash are not there yet
 - No custom context-menu actions
-- 7z extraction supports only single-coder Copy/LZMA/LZMA2
-  folders; archives using BCJ/ARM/Delta filters or multi-coder
-  chains are rejected with an error
+- 7z extraction does not handle encrypted archives, or the Deflate,
+  BZip2, PPMd, Zstandard and RISC-V filter coders; these are rejected
+  with an error
 - Desktop mode has no saved icon positions or per-monitor wallpapers
 - Translation coverage is menu/toolbar strings and the Applications
   place, not every dialog; the newer catalogs have not been reviewed

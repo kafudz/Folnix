@@ -827,3 +827,65 @@ fn zip_timestamp_conversion() {
     assert_eq!((stamp.year(), stamp.month(), stamp.day()), (2021, 3, 4));
     assert!(zip_datetime(0).is_none());
 }
+
+/// The data inside `tests/data/sevenz/*.7z`: pseudo-random bytes dense
+/// in the branch opcodes each filter rewrites.
+fn branchy_code() -> Vec<u8> {
+    const OPCODES: [&[u8]; 10] = [
+        b"\xe8\x10\x00\x00\x00",
+        b"\xe9\xf0\xff\xff\xff",
+        b"\x0f\x84\x20\x00\x00\x00",
+        b"\x00\x00\x00\xeb",
+        b"\x00\xf0\x00\xf8",
+        b"\x48\x00\x01\x01",
+        b"\x40\x00\x10\x00",
+        b"\x10\x00\x00\x94",
+        b"\x01\x00\x00\x90",
+        b"\x11\x00\x00\x00\x00\xa0\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+    ];
+    let mut state = 0x1234_5678u32;
+    let mut out = Vec::new();
+    while out.len() < 6144 {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        match OPCODES.get((state >> 16) as usize % 14) {
+            Some(opcode) => out.extend_from_slice(opcode),
+            None => out.extend([(state >> 8) as u8, (state >> 24) as u8, state as u8, 0]),
+        }
+    }
+    out.truncate(6144);
+    // IA-64 branch bundles in the last third.
+    for bundle in out[4096..].chunks_exact_mut(16) {
+        bundle[0] = 0x11;
+        bundle[12] &= 0xF8;
+        bundle[15] = 0x50;
+    }
+    out
+}
+
+/// Archives made by 7-Zip 23.01 with each filter and coder chain.
+#[test]
+fn seven_z_filters_and_coder_chains_match_7zip() {
+    let expected = branchy_code();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/sevenz");
+    for name in [
+        "bcj", "bcj2", "arm", "armt", "arm64", "ppc", "sparc", "ia64", "delta", "chain",
+    ] {
+        let destination =
+            std::env::temp_dir().join(format!("folnix-7z-filter-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&destination);
+        std::fs::create_dir_all(&destination).unwrap();
+        extract(&fixtures.join(format!("{name}.7z")), &destination)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let mut found = vec![destination.clone()];
+        let mut data = None;
+        while let Some(path) = found.pop() {
+            if path.is_dir() {
+                found.extend(std::fs::read_dir(path).unwrap().map(|e| e.unwrap().path()));
+            } else {
+                data = Some(std::fs::read(path).unwrap());
+            }
+        }
+        assert!(data.as_deref() == Some(expected.as_slice()), "{name}");
+        std::fs::remove_dir_all(destination).unwrap();
+    }
+}
