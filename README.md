@@ -67,6 +67,10 @@ listed there too.
   Portuguese (Brazilian wording) and Japanese ship in-tree; unknown
   locales fall back to English
 
+Bookmarks in the side pane have a right-click menu (open here, in a new
+tab, window or pane, paste into, remove), and the toolbar has Cut, Copy
+and Paste buttons.
+
 ## Arch Linux packages
 
 | Directory | Builds | Command |

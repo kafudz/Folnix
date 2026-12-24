@@ -44,6 +44,9 @@ impl MainWindow {
         let up = toolbar_button("go-up-symbolic", "Up (Alt+Up)");
         let reload_button = toolbar_button("view-refresh-symbolic", "Reload (F5)");
         let bookmark_button = toolbar_button("bookmark-new-symbolic", "Add Bookmark");
+        let cut_button = toolbar_button("edit-cut-symbolic", "Cut");
+        let copy_button = toolbar_button("edit-copy-symbolic", "Copy");
+        let paste_button = toolbar_button("edit-paste-symbolic", "Paste");
 
         for button in [
             &back,
@@ -52,6 +55,9 @@ impl MainWindow {
             &menu_button,
             &reload_button,
             &bookmark_button,
+            &cut_button,
+            &copy_button,
+            &paste_button,
         ] {
             button.set_valign(Align::Center);
         }
@@ -63,6 +69,10 @@ impl MainWindow {
         toolbar.pack_start(&up, false, false, 0);
         toolbar.pack_start(&reload_button, false, false, 0);
         toolbar.pack_start(&bookmark_button, false, false, 0);
+        toolbar.pack_start(&gtk::Separator::new(Orientation::Vertical), false, false, 4);
+        toolbar.pack_start(&cut_button, false, false, 0);
+        toolbar.pack_start(&copy_button, false, false, 0);
+        toolbar.pack_start(&paste_button, false, false, 0);
         // Drag the window by the toolbar's empty space.
         let toolbar_events = gtk::EventBox::new();
         toolbar_events.set_widget_name("folnix-toolbar-drag");
@@ -311,6 +321,9 @@ impl MainWindow {
             menu_button,
             reload_button,
             bookmark_button,
+            cut_button,
+            copy_button,
+            paste_button,
             search_entry,
             disk_status,
             disk_bar,
@@ -372,6 +385,18 @@ impl MainWindow {
         let this = self.clone();
         self.bookmark_button
             .connect_clicked(move |_| this.add_active_bookmark());
+
+        let this = self.clone();
+        self.cut_button
+            .connect_clicked(move |_| this.cut_selection());
+
+        let this = self.clone();
+        self.copy_button
+            .connect_clicked(move |_| this.copy_selection());
+
+        let this = self.clone();
+        self.paste_button
+            .connect_clicked(move |_| this.paste_selection());
 
         let this = self.clone();
         self.location.connect_activate(move |entry| {
@@ -594,27 +619,7 @@ impl MainWindow {
                 .entries
                 .iter()
                 .any(|entry| entry.path == target);
-            if is_bookmark {
-                // Right-click menu for a bookmark place.
-                let menu = gtk::Menu::new();
-                let remove = menu_item("Remove Bookmark", "");
-                let t = this.clone();
-                let target = target.clone();
-                remove.connect_activate(move |_| {
-                    let mut bookmarks = t.state.bookmarks.borrow_mut();
-                    if bookmarks.remove(&target) {
-                        let _ = bookmarks.save();
-                        drop(bookmarks);
-                        t.rebuild_sidebar();
-                    }
-                });
-                menu.append(&remove);
-                menu.show_all();
-                menu.popup_easy(event.button(), event.time());
-                return glib::Propagation::Stop;
-            }
-
-            this.show_sidebar_context_menu(target, event);
+            this.show_sidebar_context_menu(target, is_bookmark, event);
             glib::Propagation::Stop
         });
     }
@@ -1027,7 +1032,12 @@ impl MainWindow {
         glib::Propagation::Proceed
     }
     /// Context menu for a sidebar place (open/paste/properties/volume actions).
-    fn show_sidebar_context_menu(&self, target: PathBuf, event: &gdk::EventButton) {
+    fn show_sidebar_context_menu(
+        &self,
+        target: PathBuf,
+        is_bookmark: bool,
+        event: &gdk::EventButton,
+    ) {
         let this = self.clone();
         let menu = gtk::Menu::new();
         let open = menu_item("Open", "Return");
@@ -1128,6 +1138,22 @@ impl MainWindow {
             let this_empty = this.clone();
             empty.connect_activate(move |_| this_empty.empty_trash());
             menu.append(&empty);
+        }
+
+        if is_bookmark {
+            menu.append(&gtk::SeparatorMenuItem::new());
+            let remove = menu_item("Remove Bookmark", "");
+            let this_remove = this.clone();
+            let remove_target = target.clone();
+            remove.connect_activate(move |_| {
+                let mut bookmarks = this_remove.state.bookmarks.borrow_mut();
+                if bookmarks.remove(&remove_target) {
+                    let _ = bookmarks.save();
+                    drop(bookmarks);
+                    this_remove.rebuild_sidebar();
+                }
+            });
+            menu.append(&remove);
         }
 
         menu.show_all();
