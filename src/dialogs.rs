@@ -134,6 +134,40 @@ pub fn ask_text(
     }
 }
 
+/// Prompt for an archive password. The input is hidden.
+pub fn ask_password(parent: &ApplicationWindow, archive: &std::path::Path) -> Option<String> {
+    let dialog = gtk::Dialog::with_buttons(
+        Some("Password required"),
+        Some(parent),
+        DialogFlags::MODAL,
+        &[
+            ("Cancel", ResponseType::Cancel),
+            ("Extract", ResponseType::Ok),
+        ],
+    );
+    dialog.set_default_size(360, 100);
+    let content = dialog.content_area();
+    let name = archive.file_name().unwrap_or(archive.as_os_str());
+    let label = Label::new(Some(&format!(
+        "“{}” is encrypted. Enter its password:",
+        name.to_string_lossy()
+    )));
+    label.set_halign(Align::Start);
+    label.set_line_wrap(true);
+    let entry = Entry::new();
+    entry.set_visibility(false);
+    entry.set_input_purpose(gtk::InputPurpose::Password);
+    entry.set_activates_default(true);
+    content.add(&label);
+    content.add(&entry);
+    dialog.show_all();
+    dialog.set_default_response(ResponseType::Ok);
+    let response = dialog.run();
+    let text = entry.text().to_string();
+    dialog.close();
+    (response == ResponseType::Ok).then_some(text)
+}
+
 pub fn show_about(parent: &ApplicationWindow) {
     let dialog = gtk::Dialog::with_buttons(
         Some("About"),

@@ -3,10 +3,12 @@
 //!
 //! Supported: unencrypted archives, plain and encoded headers, folders
 //! of chained Copy / LZMA / LZMA2 coders with the Delta, BCJ (x86, ARM,
-//! ARM-Thumb, ARM64, PowerPC, IA-64, SPARC) and BCJ2 filters.
-//! Encryption and other coders are rejected as invalid data. CRCs are
+//! ARM-Thumb, ARM64, PowerPC, IA-64, SPARC, RISC-V) and BCJ2 filters,
+//! Deflate, BZip2, PPMd, Zstandard and AES-256 encryption (data and
+//! headers). Other coders are rejected as invalid data. CRCs are
 //! verified on read and write; the caller (`super::sevenz`) owns all
 //! path/budget validation.
+use super::sevenz_codecs::{self as codecs, Keys};
 use super::sevenz_filters;
 use std::{
     borrow::Cow,
@@ -201,6 +203,20 @@ struct Folder {
 }
 
 impl Folder {
+    fn is_encrypted(&self) -> bool {
+        self.coders.iter().any(|coder| coder.id == codecs::AES_ID)
+    }
+
+    /// A wrong password only shows up as garbage further down the
+    /// chain, so say so.
+    fn explain(&self, error: io::Error) -> io::Error {
+        if self.is_encrypted() && error.kind() != io::ErrorKind::PermissionDenied {
+            invalid(format!("wrong password or damaged archive ({error})"))
+        } else {
+            error
+        }
+    }
+
     fn packed_size(&self) -> io::Result<u64> {
         self.packed
             .iter()
@@ -678,7 +694,12 @@ fn read_packed(
     Ok(streams)
 }
 
-fn decode_folder(folder: &Folder, packed: &[Vec<u8>], out: &mut Vec<u8>) -> io::Result<()> {
+fn decode_folder(
+    folder: &Folder,
+    packed: &[Vec<u8>],
+    out: &mut Vec<u8>,
+    keys: &mut Keys,
+) -> io::Result<()> {
     // The caller budgets the folder's output; no intermediate stream of
     // a genuine chain is much larger than that.
     let limit = folder
@@ -689,7 +710,7 @@ fn decode_folder(folder: &Folder, packed: &[Vec<u8>], out: &mut Vec<u8>) -> io::
         return Err(invalid("7z: implausible intermediate stream size"));
     }
     let mut used = vec![false; folder.coders.len()];
-    let decoded = run_coder(folder, folder.main_coder, packed, &mut used)?;
+    let decoded = run_coder(folder, folder.main_coder, packed, &mut used, keys)?;
     if used.iter().any(|used| !used) {
         return Err(invalid("7z: disconnected coder in folder"));
     }
@@ -704,6 +725,7 @@ fn run_coder(
     index: usize,
     packed: &[Vec<u8>],
     used: &mut [bool],
+    keys: &mut Keys,
 ) -> io::Result<Vec<u8>> {
     if std::mem::replace(&mut used[index], true) {
         return Err(invalid("7z: cyclic coder chain"));
@@ -713,7 +735,7 @@ fn run_coder(
     let mut inputs: Vec<Cow<'_, [u8]>> = Vec::with_capacity(coder.inputs);
     for input in first_input..first_input + coder.inputs {
         if let Some(&(_, source)) = folder.binds.iter().find(|(bound, _)| *bound == input) {
-            inputs.push(Cow::Owned(run_coder(folder, source, packed, used)?));
+            inputs.push(Cow::Owned(run_coder(folder, source, packed, used, keys)?));
         } else {
             let stream = folder
                 .packed_inputs
@@ -733,6 +755,13 @@ fn run_coder(
             .ok_or_else(|| invalid("7z: coder has no input"))?;
         match coder.id.as_slice() {
             id if id == COPY_ID => input.into_owned(),
+            id if id == codecs::AES_ID => {
+                codecs::decrypt(input.into_owned(), &coder.properties, keys, expected)?
+            }
+            id if id == codecs::DEFLATE_ID => codecs::deflate(&input, expected)?,
+            id if id == codecs::BZIP2_ID => codecs::bzip2(&input, expected)?,
+            id if id == codecs::PPMD_ID => codecs::ppmd(&input, &coder.properties, expected)?,
+            id if id == codecs::ZSTD_ID => codecs::zstd(&input, expected)?,
             [0x03, 0x01, 0x01] => {
                 let (props, dict_size) = parse_lzma_props(&coder.properties)?;
                 lzma1_decode(&input, expected, props, dict_size)?
@@ -930,7 +959,7 @@ fn checked_data_offset(pack_pos: u64) -> io::Result<u64> {
         .ok_or_else(|| invalid("7z: packed stream offset overflow"))
 }
 
-fn parse_header_bytes(data: &[u8], file: &mut File) -> io::Result<ArchiveInfo> {
+fn parse_header_bytes(data: &[u8], file: &mut File, keys: &mut Keys) -> io::Result<ArchiveInfo> {
     let mut r = R { data, pos: 0 };
     let first = r.byte()?;
     match first {
@@ -957,11 +986,12 @@ fn parse_header_bytes(data: &[u8], file: &mut File) -> io::Result<ArchiveInfo> {
                 }
                 let packed = read_packed(file, offset, folder, "packed header")?;
                 let before = decoded.len();
-                decode_folder(folder, &packed, &mut decoded)?;
+                decode_folder(folder, &packed, &mut decoded, keys)
+                    .map_err(|error| folder.explain(error))?;
                 if Some(crc32(&decoded[before..])) != folder.unpack_crc
                     && folder.unpack_crc.is_some()
                 {
-                    return Err(invalid("7z: header unpack CRC mismatch"));
+                    return Err(folder.explain(invalid("7z: header unpack CRC mismatch")));
                 }
                 offset = offset
                     .checked_add(folder.packed_size()?)
@@ -1009,7 +1039,7 @@ fn read_exact_at(file: &mut File, offset: u64, len: usize) -> io::Result<Vec<u8>
 
 /// Read and parse an archive, returning its info and the open file
 /// positioned anywhere (callers seek per folder).
-pub(super) fn read_archive(path: &Path) -> io::Result<(ArchiveInfo, File)> {
+pub(super) fn read_archive(path: &Path, keys: &mut Keys) -> io::Result<(ArchiveInfo, File)> {
     let mut file = File::open(path)?;
     let mut sig = [0u8; 6];
     file.read_exact(&mut sig)?;
@@ -1039,11 +1069,19 @@ pub(super) fn read_archive(path: &Path) -> io::Result<(ArchiveInfo, File)> {
     if crc32(&hdr) != next_crc {
         return Err(invalid("7z next header CRC mismatch"));
     }
-    let info = parse_header_bytes(&hdr, &mut file)?;
+    let info = parse_header_bytes(&hdr, &mut file, keys)?;
     Ok((info, file))
 }
 
 impl ArchiveInfo {
+    pub(super) fn is_encrypted(&self) -> bool {
+        self.folders.iter().any(Folder::is_encrypted)
+    }
+
+    pub(super) fn folder_is_encrypted(&self, index: usize) -> bool {
+        self.folders.get(index).is_some_and(Folder::is_encrypted)
+    }
+
     /// Decode one folder's packed bytes (read from `file` at the
     /// folder's packed offset) into `out`, verifying CRCs.
     pub(super) fn decode_folder_at(
@@ -1051,6 +1089,7 @@ impl ArchiveInfo {
         file: &mut File,
         folder_index: usize,
         out: &mut Vec<u8>,
+        keys: &mut Keys,
     ) -> io::Result<()> {
         let folder = self
             .folders
@@ -1064,10 +1103,10 @@ impl ArchiveInfo {
         }
         let packed = read_packed(file, offset, folder, "packed stream")?;
         let before = out.len();
-        decode_folder(folder, &packed, out)?;
+        decode_folder(folder, &packed, out, keys).map_err(|error| folder.explain(error))?;
         if let Some(crc) = folder.unpack_crc {
             if crc32(&out[before..]) != crc {
-                return Err(invalid("7z: unpack CRC mismatch"));
+                return Err(folder.explain(invalid("7z: unpack CRC mismatch")));
             }
         }
         Ok(())
@@ -1345,7 +1384,7 @@ mod tests {
             std::env::temp_dir().join(format!("folnix-offset-overflow-{}", std::process::id()));
         let mut file = File::create(&path).unwrap();
         let mut out = Vec::new();
-        let result = info.decode_folder_at(&mut file, 1, &mut out);
+        let result = info.decode_folder_at(&mut file, 1, &mut out, &mut Keys::new(None));
         let _ = std::fs::remove_file(&path);
         assert!(result.is_err(), "overflowing packed offset must fail");
     }

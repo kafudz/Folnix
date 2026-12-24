@@ -65,12 +65,23 @@ impl BrowserPage {
                 None => return,
             }
         }
+        // Ask before starting the worker. An unreadable archive falls
+        // through, and extraction reports why.
+        let password = if archive::needs_password(&archive_path).unwrap_or(false) {
+            match crate::dialogs::ask_password(&self.window, &archive_path) {
+                Some(password) => Some(password),
+                None => return,
+            }
+        } else {
+            None
+        };
         self.spawn_operation_with_progress("Extracting", move |progress, cancel| {
-            archive::extract_with_limits_and_cancel(
+            archive::extract_with_password(
                 &archive_path,
                 &destination,
                 &archive::ExtractLimits::from_env(),
                 cancel,
+                password.as_deref(),
                 &mut |done, total, entry| progress(done, total, entry),
             )
             .map(|path| format!("Extracted to {}", path.display()))

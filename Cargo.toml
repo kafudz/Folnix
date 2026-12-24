@@ -25,6 +25,13 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = "1"
 async-channel = "2"
+# 7z codecs and encryption (all pure Rust).
+aes = "0.8"
+bzip2 = "0.6"
+cbc = "0.1"
+ppmd-rust = "1"
+ruzstd = "0.9"
+sha2 = "0.10"
 
 [lints.rust]
 unsafe_code = "forbid"

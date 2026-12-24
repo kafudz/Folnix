@@ -889,3 +889,52 @@ fn seven_z_filters_and_coder_chains_match_7zip() {
         std::fs::remove_dir_all(destination).unwrap();
     }
 }
+
+/// The single file extracted from a `tests/data/sevenz` fixture.
+fn extract_fixture(name: &str, password: Option<&str>) -> io::Result<Vec<u8>> {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/sevenz")
+        .join(format!("{name}.7z"));
+    let destination = temp_dir(&format!("codec-{name}"));
+    let result = extract_with_password(
+        &fixture,
+        &destination,
+        &ExtractLimits::default(),
+        &crate::scheduler::CancellationToken::default(),
+        password,
+        &mut |_, _, _| {},
+    )
+    .and_then(fs::read);
+    fs::remove_dir_all(destination).unwrap();
+    result
+}
+
+const FIXTURE_PASSWORD: &str = "pässword 1";
+
+/// Archives made by 7-Zip 26.06 (`zstd.7z` by py7zr).
+#[test]
+fn seven_z_extra_codecs_match_reference_tools() {
+    let expected = branchy_code();
+    for name in ["deflate", "bzip2", "ppmd", "zstd"] {
+        let data = extract_fixture(name, None).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(data == expected, "{name}");
+    }
+    assert!(
+        extract_fixture("riscv", None).unwrap()
+            == include_bytes!("../../tests/data/sevenz/riscv.bin")
+    );
+}
+
+#[test]
+fn seven_z_encrypted_archives_need_the_right_password() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/sevenz");
+    assert!(!needs_password(&fixtures.join("ppmd.7z")).unwrap());
+    for name in ["aes", "aes-header"] {
+        assert!(needs_password(&fixtures.join(format!("{name}.7z"))).unwrap());
+        assert!(extract_fixture(name, Some(FIXTURE_PASSWORD)).unwrap() == branchy_code());
+        let missing = extract_fixture(name, None).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::PermissionDenied);
+        let wrong = extract_fixture(name, Some("password 1")).unwrap_err();
+        assert!(wrong.to_string().contains("wrong password"), "{wrong}");
+    }
+}

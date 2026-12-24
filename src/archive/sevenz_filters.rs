@@ -34,6 +34,7 @@ pub(super) fn apply(id: &[u8], properties: &[u8], data: &mut [u8]) -> io::Result
         [0x08] | [0x03, 0x03, 0x07, 0x01] => arm_thumb,
         [0x09] | [0x03, 0x03, 0x08, 0x05] => sparc,
         [0x0A] => arm64,
+        [0x0B] => riscv,
         _ => return Ok(false),
     };
     // Optional start offset.
@@ -223,6 +224,60 @@ fn arm64(data: &mut [u8], start: u32) {
             continue;
         }
         word.copy_from_slice(&instruction.to_le_bytes());
+    }
+}
+
+/// RISC-V `JAL` and `AUIPC` pairs (7-Zip 24+, XZ Utils 5.6+).
+fn riscv(data: &mut [u8], start: u32) {
+    let Some(last) = data.len().checked_sub(8) else {
+        return;
+    };
+    let mut i = 0;
+    while i <= last {
+        let mut instruction = u32::from(data[i]);
+        if instruction == 0xEF {
+            // JAL
+            let b1 = u32::from(data[i + 1]);
+            if b1 & 0x0D == 0 {
+                let (b2, b3) = (u32::from(data[i + 2]), u32::from(data[i + 3]));
+                let address =
+                    (((b1 & 0xF0) << 13) | (b2 << 9) | (b3 << 1)).wrapping_sub(at(start, i));
+                data[i + 1] = ((b1 & 0x0F) | ((address >> 8) & 0xF0)) as u8;
+                data[i + 2] = (((address >> 16) & 0x0F)
+                    | ((address >> 7) & 0x10)
+                    | ((address << 4) & 0xE0)) as u8;
+                data[i + 3] = (((address >> 4) & 0x7F) | ((address >> 13) & 0x80)) as u8;
+                i += 2;
+            }
+        } else if instruction & 0x7F == 0x17 {
+            // AUIPC
+            instruction = le32(&data[i..]);
+            let second;
+            if instruction & 0xE80 != 0 {
+                let next = le32(&data[i + 4..]);
+                if ((instruction << 8) ^ next.wrapping_sub(3)) & 0xF_8003 != 0 {
+                    i += 6;
+                    continue;
+                }
+                second = (instruction & 0xFFFF_F000).wrapping_add(next >> 20);
+                instruction = 0x17 | (2 << 7) | (next << 12);
+            } else {
+                // The encoder's escaped form, with rd = x0 or x2.
+                let source_register = instruction >> 27;
+                if instruction.wrapping_sub(0x3117) << 18 >= source_register & 0x1D {
+                    i += 4;
+                    continue;
+                }
+                let address = be32(&data[i + 4..]).wrapping_sub(at(start, i));
+                second = (instruction >> 12) | (address << 20);
+                instruction =
+                    0x17 | (source_register << 7) | (address.wrapping_add(0x800) & 0xFFFF_F000);
+            }
+            data[i..i + 4].copy_from_slice(&instruction.to_le_bytes());
+            data[i + 4..i + 8].copy_from_slice(&second.to_le_bytes());
+            i += 6;
+        }
+        i += 2;
     }
 }
 

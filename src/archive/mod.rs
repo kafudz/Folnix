@@ -32,6 +32,7 @@ mod lzma;
 mod paths;
 mod rar;
 mod sevenz;
+mod sevenz_codecs;
 mod sevenz_filters;
 mod sevenz_format;
 mod tar;
@@ -575,6 +576,7 @@ pub fn extract_with_progress(
         destination_dir,
         &ExtractLimits::from_env(),
         None,
+        None,
         progress,
     )
 }
@@ -587,7 +589,7 @@ pub fn extract_with_limits(
     limits: &ExtractLimits,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<PathBuf> {
-    extract_inner(archive, destination_dir, limits, None, progress)
+    extract_inner(archive, destination_dir, limits, None, None, progress)
 }
 
 /// Like [`extract_with_limits`], but aborts with `Interrupted` when
@@ -600,7 +602,42 @@ pub fn extract_with_limits_and_cancel(
     cancel: &crate::scheduler::CancellationToken,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<PathBuf> {
-    extract_inner(archive, destination_dir, limits, Some(cancel), progress)
+    extract_inner(
+        archive,
+        destination_dir,
+        limits,
+        Some(cancel),
+        None,
+        progress,
+    )
+}
+
+/// Like [`extract_with_limits_and_cancel`], with the password for an
+/// encrypted 7z archive. The password is ignored for other formats.
+pub fn extract_with_password(
+    archive: &Path,
+    destination_dir: &Path,
+    limits: &ExtractLimits,
+    cancel: &crate::scheduler::CancellationToken,
+    password: Option<&str>,
+    progress: &mut dyn FnMut(u64, Option<u64>, &str),
+) -> io::Result<PathBuf> {
+    extract_inner(
+        archive,
+        destination_dir,
+        limits,
+        Some(cancel),
+        password,
+        progress,
+    )
+}
+
+/// Whether `archive` is an encrypted 7z archive.
+pub fn needs_password(archive: &Path) -> io::Result<bool> {
+    match ArchiveFormat::detect(archive)? {
+        Some(ArchiveFormat::SevenZ) => sevenz::needs_password(archive),
+        _ => Ok(false),
+    }
 }
 
 /// Create a private (0700) staging directory for an extraction.
@@ -631,6 +668,7 @@ fn extract_inner(
     destination_dir: &Path,
     limits: &ExtractLimits,
     cancel: Option<&crate::scheduler::CancellationToken>,
+    password: Option<&str>,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<PathBuf> {
     let format = ArchiveFormat::detect(archive)?
@@ -688,7 +726,7 @@ fn extract_inner(
             }
             ArchiveFormat::SevenZ => {
                 let size = fs::metadata(archive)?.len();
-                sevenz::extract_7z(archive, &staging, size, limits, cancel, progress)?;
+                sevenz::extract_7z(archive, &staging, size, limits, cancel, password, progress)?;
             }
             ArchiveFormat::Rar => {
                 rar::extract_rar(archive, &staging, limits, progress)?;

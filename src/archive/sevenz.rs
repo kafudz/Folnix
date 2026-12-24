@@ -1,6 +1,7 @@
 //! 7z extraction via the in-tree format reader (no external crate).
 use super::limits::*;
 use super::paths::*;
+use super::sevenz_codecs::Keys;
 use super::sevenz_format;
 use super::ExtractLimits;
 use std::{
@@ -15,9 +16,11 @@ pub(super) fn extract_7z(
     compressed_bytes: u64,
     limits: &ExtractLimits,
     cancel: Option<&crate::scheduler::CancellationToken>,
+    password: Option<&str>,
     progress: &mut dyn FnMut(u64, Option<u64>, &str),
 ) -> io::Result<()> {
-    let (info, mut file) = sevenz_format::read_archive(archive)?;
+    let mut keys = Keys::new(password);
+    let (info, mut file) = sevenz_format::read_archive(archive, &mut keys)?;
     // Validate every entry's declared size against the budget before
     // decoding any folder: a solid folder is decoded whole for its
     // first entry, so its total size must be vetted up front.
@@ -76,7 +79,7 @@ pub(super) fn extract_7z(
             Entry::Occupied(cached) => cached.into_mut(),
             Entry::Vacant(slot) => {
                 let mut data = Vec::new();
-                info.decode_folder_at(&mut file, folder_index, &mut data)?;
+                info.decode_folder_at(&mut file, folder_index, &mut data, &mut keys)?;
                 slot.insert(data)
             }
         };
@@ -91,8 +94,13 @@ pub(super) fn extract_7z(
         let slice = &decoded[start..end];
         if let Some(crc) = entry.crc {
             if sevenz_format::crc32(slice) != crc {
+                let hint = if info.folder_is_encrypted(folder_index) {
+                    " (wrong password or damaged archive)"
+                } else {
+                    ""
+                };
                 return Err(super::invalid(format!(
-                    "7z CRC mismatch for {}",
+                    "7z CRC mismatch{hint} for {}",
                     entry.name
                 )));
             }
@@ -120,4 +128,14 @@ pub(super) fn write_7z<W: std::io::Write + std::io::Seek>(
     entries: Vec<(String, bool, Vec<u8>)>,
 ) -> io::Result<()> {
     sevenz_format::write_archive(writer, entries)
+}
+
+/// Whether extracting `archive` needs a password.
+pub(super) fn needs_password(archive: &Path) -> io::Result<bool> {
+    match sevenz_format::read_archive(archive, &mut Keys::new(None)) {
+        Ok((info, _)) => Ok(info.is_encrypted()),
+        // Encrypted headers: not even the file list is readable.
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(true),
+        Err(error) => Err(error),
+    }
 }

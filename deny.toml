@@ -25,3 +25,12 @@ wildcards = "allow"
 
 [graph]
 all-features = false
+
+# Permissive, GPL-compatible licences used only by these 7z codecs.
+[[licenses.exceptions]]
+allow = ["bzip2-1.0.6"]
+name = "libbz2-rs-sys"
+
+[[licenses.exceptions]]
+allow = ["MIT-0"]
+name = "ppmd-rust"
