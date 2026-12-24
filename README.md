@@ -76,6 +76,10 @@ Bookmarks in the side pane have a right-click menu (open here, in a new
 tab, window or pane, paste into, remove), and the toolbar has Cut, Copy
 and Paste buttons.
 
+The window has no title bar. Move and resize it with your window
+manager (or drag the toolbar row). Set `FOLNIX_WM_DECORATIONS=1` to get
+the window manager's normal frame.
+
 ## Arch Linux packages
 
 | Directory | Builds | Command |

@@ -18,14 +18,15 @@ impl MainWindow {
             window.maximize();
         }
 
-        // No title bar and no window close button: an empty zero-height
-        // titlebar keeps client-side rounded corners and shadow while the
-        // toolbar lives in the main pane. Quit with Ctrl+Q (or the menu);
-        // the toolbar row doubles as the drag handle.
-        let titlebar = GtkBox::new(Orientation::Horizontal, 0);
-        titlebar.set_widget_name("folnix-titlebar");
-        titlebar.set_size_request(-1, 0);
-        window.set_titlebar(Some(&titlebar));
+        // No title bar: ask the window manager not to decorate. GTK must
+        // not draw a frame of its own instead (an empty custom titlebar):
+        // its shadow border left stale copies of the window behind while
+        // resizing. Quit with Ctrl+Q (or the menu); the toolbar row
+        // doubles as the drag handle.
+        // FOLNIX_WM_DECORATIONS=1 keeps the window manager's frame.
+        if std::env::var_os("FOLNIX_WM_DECORATIONS").is_none_or(|value| value != "1") {
+            window.set_decorated(false);
+        }
         let toolbar = GtkBox::new(Orientation::Horizontal, 0);
         toolbar.set_widget_name("folnix-toolbar");
 
