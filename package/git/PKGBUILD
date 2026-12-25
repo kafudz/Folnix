@@ -5,7 +5,7 @@
 # Changes that are only in your checkout are NOT included; push them
 # first, or use ../local.
 pkgname=folnix-git
-pkgver=0.3.12
+pkgver=0.3.11
 pkgrel=1
 pkgdesc='Fast, memory-safe file manager written in Rust (git version)'
 arch=('x86_64' 'aarch64')
@@ -66,6 +66,10 @@ package() {
   cd "$srcdir/folnix"
   install -Dm755 target/release/folnix "$pkgdir/usr/bin/folnix"
   install -Dm644 data/folnix.desktop "$pkgdir/usr/share/applications/folnix.desktop"
+  if [[ -f data/org.folnix.FileManager1.service ]]; then
+    install -Dm644 data/org.folnix.FileManager1.service \
+      "$pkgdir/usr/share/dbus-1/services/org.folnix.FileManager1.service"
+  fi
   install -Dm644 data/folnix.1 "$pkgdir/usr/share/man/man1/folnix.1"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"

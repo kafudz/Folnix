@@ -27,6 +27,10 @@ pub struct CliOptions {
 pub enum CliAction {
     Help,
     Version,
+    /// Answer `org.freedesktop.FileManager1` on the session bus.
+    FileManagerService,
+    /// Make Folnix the default file manager for this user.
+    SetDefault,
     Run(CliOptions),
 }
 
@@ -54,6 +58,8 @@ where
         match name {
             "-h" | "--help" => return Ok(CliAction::Help),
             "--version" => return Ok(CliAction::Version),
+            "--file-manager-service" => return Ok(CliAction::FileManagerService),
+            "--set-default" => return Ok(CliAction::SetDefault),
             "-d" | "--daemon-mode" => options.daemon_mode = true,
             "-p" | "--profile" => {
                 options.profile = Some(next_value(&mut iter, name, inline_value)?)
@@ -88,7 +94,7 @@ where
             "--unstick" => options.unstick = true,
             "--new-instance" => options.new_instance = true,
             _ if name.starts_with('-') => return Err(CliError(format!("unknown option: {name}"))),
-            _ => options.directories.push(PathBuf::from(arg)),
+            _ => options.directories.push(local_path(arg)),
         }
     }
 
@@ -98,6 +104,16 @@ where
         ));
     }
     Ok(CliAction::Run(options))
+}
+
+/// Desktop launchers may pass `file://` URIs (`Exec=folnix %U`).
+fn local_path(argument: &str) -> PathBuf {
+    if argument.starts_with("file:") {
+        if let Ok((path, _)) = gtk::glib::filename_from_uri(argument) {
+            return path;
+        }
+    }
+    PathBuf::from(argument)
 }
 
 fn next_value<I>(iter: &mut I, option: &str, inline: Option<String>) -> Result<OsString, CliError>
@@ -122,6 +138,8 @@ Global options:
   -d, --daemon-mode          Run as a daemon
   -p, --profile PROFILE      Select a configuration profile
       --no-desktop           Do not manage the desktop
+      --set-default          Make Folnix the default file manager
+      --file-manager-service Serve "Show in folder" requests (D-Bus)
 
 Instance options:
       --desktop              Launch desktop management
@@ -184,5 +202,20 @@ mod tests {
     fn rejects_missing_values_and_conflicting_desktop_modes() {
         assert!(parse_args(os(&["--profile"])).is_err());
         assert!(parse_args(os(&["--desktop", "--desktop-off"])).is_err());
+    }
+}
+
+#[cfg(test)]
+mod uri_tests {
+    use super::*;
+
+    #[test]
+    fn file_uris_become_paths() {
+        assert_eq!(
+            local_path("file:///tmp/My%20Downloads"),
+            PathBuf::from("/tmp/My Downloads")
+        );
+        assert_eq!(local_path("trash://"), PathBuf::from("trash://"));
+        assert_eq!(local_path("notes"), PathBuf::from("notes"));
     }
 }

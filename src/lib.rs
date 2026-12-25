@@ -8,6 +8,7 @@ pub mod cli;
 pub mod config;
 pub mod dialogs;
 pub mod dnd;
+pub mod filemanager1;
 pub mod filter;
 pub mod format;
 pub mod i18n;

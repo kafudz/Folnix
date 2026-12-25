@@ -4,8 +4,8 @@
 #
 # Keep pkgver in step with the version in Cargo.toml.
 pkgname=folnix
-pkgver=0.3.12
-pkgrel=1
+pkgver=0.3.11
+pkgrel=9
 pkgdesc='Fast, memory-safe file manager written in Rust (local build)'
 arch=('x86_64' 'aarch64')
 url='https://github.com/kafudz/Folnix'
@@ -60,6 +60,8 @@ package() {
   cd "$srcdir/folnix"
   install -Dm755 target/release/folnix "$pkgdir/usr/bin/folnix"
   install -Dm644 data/folnix.desktop "$pkgdir/usr/share/applications/folnix.desktop"
+  install -Dm644 data/org.folnix.FileManager1.service \
+    "$pkgdir/usr/share/dbus-1/services/org.folnix.FileManager1.service"
   install -Dm644 data/folnix.1 "$pkgdir/usr/share/man/man1/folnix.1"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"

@@ -80,6 +80,19 @@ The window has no title bar. Move and resize it with your window
 manager (or drag the toolbar row). Set `FOLNIX_WM_DECORATIONS=1` to get
 the window manager's normal frame.
 
+## Default file manager
+
+After installing, run once as your own user:
+
+```
+folnix --set-default
+```
+
+Folders then open in Folnix, including "Show in folder" from web
+browsers (the `org.freedesktop.FileManager1` D-Bus interface). Log out
+and back in afterwards. Folnix opens the containing folder; it does not
+highlight the downloaded file.
+
 ## Arch Linux packages
 
 | Directory | Builds | Command |
