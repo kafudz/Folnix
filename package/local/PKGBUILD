@@ -5,7 +5,7 @@
 # Keep pkgver in step with the version in Cargo.toml.
 pkgname=folnix
 pkgver=0.3.11
-pkgrel=9
+pkgrel=10
 pkgdesc='Fast, memory-safe file manager written in Rust (local build)'
 arch=('x86_64' 'aarch64')
 url='https://github.com/kafudz/Folnix'
@@ -17,6 +17,7 @@ optdepends=(
   'libheif: HEIF/AVIF thumbnails (heif-convert)'
   'imagemagick: image thumbnails and format fallback (magick/convert)'
   'ffmpeg: video thumbnails'
+  'ffmpegthumbnailer: faster video thumbnails'
   'unrar: RAR extraction'
   '7zip: RAR extraction fallback (7z)'
   'libarchive: RAR extraction fallback (bsdtar)'

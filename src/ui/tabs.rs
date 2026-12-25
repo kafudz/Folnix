@@ -27,7 +27,9 @@ fn launch_application(window: &ApplicationWindow, path: &Path) {
 
 mod dnd;
 mod fileops;
+mod hover;
 mod navigation;
+mod video;
 mod view;
 mod watching;
 
@@ -35,7 +37,6 @@ mod watching;
 pub(crate) struct DropHover {
     pub(super) is_icon_view: bool,
     pub(super) tree_path: TreePath,
-    pub(super) selected_by_us: bool,
 }
 
 #[derive(Clone)]
@@ -68,6 +69,9 @@ pub struct BrowserPage {
     pub(super) drag_armed: Rc<Cell<bool>>,
     pub(super) drag_payload: Rc<RefCell<Vec<PathBuf>>>,
     pub(super) drag_hover: Rc<RefCell<Option<DropHover>>>,
+    /// Video frames already queued (or that failed).
+    pub(super) video_requested: Rc<RefCell<video::Requested>>,
+    video_sender: Rc<RefCell<Option<async_channel::Sender<video::Done>>>>,
     pub(super) dir_monitor: Rc<RefCell<Option<gio::FileMonitor>>>,
     pub(super) reload_pending: Rc<Cell<bool>>,
     pub(super) monitor_batch: Rc<RefCell<Vec<PathBuf>>>,
@@ -255,6 +259,8 @@ impl BrowserPage {
             drag_armed,
             drag_payload,
             drag_hover,
+            video_requested: Rc::default(),
+            video_sender: Rc::default(),
             dir_monitor,
             reload_pending,
             monitor_batch,

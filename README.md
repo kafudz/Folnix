@@ -80,6 +80,14 @@ The window has no title bar. Move and resize it with your window
 manager (or drag the toolbar row). Set `FOLNIX_WM_DECORATIONS=1` to get
 the window manager's normal frame.
 
+## Look and feel
+
+Items get a rounded card when the pointer is over them, and the folder a
+drag would drop into is highlighted. Videos show a frame as their
+thumbnail in the icon views (needs `ffmpegthumbnailer` or `ffmpeg`).
+The Properties dialog shows a preview, size, times, owner and
+permissions.
+
 ## Default file manager
 
 After installing, run once as your own user:

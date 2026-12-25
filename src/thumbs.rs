@@ -146,6 +146,100 @@ pub fn convert_thumbnail(path: &Path, px: i32) -> Option<gdk_pixbuf::Pixbuf> {
     None
 }
 
+pub fn is_video(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str(),
+        "mp4"
+            | "m4v"
+            | "mkv"
+            | "webm"
+            | "mov"
+            | "avi"
+            | "mpg"
+            | "mpeg"
+            | "wmv"
+            | "flv"
+            | "ogv"
+            | "3gp"
+            | "ts"
+            | "m2ts"
+    )
+}
+
+/// A PNG frame of the video, at most `px` wide or high, made with
+/// `ffmpegthumbnailer` or `ffmpeg`. Slow: call from a worker thread.
+pub fn video_png(path: &Path, px: i32) -> Option<Vec<u8>> {
+    use std::process::{Command, Stdio};
+
+    // TypeScript sources share the `.ts` extension with MPEG streams.
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ts"))
+        && !is_mpeg_ts(path)
+    {
+        return None;
+    }
+    let tmp = private_thumb_dir()
+        .and_then(|dir| unique_thumb_path(&dir))
+        .ok()?;
+    let mut thumbnailer = Command::new("ffmpegthumbnailer");
+    thumbnailer
+        .arg("-i")
+        .arg(path)
+        .arg("-o")
+        .arg(&tmp)
+        .args(["-s", &px.to_string(), "-f"]);
+    let mut attempts = vec![thumbnailer];
+    // Three seconds in skips black intros; short clips need the start.
+    for seek in ["3", "0"] {
+        let mut ffmpeg = Command::new("ffmpeg");
+        ffmpeg
+            // A "video" that is really a playlist must not reach the network.
+            .args(["-v", "error", "-y", "-protocol_whitelist", "file", "-ss", seek, "-i"])
+            .arg(path)
+            .args([
+                "-frames:v",
+                "1",
+                "-vf",
+                &format!("scale={px}:{px}:force_original_aspect_ratio=decrease"),
+            ])
+            .arg(&tmp);
+        attempts.push(ffmpeg);
+    }
+    for mut command in attempts {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let ok = crate::process::run_bounded(
+            &mut command,
+            crate::process::THUMBNAIL_TIMEOUT,
+            crate::process::MAX_CAPTURED_OUTPUT,
+        )
+        .is_ok_and(|output| output.status.success());
+        let bytes = ok.then(|| fs::read(&tmp).ok()).flatten();
+        let _ = fs::remove_file(&tmp);
+        if bytes.as_ref().is_some_and(|bytes| !bytes.is_empty()) {
+            return bytes;
+        }
+    }
+    None
+}
+
+fn is_mpeg_ts(path: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0u8; 189];
+    fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .is_ok()
+        && header[0] == 0x47
+        && header[188] == 0x47
+}
+
 pub fn is_image(path: &Path) -> bool {
     matches!(
         path.extension()
@@ -183,6 +277,16 @@ mod tests {
         }
         for name in ["a.txt", "noext", "archive.tar.gz", "photo.png.exe"] {
             assert!(!is_image(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn video_detection_covers_expected_extensions() {
+        for name in ["a.mp4", "b.MKV", "c.webm"] {
+            assert!(is_video(Path::new(name)), "{name}");
+        }
+        for name in ["a.mp3", "b.png", "noext"] {
+            assert!(!is_video(Path::new(name)), "{name}");
         }
     }
 

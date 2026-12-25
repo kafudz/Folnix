@@ -105,13 +105,15 @@ impl BrowserPage {
         String,
         String,
     ) {
-        let icon = load_icon(
-            &self.state,
-            entry,
-            self.view_mode.get() == ViewMode::Thumbnail,
-            self.icon_px(),
-            self.thumbnail_px(),
-        );
+        let icon = self.video_thumbnail(entry).unwrap_or_else(|| {
+            load_icon(
+                &self.state,
+                entry,
+                self.view_mode.get() == ViewMode::Thumbnail,
+                self.icon_px(),
+                self.thumbnail_px(),
+            )
+        });
         let list_icon = load_list_icon(&self.state, entry, self.list_icon_px());
         let name = entry.name.to_string_lossy().into_owned();
         let uri = bookmarks::path_to_uri(&entry.path);

@@ -7,6 +7,7 @@ impl BrowserPage {
         // These views are both drag sources and drop destinations.
         // Register the destination first, then turn the widget into a
         // source; a later dest registration would clear the source.
+        self.setup_hover_cards();
         self.setup_drop_target(&self.icon_view, true);
         self.setup_drop_target(&self.list_view, false);
         self.setup_drag_source(&self.icon_view);
@@ -86,7 +87,8 @@ impl BrowserPage {
         // See setup_sidebar_drop: handle the drop ourselves so gtk_drag_finish
         // runs exactly once.
         widget.drag_dest_set(
-            DestDefaults::MOTION | DestDefaults::HIGHLIGHT,
+            // No HIGHLIGHT: GTK would outline every item; the card marks the target.
+            DestDefaults::MOTION,
             &crate::dnd::drop_targets(),
             gdk::DragAction::MOVE | gdk::DragAction::COPY,
         );
@@ -125,13 +127,7 @@ impl BrowserPage {
                 gdk::DragAction::COPY
             };
             context.drag_status(action, time);
-            let tree_path = if is_icon_view {
-                this.icon_view.path_at_pos(x, y)
-            } else {
-                this.list_view
-                    .path_at_pos(x, y)
-                    .and_then(|(tree_path, _, _, _)| tree_path)
-            };
+            let tree_path = this.path_at_drag(is_icon_view, x, y);
             let folder = tree_path.filter(|tree_path| {
                 this.entry_at(tree_path)
                     .map(|entry| entry.is_directory)
@@ -197,16 +193,9 @@ impl BrowserPage {
     }
 
     pub(crate) fn drop_destination_at(&self, is_icon_view: bool, x: i32, y: i32) -> PathBuf {
-        let target = if is_icon_view {
-            self.icon_view
-                .path_at_pos(x, y)
-                .and_then(|tree_path| self.entry_at(&tree_path))
-        } else {
-            self.list_view
-                .path_at_pos(x, y)
-                .and_then(|(tree_path, _, _, _)| tree_path)
-                .and_then(|tree_path| self.entry_at(&tree_path))
-        };
+        let target = self
+            .path_at_drag(is_icon_view, x, y)
+            .and_then(|tree_path| self.entry_at(&tree_path));
         target
             .filter(|entry| entry.is_directory)
             .map(|entry| entry.path)
@@ -228,45 +217,34 @@ impl BrowserPage {
             }
         }
 
-        if let Some(previous) = self.drag_hover.borrow_mut().take() {
-            self.remove_drop_mark(&previous);
-        }
-        let Some(tree_path) = tree_path else {
-            return;
-        };
-        let selected = if is_icon_view {
-            self.icon_view.path_is_selected(&tree_path)
-        } else {
-            self.list_view.selection().path_is_selected(&tree_path)
-        };
-        if !selected {
-            if is_icon_view {
-                self.icon_view.select_path(&tree_path);
-            } else {
-                self.list_view.selection().select_path(&tree_path);
-            }
-        }
-        *self.drag_hover.borrow_mut() = Some(DropHover {
+        *self.drag_hover.borrow_mut() = tree_path.map(|tree_path| DropHover {
             is_icon_view,
             tree_path,
-            selected_by_us: !selected,
         });
-    }
-
-    pub(crate) fn remove_drop_mark(&self, hover: &DropHover) {
-        if !hover.selected_by_us {
-            return;
-        }
-        if hover.is_icon_view {
-            self.icon_view.unselect_path(&hover.tree_path);
-        } else {
-            self.list_view.selection().unselect_path(&hover.tree_path);
-        }
+        self.redraw_cards();
     }
 
     pub(crate) fn clear_drop_target(&self) {
-        if let Some(previous) = self.drag_hover.borrow_mut().take() {
-            self.remove_drop_mark(&previous);
+        if self.drag_hover.borrow_mut().take().is_some() {
+            self.redraw_cards();
+        }
+    }
+
+    fn redraw_cards(&self) {
+        self.icon_view.queue_draw();
+        self.list_view.queue_draw();
+    }
+
+    /// The item under a drag position, given in widget coordinates.
+    fn path_at_drag(&self, is_icon_view: bool, x: i32, y: i32) -> Option<TreePath> {
+        if is_icon_view {
+            let (x, y) = self.icon_view.convert_widget_to_bin_window_coords(x, y);
+            self.icon_view.path_at_pos(x, y)
+        } else {
+            let (x, y) = self.list_view.convert_widget_to_bin_window_coords(x, y);
+            self.list_view
+                .path_at_pos(x, y)
+                .and_then(|(tree_path, _, _, _)| tree_path)
         }
     }
 }

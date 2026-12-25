@@ -291,3 +291,20 @@ menuitem {
     padding: 4px 8px;
     border-radius: 2px;
 }
+
+/* Hovered row in the list view (icon views draw their own card). */
+#folnix-notebook treeview.view:hover,
+#folnix-notebook2 treeview.view:hover {
+    background-color: alpha(@theme_fg_color, 0.06);
+}
+/* Properties dialog */
+.folnix-card {
+    background-color: alpha(@theme_fg_color, 0.05);
+    border: 1px solid alpha(@theme_fg_color, 0.09);
+    border-radius: 12px;
+    padding: 14px 16px;
+}
+.folnix-title {
+    font-size: 1.3em;
+    font-weight: 700;
+}
