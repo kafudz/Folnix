@@ -2,7 +2,7 @@
 # Builds the tagged source archive; the release workflow rewrites
 # sha256sums to the freshly downloaded tag archive's checksum.
 pkgname=folnix
-pkgver=0.3.12
+pkgver=0.3.13
 pkgrel=1
 pkgdesc='Fast, memory-safe file manager written in Rust'
 arch=('x86_64' 'aarch64')
@@ -15,6 +15,7 @@ optdepends=(
   'libheif: HEIF/AVIF thumbnails (heif-convert)'
   'imagemagick: image thumbnails and format fallback (magick/convert)'
   'ffmpeg: video thumbnails'
+  'ffmpegthumbnailer: faster video thumbnails'
   'unrar: RAR extraction'
   '7zip: RAR extraction fallback (7z)'
   'libarchive: RAR extraction fallback (bsdtar)'
@@ -58,6 +59,8 @@ package() {
   cd "$_srcdir"
   install -Dm755 target/release/folnix "$pkgdir/usr/bin/folnix"
   install -Dm644 data/folnix.desktop "$pkgdir/usr/share/applications/folnix.desktop"
+  install -Dm644 data/org.folnix.FileManager1.service \
+    "$pkgdir/usr/share/dbus-1/services/org.folnix.FileManager1.service"
   install -Dm644 data/folnix.1 "$pkgdir/usr/share/man/man1/folnix.1"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"
