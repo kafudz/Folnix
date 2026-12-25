@@ -854,7 +854,7 @@ fn branchy_code() -> Vec<u8> {
     }
     out.truncate(6144);
     // IA-64 branch bundles in the last third.
-    for bundle in out[4096..].chunks_exact_mut(16) {
+    for bundle in out[4096..].as_chunks_mut::<16>().0.iter_mut() {
         bundle[0] = 0x11;
         bundle[12] &= 0xF8;
         bundle[15] = 0x50;
