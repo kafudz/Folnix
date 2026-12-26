@@ -308,3 +308,18 @@ menuitem {
     font-size: 1.3em;
     font-weight: 700;
 }
+/* Sidebar rows (places, bookmarks, folder tree) under the pointer. */
+#folnix-sidebar treeview.view:hover {
+    background-color: alpha(@theme_fg_color, 0.06);
+    color: @theme_fg_color;
+    border-radius: 2px;
+}
+#folnix-sidebar treeview.view:selected:hover {
+    background-color: alpha(@theme_fg_color, 0.12);
+}
+/* Some themes round the popup window's frame separately from the menu. */
+window.popup decoration,
+.csd.popup decoration,
+menu > arrow {
+    border-radius: 2px;
+}

@@ -47,19 +47,6 @@ pub struct MainWindow {
     pub(super) transfer_cancel_button: Button,
     pub(super) transfer_title: Label,
     pub(super) transfer_detail: Label,
-    /// Whether an idle full-window redraw is already queued (coalesces
-    /// bursts of size-allocate/visibility changes into one repaint).
-    pub(super) redraw_pending: Rc<Cell<bool>>,
-}
-
-/// Queue a repaint for `widget` and every descendant widget.
-fn queue_draw_tree(widget: &gtk::Widget) {
-    widget.queue_draw();
-    if let Ok(container) = widget.clone().downcast::<gtk::Container>() {
-        for child in container.children() {
-            queue_draw_tree(&child);
-        }
-    }
 }
 
 impl MainWindow {
@@ -213,31 +200,6 @@ impl MainWindow {
                 page.apply_config_visibility();
             }
         }
-        drop(config);
-        self.queue_layout_redraw();
-    }
-
-    /// Repaint the whole widget tree after a layout or visibility change.
-    ///
-    /// Toggling the side pane, showing the tab bar, or resizing the window
-    /// reallocates/remaps large child widgets without necessarily changing
-    /// the X window geometry. Compositors that only refresh damaged pixmap
-    /// regions can leave old pixels behind (a "window trail") when they miss
-    /// the implied damage. Queueing one coalesced idle redraw of the complete
-    /// tree makes the toolkit paint and report the new layout explicitly.
-    pub(super) fn queue_layout_redraw(&self) {
-        if self.redraw_pending.replace(true) {
-            return;
-        }
-        let this = self.clone();
-        glib::idle_add_local_once(move || {
-            this.redraw_pending.set(false);
-            if !this.window.is_realized() {
-                return;
-            }
-            let root: gtk::Widget = this.window.clone().upcast();
-            queue_draw_tree(&root);
-        });
     }
 
     pub(super) fn show_search(&self) {

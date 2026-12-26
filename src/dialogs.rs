@@ -168,6 +168,28 @@ pub fn ask_password(parent: &ApplicationWindow, archive: &std::path::Path) -> Op
     (response == ResponseType::Ok).then_some(text)
 }
 
+/// The hamburger menu's "Credits" entry.
+pub fn show_credits(parent: &ApplicationWindow) {
+    let dialog = gtk::Dialog::with_buttons(
+        Some("Credits"),
+        Some(parent),
+        DialogFlags::MODAL,
+        &[("Close", ResponseType::Close)],
+    );
+    let content = dialog.content_area();
+    content.set_spacing(8);
+    content.set_margin(16);
+    let name = Label::new(None);
+    name.set_markup("<span size=\"large\" weight=\"bold\">Dadang Mahfud</span>");
+    let alias = Label::new(Some("aka kafudz"));
+    alias.style_context().add_class("dim-label");
+    content.add(&name);
+    content.add(&alias);
+    dialog.set_default_size(260, -1);
+    dialog.connect_response(|dialog, _| dialog.close());
+    dialog.show_all();
+}
+
 pub fn show_about(parent: &ApplicationWindow) {
     let dialog = gtk::Dialog::with_buttons(
         Some("About"),
@@ -203,7 +225,7 @@ pub fn show_about(parent: &ApplicationWindow) {
         0,
     );
 
-    let credits = Label::new(Some("Credits: kafudz"));
+    let credits = Label::new(Some("Credits: Dadang Mahfud aka kafudz"));
     credits.set_halign(Align::Start);
     credits.set_line_wrap(true);
     credits.set_width_chars(56);

@@ -342,7 +342,6 @@ impl MainWindow {
             transfer_cancel_button,
             transfer_title,
             transfer_detail,
-            redraw_pending: Rc::new(Cell::new(false)),
         };
 
         main_window.connect_signals();
@@ -654,14 +653,6 @@ impl MainWindow {
 
     /// Window key handling, main menu button, close/destroy cleanup.
     fn connect_window_signals(&self) {
-        // Reallocations during a resize can leave stale pixels in
-        // compositors that only copy damaged regions. Queue one full-tree
-        // redraw after the new allocation settles (coalesced in
-        // `queue_layout_redraw`).
-        let this = self.clone();
-        self.window
-            .connect_size_allocate(move |_, _| this.queue_layout_redraw());
-
         let this = self.clone();
         self.window
             .connect_key_press_event(move |_, event| this.on_key_press(event));
@@ -805,6 +796,14 @@ impl MainWindow {
             glib::idle_add_local_once(move || state.show_preferences(Some(&window)));
         });
         menu.append(&preferences);
+
+        let credits = menu_item("Credits", "");
+        let this = self.clone();
+        credits.connect_activate(move |_| {
+            let window = this.window.clone();
+            glib::idle_add_local_once(move || crate::dialogs::show_credits(&window));
+        });
+        menu.append(&credits);
 
         let about = menu_item("About", "");
         let this = self.clone();

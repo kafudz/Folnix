@@ -5,7 +5,7 @@
 # Changes that are only in your checkout are NOT included; push them
 # first, or use ../local.
 pkgname=folnix-git
-pkgver=0.3.13
+pkgver=0.3.11
 pkgrel=1
 pkgdesc='Fast, memory-safe file manager written in Rust (git version)'
 arch=('x86_64' 'aarch64')

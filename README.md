@@ -205,3 +205,7 @@ the tag's source archive and attaches it to the GitHub Release;
 the PKGBUILD in this repo tracks the latest tag.
 
 License: GPL-2.0-or-later (see `COPYING`).
+
+## Credits
+
+Dadang Mahfud aka kafudz.
