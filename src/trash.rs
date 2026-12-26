@@ -251,8 +251,13 @@ impl TrashContext {
                 // id was misleading. Fall back to copy-then-delete, and
                 // keep the info file on success: it is the only record
                 // linking the payload back to its original location.
-                if let Err(copy_error) = copy_then_remove(path, &trash_path, &metadata) {
-                    let _ = fs::remove_file(&info_path);
+                if let Err(copy_error) = copy_then_remove(path, &trash_path) {
+                    // If the copy reached the Trash but the original could
+                    // not be fully removed, the info file must stay: it is
+                    // how the copy is listed and restored.
+                    if !crate::ops::path_exists(&trash_path)? {
+                        let _ = fs::remove_file(&info_path);
+                    }
                     return Err(copy_error);
                 }
             }
@@ -297,8 +302,7 @@ impl TrashContext {
                     destination = unique_path(&entry.original)?;
                 }
                 Err(error) if crate::ops::is_exdev(&error) => {
-                    let metadata = fs::symlink_metadata(&entry.trash_path)?;
-                    match copy_then_remove(&entry.trash_path, &destination, &metadata) {
+                    match copy_then_remove(&entry.trash_path, &destination) {
                         Ok(()) => {
                             let _ = fs::remove_file(&entry.info_path);
                             return Ok(destination);
@@ -722,43 +726,14 @@ fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-fn copy_then_remove(source: &Path, destination: &Path, metadata: &fs::Metadata) -> io::Result<()> {
-    copy_entry(source, destination, metadata)?;
-    crate::ops::remove_path(source)
-}
-
-fn copy_entry(source: &Path, destination: &Path, metadata: &fs::Metadata) -> io::Result<()> {
-    let file_type = metadata.file_type();
-    if file_type.is_symlink() {
-        let target = fs::read_link(source)?;
-        std::os::unix::fs::symlink(target, destination)
-    } else if file_type.is_dir() {
-        fs::create_dir(destination)?;
-        for child in fs::read_dir(source)? {
-            let child = child?;
-            let child_source = child.path();
-            let child_destination = destination.join(child.file_name());
-            let child_metadata = fs::symlink_metadata(&child_source)?;
-            copy_entry(&child_source, &child_destination, &child_metadata)?;
-        }
-        fs::set_permissions(destination, crate::ops::sanitized_permissions(metadata))?;
-        crate::ops::apply_metadata_times(destination, metadata);
-        Ok(())
-    } else {
-        // create_new (not fs::copy): a destination created by a
-        // racing process since the restore check must fail with
-        // EEXIST instead of being truncated/overwritten.
-        let mut input = fs::File::open(source)?;
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(destination)?;
-        io::copy(&mut input, &mut output)?;
-        drop(output);
-        fs::set_permissions(destination, crate::ops::sanitized_permissions(metadata))?;
-        crate::ops::apply_metadata_times(destination, metadata);
-        Ok(())
-    }
+fn copy_then_remove(source: &Path, destination: &Path) -> io::Result<()> {
+    crate::ops::copy_then_remove(
+        source,
+        destination,
+        crate::ops::ExistingTarget::Refuse,
+        &mut |_| {},
+        None,
+    )
 }
 
 fn percent_encode_path(path: &Path) -> String {

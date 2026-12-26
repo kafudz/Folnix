@@ -1,6 +1,7 @@
 //! File operations from a tab: compress/extract, drops to disk, background operations.
 
 use super::*;
+use crate::ops::Resolution;
 
 impl BrowserPage {
     /// Compress the current selection into a new archive in the current folder.
@@ -28,7 +29,7 @@ impl BrowserPage {
             .iter()
             .map(|source| crate::format::transfer_source_bytes(source))
             .sum();
-        self.spawn_operation_with_progress("Compressing", move |progress, _cancel| {
+        self.spawn_operation_with_progress("Compressing", move |progress, _cancel, _ask| {
             archive::compress_with_progress(
                 &sources,
                 &destination,
@@ -75,7 +76,7 @@ impl BrowserPage {
         } else {
             None
         };
-        self.spawn_operation_with_progress("Extracting", move |progress, cancel| {
+        self.spawn_operation_with_progress("Extracting", move |progress, cancel, _ask| {
             archive::extract_with_password(
                 &archive_path,
                 &destination,
@@ -97,8 +98,14 @@ impl BrowserPage {
 
     /// Explicit copy/move (the other-pane context actions): a cross-device
     /// move really moves (copy-then-delete), it does not silently copy.
-    pub(crate) fn transfer_paths_to(&self, destination: PathBuf, paths: Vec<PathBuf>, copy: bool) {
-        self.transfer_paths_inner(destination, paths, copy, true);
+    /// Returns `false` if the user cancelled or nothing could be started.
+    pub(crate) fn transfer_paths_to(
+        &self,
+        destination: PathBuf,
+        paths: Vec<PathBuf>,
+        copy: bool,
+    ) -> bool {
+        self.transfer_paths_inner(destination, paths, copy, true)
     }
 
     fn transfer_paths_inner(
@@ -107,16 +114,16 @@ impl BrowserPage {
         paths: Vec<PathBuf>,
         copy: bool,
         explicit: bool,
-    ) {
+    ) -> bool {
         if paths.is_empty() {
-            return;
+            return false;
         }
         if !destination.is_dir() {
             crate::dialogs::show_error(
                 Some(&self.window),
                 &format!("{} is not a folder", destination.display()),
             );
-            return;
+            return false;
         }
 
         let trash = TrashContext::default();
@@ -129,7 +136,7 @@ impl BrowserPage {
                 }
                 Ok(format!("{count} item(s) moved to Trash"))
             });
-            return;
+            return true;
         }
 
         // Between different devices (local disk vs USB drive, PC vs phone)
@@ -149,11 +156,11 @@ impl BrowserPage {
             Ok(transfers) => transfers,
             Err(error) => {
                 crate::dialogs::show_error(Some(&self.window), &error);
-                return;
+                return false;
             }
         };
         if transfers.is_empty() {
-            return;
+            return false;
         }
 
         let conflicts: Vec<PathBuf> = transfers
@@ -163,9 +170,21 @@ impl BrowserPage {
             .collect();
         if !conflicts.is_empty() {
             match crate::dialogs::ask_replace_conflicts(&self.window, &conflicts) {
-                crate::dialogs::ConflictChoice::Cancel => return,
+                crate::dialogs::ConflictChoice::Cancel => return false,
                 crate::dialogs::ConflictChoice::Skip => {
                     transfers.retain(|transfer| !transfer.exists)
+                }
+                crate::dialogs::ConflictChoice::KeepBoth => {
+                    let mut taken: std::collections::HashSet<PathBuf> =
+                        transfers.iter().map(|t| t.target.clone()).collect();
+                    for transfer in transfers.iter_mut().filter(|t| t.exists) {
+                        if let Some(free) =
+                            crate::transfer::keep_both_name(&transfer.target, &taken)
+                        {
+                            taken.insert(free.clone());
+                            transfer.target = free;
+                        }
+                    }
                 }
                 crate::dialogs::ConflictChoice::Replace => {
                     for transfer in &mut transfers {
@@ -175,7 +194,7 @@ impl BrowserPage {
             }
         }
         if transfers.is_empty() {
-            return;
+            return false;
         }
 
         let total_bytes: u64 = transfers
@@ -184,9 +203,27 @@ impl BrowserPage {
             .sum();
         self.spawn_operation_with_progress(
             if copy { "Copying" } else { "Moving" },
-            move |progress, cancel| {
+            move |progress, cancel, ask| {
                 let mut done = 0u64;
                 let mut count = 0usize;
+                let mut skipped = 0usize;
+                let mut skip_all = false;
+                // One answer for a failed item, at any depth.
+                let mut resolve = |path: &std::path::Path, error: &std::io::Error| {
+                    use crate::transfer::Answer;
+                    if skip_all {
+                        return Resolution::Skip;
+                    }
+                    match ask(format!("{}\n\n{error}", path.display())) {
+                        Answer::Retry => Resolution::Retry,
+                        Answer::Skip => Resolution::Skip,
+                        Answer::SkipAll => {
+                            skip_all = true;
+                            Resolution::Skip
+                        }
+                        Answer::Cancel => Resolution::Cancel,
+                    }
+                };
                 for transfer in transfers {
                     let policy = if transfer.replace {
                         ExistingTarget::Replace
@@ -198,41 +235,51 @@ impl BrowserPage {
                         .file_name()
                         .map(|name| name.to_string_lossy().into_owned())
                         .unwrap_or_else(|| transfer.target.to_string_lossy().into_owned());
-                    progress(done, Some(total_bytes), &display);
-                    if copy {
-                        ops::copy_path_with_progress_and_cancel(
+                    loop {
+                        progress(done, Some(total_bytes), &display);
+                        let result = ops::transfer_path(
                             &transfer.source,
                             &transfer.target,
                             policy,
+                            copy,
                             &mut |bytes| {
                                 done += bytes;
                                 progress(done, Some(total_bytes), &display);
                             },
                             Some(cancel),
-                        )
-                        .map_err(|error| error.to_string())?;
-                    } else {
-                        ops::move_path_with_progress_and_cancel(
-                            &transfer.source,
-                            &transfer.target,
-                            policy,
-                            &mut |bytes| {
-                                done += bytes;
-                                progress(done, Some(total_bytes), &display);
+                            &mut resolve,
+                        );
+                        match result {
+                            Ok(missed) => {
+                                count += 1;
+                                skipped += missed;
+                                break;
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                                return Err("Cancelled".to_owned());
+                            }
+                            Err(error) => match resolve(&transfer.source, &error) {
+                                Resolution::Retry => {}
+                                Resolution::Skip => {
+                                    skipped += 1;
+                                    break;
+                                }
+                                Resolution::Cancel => return Err("Cancelled".to_owned()),
                             },
-                            Some(cancel),
-                        )
-                        .map_err(|error| error.to_string())?;
+                        }
                     }
-                    count += 1;
                 }
-                Ok(if copy {
-                    format!("{count} item(s) copied")
-                } else {
-                    format!("{count} item(s) moved")
+                let verb = if copy { "copied" } else { "moved" };
+                Ok(match skipped {
+                    0 => format!("{count} item(s) {verb}"),
+                    _ if copy => format!("{count} item(s) copied, {skipped} skipped"),
+                    _ => format!(
+                        "{count} item(s) moved, {skipped} skipped; originals with skips were kept"
+                    ),
                 })
             },
         );
+        true
     }
 
     pub(crate) fn spawn_operation<F>(&self, label: &str, operation: F)
@@ -282,6 +329,7 @@ impl BrowserPage {
         F: FnOnce(
                 &(dyn Fn(u64, Option<u64>, &str) + Send + Sync),
                 &crate::scheduler::CancellationToken,
+                &dyn Fn(String) -> crate::transfer::Answer,
             ) -> Result<String, String>
             + Send
             + 'static,
@@ -311,6 +359,15 @@ impl BrowserPage {
                         _ => (format!("{name}…"), None),
                     };
                     page.show_transfer(&label, &detail, fraction);
+                    true
+                }
+                crate::transfer::TransferEvent::Problem(message, reply) => {
+                    // Outside the event forwarder: the dialog runs its
+                    // own main loop.
+                    let window = page.window.clone();
+                    glib::idle_add_local_once(move || {
+                        let _ = reply.send(crate::dialogs::ask_failed_item(&window, &message));
+                    });
                     true
                 }
                 crate::transfer::TransferEvent::Done(result) => {
@@ -352,7 +409,17 @@ impl BrowserPage {
                     }
                 }
             };
-            let result = operation(&progress, &token);
+            let ask = {
+                let sender = sender.clone();
+                move |message: String| {
+                    let (reply, answer) = std::sync::mpsc::sync_channel(1);
+                    let _ = sender
+                        .send_blocking(crate::transfer::TransferEvent::Problem(message, reply));
+                    // A closed window drops the sender: stop safely.
+                    answer.recv().unwrap_or(crate::transfer::Answer::Cancel)
+                }
+            };
+            let result = operation(&progress, &token, &ask);
             let _ = sender.send_blocking(crate::transfer::TransferEvent::Done(result));
         });
     }

@@ -34,6 +34,46 @@ pub fn is_exdev(error: &io::Error) -> bool {
     }
 }
 
+/// What to do about one item that could not be copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resolution {
+    Retry,
+    Skip,
+    Cancel,
+}
+
+/// Asked about each item inside a folder that fails.
+pub type OnError<'a> = &'a mut dyn FnMut(&Path, &io::Error) -> Resolution;
+
+/// Copy or move one item, asking `on_error` about failures inside a
+/// folder. Returns how many items were skipped.
+///
+/// Skipping never costs data: an incomplete copy does not replace an
+/// existing item, and a move with skips keeps the original.
+pub fn transfer_path(
+    source: &Path,
+    destination: &Path,
+    policy: ExistingTarget,
+    copy: bool,
+    progress: &mut dyn FnMut(u64),
+    cancel: Option<&crate::scheduler::CancellationToken>,
+    on_error: OnError<'_>,
+) -> io::Result<usize> {
+    let mut job = CopyJob {
+        progress,
+        cancel,
+        durable: false,
+        on_error: Some(on_error),
+        skipped: 0,
+    };
+    if copy {
+        job.copy(source, destination, policy)?;
+    } else {
+        move_with(source, destination, policy, &mut job)?;
+    }
+    Ok(job.skipped)
+}
+
 pub fn copy_path(source: &Path, destination: &Path, policy: ExistingTarget) -> io::Result<()> {
     copy_path_with_progress(source, destination, policy, &mut |_| {})
 }
@@ -50,7 +90,12 @@ pub fn copy_path_with_progress(
 }
 
 /// Like [`copy_path_with_progress`], but aborts with `Interrupted`
-/// when `cancel` is set (checked between chunks).
+/// when `cancel` is set (checked between chunks and entries).
+///
+/// The copy is built under a `*.folnix-partial.N` sibling name and only
+/// takes the destination name once complete, so a failure, cancellation
+/// or crash never leaves a half-written item under the real name, and
+/// never damages an existing one.
 pub fn copy_path_with_progress_and_cancel(
     source: &Path,
     destination: &Path,
@@ -58,36 +103,31 @@ pub fn copy_path_with_progress_and_cancel(
     progress: &mut dyn FnMut(u64),
     cancel: Option<&crate::scheduler::CancellationToken>,
 ) -> io::Result<()> {
-    let source_meta = fs::symlink_metadata(source)?;
-    ensure_not_nested_copy(source, destination, &source_meta)?;
+    let mut job = CopyJob {
+        progress,
+        cancel,
+        durable: false,
+        on_error: None,
+        skipped: 0,
+    };
+    job.copy(source, destination, policy)
+}
 
-    if path_exists(destination)? {
-        match policy {
-            ExistingTarget::Refuse => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "destination exists",
-                ))
-            }
-            ExistingTarget::Replace => {
-                reject_same_entry(source, destination)?;
-                // Copy to a sibling temp first; only rename over the
-                // destination once the copy fully succeeded, so a failed
-                // copy never destroys the existing file.
-                let temp = unique_sibling_path(destination, "folnix-partial")?;
-                let result = (|| {
-                    copy_entry_with_progress(source, &temp, &source_meta, progress, cancel)?;
-                    rename_replace(&temp, destination)
-                })();
-                if result.is_err() {
-                    let _ = remove_path(&temp);
-                }
-                return result;
-            }
+/// Check whether `destination` may be written at all under `policy`.
+fn check_destination(source: &Path, destination: &Path, policy: ExistingTarget) -> io::Result<()> {
+    if !path_exists(destination)? {
+        return Ok(());
+    }
+    match policy {
+        ExistingTarget::Refuse => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "destination exists",
+        )),
+        ExistingTarget::Replace => {
+            reject_same_entry(source, destination)?;
+            reject_replacing_ancestor(source, destination)
         }
     }
-
-    copy_entry_with_progress(source, destination, &source_meta, progress, cancel)
 }
 
 /// Reject when both paths resolve to the same entry. Broken symlinks are
@@ -106,49 +146,90 @@ fn reject_same_entry(source: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Rename `temp` over `destination`, replacing it atomically where the
-/// filesystem permits (same-directory rename). Falls back to
-/// remove-then-rename only if the atomic rename is refused because the
-/// destination is a non-empty directory.
-fn rename_replace(temp: &Path, destination: &Path) -> io::Result<()> {
-    match fs::rename(temp, destination) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            // rename(2) replaces files atomically, but refuses to replace a
-            // non-empty directory with a file (and vice versa). Only in that
-            // specific case is remove-then-rename acceptable.
-            let dest_meta = fs::symlink_metadata(destination);
-            let temp_meta = fs::symlink_metadata(temp);
-            let dest_is_dir = dest_meta
-                .as_ref()
-                .map(|m| m.is_dir() && !m.file_type().is_symlink())
-                .unwrap_or(false);
-            let temp_is_dir = temp_meta
-                .as_ref()
-                .map(|m| m.is_dir() && !m.file_type().is_symlink())
-                .unwrap_or(false);
-            if dest_is_dir && temp_is_dir {
-                // Directory over a non-empty directory: the temp copy is
-                // complete, so removing the old tree and renaming the new
-                // one in is the only way to swap them.
-                remove_path(destination)?;
-                return match fs::rename(temp, destination) {
-                    Ok(()) => Ok(()),
-                    Err(retry_error) => Err(retry_error),
-                };
-            }
-            if dest_is_dir == temp_is_dir {
-                // Same kind (files): rename should have worked; surface
-                // the error rather than deleting the destination blindly.
-                return Err(error);
-            }
-            remove_path(destination)?;
-            match fs::rename(temp, destination) {
-                Ok(()) => Ok(()),
-                Err(retry_error) => Err(retry_error),
-            }
+/// Replacing a folder that contains the source would delete the source
+/// and its siblings along with it.
+fn reject_replacing_ancestor(source: &Path, destination: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(destination)?.is_dir() {
+        let parent = source.parent().unwrap_or(Path::new("."));
+        if fs::canonicalize(parent)?.starts_with(fs::canonicalize(destination)?) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cannot replace a folder with an item from inside it",
+            ));
         }
     }
+    Ok(())
+}
+
+/// Rename without overwriting, atomically where the filesystem supports
+/// `RENAME_NOREPLACE` (some FUSE and network filesystems do not).
+pub(crate) fn rename_noreplace(source: &Path, destination: &Path) -> io::Result<()> {
+    use rustix::{fs::RenameFlags, io::Errno};
+    match rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        source,
+        rustix::fs::CWD,
+        destination,
+        RenameFlags::NOREPLACE,
+    ) {
+        Ok(()) => Ok(()),
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
+            if path_exists(destination)? {
+                return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+            }
+            fs::rename(source, destination)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Put `new` at `destination`, replacing what is there. The old item is
+/// only removed once the new one is in place; if that is impossible the
+/// old item stays where it was.
+///
+/// The outer error means nothing was replaced. The inner one means the
+/// new item is in place but the old one could not be fully removed.
+fn swap_into_place(new: &Path, destination: &Path) -> io::Result<io::Result<()>> {
+    use rustix::fs::RenameFlags;
+    if !path_exists(destination)? {
+        return rename_noreplace(new, destination).map(Ok);
+    }
+    // Atomic: afterwards `new` names the old item.
+    if rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        new,
+        rustix::fs::CWD,
+        destination,
+        RenameFlags::EXCHANGE,
+    )
+    .is_ok()
+    {
+        return Ok(remove_replaced(new));
+    }
+    let aside = unique_sibling_path(destination, "folnix-replaced")?;
+    rename_noreplace(destination, &aside)?;
+    if let Err(error) = rename_noreplace(new, destination) {
+        rename_noreplace(&aside, destination).map_err(|restore| {
+            io::Error::new(
+                restore.kind(),
+                format!("{error}; the original item is kept at {}", aside.display()),
+            )
+        })?;
+        return Err(error);
+    }
+    Ok(remove_replaced(&aside))
+}
+
+fn remove_replaced(old: &Path) -> io::Result<()> {
+    remove_path(old).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "replaced, but the old item could not be removed and is left at {}: {error}",
+                old.display()
+            ),
+        )
+    })
 }
 
 /// Effective uid from /proc/self ownership (no FFI/unsafe), or None when
@@ -220,77 +301,182 @@ pub(crate) fn apply_metadata_times(path: &Path, metadata: &fs::Metadata) {
     }
 }
 
-fn copy_entry_with_progress(
-    source: &Path,
-    destination: &Path,
-    metadata: &fs::Metadata,
-    progress: &mut dyn FnMut(u64),
-    cancel: Option<&crate::scheduler::CancellationToken>,
-) -> io::Result<()> {
-    let file_type = metadata.file_type();
+struct CopyJob<'a> {
+    progress: &'a mut dyn FnMut(u64),
+    cancel: Option<&'a crate::scheduler::CancellationToken>,
+    /// Flush to disk before reporting success; set when the source will
+    /// be deleted afterwards.
+    durable: bool,
+    on_error: Option<OnError<'a>>,
+    skipped: usize,
+}
 
-    if file_type.is_symlink() {
-        let target = fs::read_link(source)?;
-        create_symlink(&target, destination)
-    } else if file_type.is_dir() {
-        fs::create_dir(destination)?;
-        for child in fs::read_dir(source)? {
-            let child = child?;
-            let child_destination = destination.join(child.file_name());
-            let child_meta = fs::symlink_metadata(child.path())?;
-            copy_entry_with_progress(
-                &child.path(),
-                &child_destination,
-                &child_meta,
-                progress,
-                cancel,
-            )?;
+impl CopyJob<'_> {
+    fn copy(
+        &mut self,
+        source: &Path,
+        destination: &Path,
+        policy: ExistingTarget,
+    ) -> io::Result<()> {
+        let metadata = fs::symlink_metadata(source)?;
+        ensure_not_nested_copy(source, destination, &metadata)?;
+        check_destination(source, destination, policy)?;
+
+        let temp = unique_sibling_path(destination, "folnix-partial")?;
+        let skipped_before = self.skipped;
+        let committed = self
+            .entry(source, &temp, &metadata)
+            .and_then(|()| {
+                if self.skipped > skipped_before
+                    && policy == ExistingTarget::Replace
+                    && path_exists(destination)?
+                {
+                    return Err(io::Error::other(
+                        "some items could not be copied, so the existing item was kept",
+                    ));
+                }
+                Ok(())
+            })
+            .and_then(|()| match policy {
+                ExistingTarget::Refuse => rename_noreplace(&temp, destination).map(Ok),
+                ExistingTarget::Replace => swap_into_place(&temp, destination),
+            });
+        // Only an uncommitted partial copy of our own is removed here.
+        let old_item = committed.inspect_err(|_| {
+            let _ = remove_path(&temp);
+        })?;
+        if self.durable {
+            sync_parent(destination)?;
         }
-        fs::set_permissions(destination, sanitized_permissions(metadata))?;
-        apply_metadata_times(destination, metadata);
+        old_item
+    }
+
+    fn check_cancelled(&self) -> io::Result<()> {
+        if self.cancel.is_some_and(|token| token.is_cancelled()) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "copy cancelled"));
+        }
         Ok(())
-    } else if file_type.is_file() {
-        copy_file_counted(source, destination, progress, cancel)?;
-        fs::set_permissions(destination, sanitized_permissions(metadata))?;
+    }
+
+    fn entry(
+        &mut self,
+        source: &Path,
+        destination: &Path,
+        metadata: &fs::Metadata,
+    ) -> io::Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        self.check_cancelled()?;
+        let file_type = metadata.file_type();
+
+        if file_type.is_symlink() {
+            let target = fs::read_link(source)?;
+            create_symlink(&target, destination)
+        } else if file_type.is_dir() {
+            // Private until the real mode is applied.
+            fs::DirBuilder::new().mode(0o700).create(destination)?;
+            for child in fs::read_dir(source)? {
+                let child = child?;
+                self.child(&child.path(), &destination.join(child.file_name()))?;
+            }
+            apply_metadata_times(destination, metadata);
+            if self.durable {
+                fs::File::open(destination)?.sync_all()?;
+            }
+            fs::set_permissions(destination, sanitized_permissions(metadata))
+        } else if file_type.is_file() {
+            self.file(source, destination, metadata)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "unsupported filesystem entry type",
+            ))
+        }
+    }
+
+    /// Copy one item of a folder, letting `on_error` retry or skip it.
+    fn child(&mut self, source: &Path, destination: &Path) -> io::Result<()> {
+        loop {
+            let result = fs::symlink_metadata(source)
+                .and_then(|metadata| self.entry(source, destination, &metadata));
+            let Err(error) = result else {
+                return Ok(());
+            };
+            if error.kind() == io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+            let Some(on_error) = self.on_error.as_mut() else {
+                return Err(error);
+            };
+            let resolution = on_error(source, &error);
+            // Drop the partial item inside our own staging folder.
+            if path_exists(destination)? {
+                remove_path(destination)?;
+            }
+            match resolution {
+                Resolution::Retry => {}
+                Resolution::Skip => {
+                    self.skipped += 1;
+                    return Ok(());
+                }
+                Resolution::Cancel => {
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
+                }
+            }
+        }
+    }
+
+    /// `fs::copy` with byte-count reporting for transfer progress.
+    fn file(
+        &mut self,
+        source: &Path,
+        destination: &Path,
+        metadata: &fs::Metadata,
+    ) -> io::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        // The source may have been swapped since it was inspected: do not
+        // follow a new symlink, and do not block on a new FIFO.
+        let mut reader = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(source)?;
+        if !reader.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "source changed while it was being copied",
+            ));
+        }
+        // create_new: never follow a symlink or truncate an existing file.
+        // Mode 0600 keeps private data private while it is being written.
+        let mut writer = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(destination)?;
+        let mut buffer = vec![0u8; 128 * 1024];
+        loop {
+            self.check_cancelled()?;
+            let read = reader.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            writer.write_all(&buffer[..read])?;
+            (self.progress)(read as u64);
+        }
+        if self.durable {
+            writer.sync_all()?;
+        }
+        drop(writer);
         apply_metadata_times(destination, metadata);
-        Ok(())
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "unsupported filesystem entry type",
-        ))
+        fs::set_permissions(destination, sanitized_permissions(metadata))
     }
 }
 
-/// `fs::copy` with byte-count reporting for transfer progress.
-fn copy_file_counted(
-    source: &Path,
-    destination: &Path,
-    progress: &mut dyn FnMut(u64),
-    cancel: Option<&crate::scheduler::CancellationToken>,
-) -> io::Result<()> {
-    let mut reader = fs::File::open(source)?;
-    // create_new: never follow a symlink planted at the destination, and
-    // never truncate an existing file in the Refuse path.
-    let mut writer = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)?;
-    let mut buffer = vec![0u8; 128 * 1024];
-    loop {
-        if cancel.is_some_and(|token| token.is_cancelled()) {
-            drop(writer);
-            let _ = fs::remove_file(destination);
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "copy cancelled"));
-        }
-        let read = reader.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        writer.write_all(&buffer[..read])?;
-        progress(read as u64);
-    }
-    Ok(())
+fn sync_parent(path: &Path) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::File::open(parent)?.sync_all()
 }
 
 /// Total file bytes under `root` (symlinks contribute 0), for reporting a
@@ -385,7 +571,8 @@ pub fn move_path_with_progress(
 }
 
 /// Like [`move_path_with_progress`], but the copy fallback (cross-device)
-/// honours `cancel`.
+/// honours `cancel`. The source is only deleted after the copy is
+/// complete and flushed to disk.
 pub fn move_path_with_progress_and_cancel(
     source: &Path,
     destination: &Path,
@@ -393,68 +580,101 @@ pub fn move_path_with_progress_and_cancel(
     progress: &mut dyn FnMut(u64),
     cancel: Option<&crate::scheduler::CancellationToken>,
 ) -> io::Result<()> {
-    if path_exists(destination)? {
-        match policy {
-            ExistingTarget::Refuse => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "destination exists",
-                ))
-            }
-            ExistingTarget::Replace => {
-                reject_same_entry(source, destination)?;
-                // Do not delete first: rename(2) atomically replaces an
-                // existing file on the same filesystem. Directory targets
-                // are handled by rename_replace after the copy fallback.
-            }
-        }
-    }
-    match fs::rename(source, destination) {
-        Ok(()) => {
-            let bytes = tree_bytes(destination);
-            if bytes > 0 {
-                progress(bytes);
-            }
-            Ok(())
-        }
-        Err(error) if is_exdev(&error) => {
-            copy_path_with_progress_and_cancel(
-                source,
-                destination,
-                ExistingTarget::Replace,
-                progress,
-                cancel,
-            )?;
-            remove_path(source)
-        }
-        Err(error) => {
-            // rename onto an existing empty directory (or a directory with
-            // a file source) is refused by the OS; fall back to the atomic
-            // temp-copy replace so the destination survives failures.
-            if path_exists(destination)? {
-                copy_path_with_progress_and_cancel(
-                    source,
-                    destination,
-                    ExistingTarget::Replace,
-                    progress,
-                    cancel,
-                )?;
-                remove_path(source)
-            } else {
-                Err(error)
-            }
-        }
-    }
+    let mut job = CopyJob {
+        progress,
+        cancel,
+        durable: false,
+        on_error: None,
+        skipped: 0,
+    };
+    move_with(source, destination, policy, &mut job)
 }
 
-pub fn rename_path(source: &Path, destination: &Path) -> io::Result<()> {
-    if path_exists(destination)? {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "destination exists",
-        ));
+fn move_with(
+    source: &Path,
+    destination: &Path,
+    policy: ExistingTarget,
+    job: &mut CopyJob<'_>,
+) -> io::Result<()> {
+    check_destination(source, destination, policy)?;
+    let renamed = match policy {
+        ExistingTarget::Refuse => rename_noreplace(source, destination),
+        ExistingTarget::Replace => fs::rename(source, destination),
+    };
+    let Err(error) = renamed else {
+        let bytes = tree_bytes(destination);
+        if bytes > 0 {
+            (job.progress)(bytes);
+        }
+        return Ok(());
+    };
+    if is_exdev(&error) {
+        return copy_then_remove_with(source, destination, policy, job);
     }
-    fs::rename(source, destination)
+    // rename(2) will not replace a non-empty folder, or swap a file and a
+    // folder. Anything else (permissions, read-only) is a real failure.
+    let wrong_kind = matches!(
+        error.kind(),
+        io::ErrorKind::DirectoryNotEmpty
+            | io::ErrorKind::AlreadyExists
+            | io::ErrorKind::IsADirectory
+            | io::ErrorKind::NotADirectory
+    );
+    if policy == ExistingTarget::Replace && wrong_kind && path_exists(destination)? {
+        return swap_into_place(source, destination)?;
+    }
+    Err(error)
+}
+
+/// Move across filesystems: the source is deleted only after a complete
+/// copy has been flushed to disk and given its final name.
+pub(crate) fn copy_then_remove(
+    source: &Path,
+    destination: &Path,
+    policy: ExistingTarget,
+    progress: &mut dyn FnMut(u64),
+    cancel: Option<&crate::scheduler::CancellationToken>,
+) -> io::Result<()> {
+    let mut job = CopyJob {
+        progress,
+        cancel,
+        durable: false,
+        on_error: None,
+        skipped: 0,
+    };
+    copy_then_remove_with(source, destination, policy, &mut job)
+}
+
+fn copy_then_remove_with(
+    source: &Path,
+    destination: &Path,
+    policy: ExistingTarget,
+    job: &mut CopyJob<'_>,
+) -> io::Result<()> {
+    job.durable = true;
+    job.copy(source, destination, policy)?;
+    // Something was skipped: the original is the only complete copy.
+    if job.skipped > 0 {
+        return Ok(());
+    }
+    remove_path(source).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("copied, but the original could not be removed: {error}"),
+        )
+    })
+}
+
+/// Rename in place. Never overwrites, even if the name appears between
+/// the user choosing it and the rename.
+pub fn rename_path(source: &Path, destination: &Path) -> io::Result<()> {
+    rename_noreplace(source, destination).map_err(|error| {
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            io::Error::new(error.kind(), "destination exists")
+        } else {
+            error
+        }
+    })
 }
 
 /// Make a directory owner-writable (0700) via a file descriptor, so
@@ -567,8 +787,11 @@ pub fn unique_sibling_path(path: &Path, suffix: &str) -> io::Result<PathBuf> {
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no filename"))?;
     for index in 1..=10_000u32 {
-        let mut candidate_name = name.to_os_string();
-        candidate_name.push(format!(".{suffix}.{index}"));
+        // Leave room for the suffix within the 255-byte name limit.
+        let bytes = name.as_encoded_bytes();
+        let kept = &bytes[..bytes.len().min(200)];
+        let mut candidate_name = std::os::unix::ffi::OsStringExt::from_vec(kept.to_vec());
+        std::ffi::OsString::push(&mut candidate_name, format!(".{suffix}.{index}"));
         let candidate = parent.join(candidate_name);
         if !path_exists(&candidate)? {
             return Ok(candidate);
@@ -873,5 +1096,171 @@ mod tests {
         remove_path(&tree).unwrap();
         assert!(!tree.exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_copy_leaves_nothing_and_keeps_the_target() {
+        let dir = temp_dir();
+        let source = dir.join("tree");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("a"), b"new").unwrap();
+        // A socket cannot be copied, so the copy fails part-way.
+        let _socket = std::os::unix::net::UnixListener::bind(source.join("sock")).unwrap();
+        let target = dir.join("target");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("keep"), b"old").unwrap();
+
+        assert!(copy_path(&source, &target, ExistingTarget::Replace).is_err());
+        assert_eq!(fs::read(target.join("keep")).unwrap(), b"old");
+        assert!(copy_path(&source, &dir.join("fresh"), ExistingTarget::Refuse).is_err());
+        assert!(!dir.join("fresh").exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "no partial left");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replacing_folders_swaps_without_leftovers() {
+        let dir = temp_dir();
+        let (source, target) = (dir.join("src"), dir.join("dst"));
+        for (path, text) in [(&source, "new"), (&target, "old")] {
+            fs::create_dir(path).unwrap();
+            fs::write(path.join(text), text).unwrap();
+        }
+        move_path(&source, &target, ExistingTarget::Replace).unwrap();
+        assert_eq!(fs::read(target.join("new")).unwrap(), b"new");
+        assert!(!target.join("old").exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_to_replace_a_folder_containing_the_source() {
+        let dir = temp_dir();
+        let outer = dir.join("x");
+        fs::create_dir_all(outer.join("x")).unwrap();
+        fs::write(outer.join("sibling"), b"keep").unwrap();
+        for result in [
+            move_path(&outer.join("x"), &outer, ExistingTarget::Replace),
+            copy_path(&outer.join("x"), &outer, ExistingTarget::Replace),
+        ] {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        }
+        assert!(outer.join("sibling").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rename_never_overwrites_and_long_names_copy() {
+        let dir = temp_dir();
+        let long = dir.join("n".repeat(250));
+        fs::write(&long, b"long").unwrap();
+        fs::write(dir.join("other"), b"other").unwrap();
+        assert!(rename_path(&long, &dir.join("other")).is_err());
+        assert_eq!(fs::read(dir.join("other")).unwrap(), b"other");
+        let copy = dir.join("m".repeat(250));
+        copy_path(&long, &copy, ExistingTarget::Refuse).unwrap();
+        assert_eq!(fs::read(copy).unwrap(), b"long");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn moves_across_filesystems_keep_content_and_mode() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = temp_dir();
+        let other = PathBuf::from("/dev/shm").join(format!("folnix-x-{}", std::process::id()));
+        // Skip where there is no second filesystem to test against.
+        if fs::create_dir(&other).is_err()
+            || fs::metadata(&other).unwrap().dev() == fs::metadata(&dir).unwrap().dev()
+        {
+            let _ = fs::remove_dir(&other);
+            fs::remove_dir_all(dir).unwrap();
+            return;
+        }
+        let source = dir.join("tree");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("secret"), b"data").unwrap();
+        fs::set_permissions(source.join("secret"), fs::Permissions::from_mode(0o600)).unwrap();
+        let target = other.join("tree");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("old"), b"old").unwrap();
+
+        move_path(&source, &target, ExistingTarget::Replace).unwrap();
+
+        assert!(!source.exists());
+        assert_eq!(fs::read(target.join("secret")).unwrap(), b"data");
+        let mode = fs::metadata(target.join("secret"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 1, "no leftovers");
+        fs::remove_dir_all(other).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn skipping_keeps_the_original_and_never_replaces() {
+        let dir = temp_dir();
+        let source = dir.join("tree");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("good"), b"good").unwrap();
+        // A socket cannot be copied.
+        let _socket = std::os::unix::net::UnixListener::bind(source.join("sock")).unwrap();
+        let mut asked = 0;
+        let mut answer = |_: &Path, _: &io::Error| {
+            asked += 1;
+            if asked == 1 {
+                Resolution::Retry
+            } else {
+                Resolution::Skip
+            }
+        };
+        let fresh = dir.join("fresh");
+        let skipped = transfer_path(
+            &source,
+            &fresh,
+            ExistingTarget::Refuse,
+            true,
+            &mut |_| {},
+            None,
+            &mut answer,
+        )
+        .unwrap();
+        assert_eq!((skipped, asked), (1, 2));
+        assert_eq!(fs::read(fresh.join("good")).unwrap(), b"good");
+        assert!(!fresh.join("sock").exists());
+
+        let existing = dir.join("existing");
+        fs::create_dir(&existing).unwrap();
+        fs::write(existing.join("keep"), b"old").unwrap();
+        let mut skip = |_: &Path, _: &io::Error| Resolution::Skip;
+        assert!(transfer_path(
+            &source,
+            &existing,
+            ExistingTarget::Replace,
+            true,
+            &mut |_| {},
+            None,
+            &mut skip,
+        )
+        .is_err());
+        assert_eq!(fs::read(existing.join("keep")).unwrap(), b"old");
+        assert!(source.join("good").exists());
+
+        let mut cancel = |_: &Path, _: &io::Error| Resolution::Cancel;
+        let error = transfer_path(
+            &source,
+            &dir.join("cancelled"),
+            ExistingTarget::Refuse,
+            true,
+            &mut |_| {},
+            None,
+            &mut cancel,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(!dir.join("cancelled").exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3, "no partial left");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

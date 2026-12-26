@@ -132,61 +132,12 @@ impl MainWindow {
             return;
         }
 
-        let paths = clipboard.paths;
+        // The same planning and conflict prompt as drag-and-drop: nothing
+        // is replaced without asking.
         let cut = clipboard.cut;
-        if cut {
+        if page.transfer_paths_to(destination, clipboard.paths, !cut) && cut {
             self.state.clipboard.borrow_mut().paths.clear();
         }
-        let total_bytes: u64 = paths
-            .iter()
-            .filter(|source| source.parent() != Some(destination.as_path()))
-            .map(|source| crate::format::transfer_source_bytes(source))
-            .sum();
-        page.spawn_operation_with_progress(
-            if cut { "Moving" } else { "Copying" },
-            move |progress, cancel| {
-                let mut done = 0u64;
-                let mut copied = 0usize;
-                for source in paths {
-                    if source.parent() == Some(destination.as_path()) {
-                        continue;
-                    }
-                    let name = source
-                        .file_name()
-                        .ok_or_else(|| format!("{} has no file name", source.display()))?;
-                    let display = name.to_string_lossy().into_owned();
-                    progress(done, Some(total_bytes), &display);
-                    let candidate = destination.join(name);
-                    if cut {
-                        ops::move_path_with_progress_and_cancel(
-                            &source,
-                            &candidate,
-                            ExistingTarget::Replace,
-                            &mut |bytes| {
-                                done += bytes;
-                                progress(done, Some(total_bytes), &display);
-                            },
-                            Some(cancel),
-                        )
-                        .map_err(|error| error.to_string())?;
-                    } else {
-                        ops::copy_path_with_progress_and_cancel(
-                            &source,
-                            &candidate,
-                            ExistingTarget::Replace,
-                            &mut |bytes| {
-                                done += bytes;
-                                progress(done, Some(total_bytes), &display);
-                            },
-                            Some(cancel),
-                        )
-                        .map_err(|error| error.to_string())?;
-                    }
-                    copied += 1;
-                }
-                Ok(format!("{} item(s) pasted", copied))
-            },
-        );
     }
 
     pub(super) fn delete_selection(&self, permanent: bool) {

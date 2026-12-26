@@ -12,6 +12,8 @@ pub enum ConflictChoice {
     Replace,
     Skip,
     Cancel,
+    /// Keep the existing item and give the new one another name.
+    KeepBoth,
 }
 
 pub fn show_error(parent: Option<&ApplicationWindow>, message: &str) {
@@ -62,6 +64,9 @@ pub fn ask_replace_conflicts(parent: &ApplicationWindow, conflicts: &[PathBuf]) 
     if count > 1 {
         message.push_str("\n\nReplace them?");
     }
+    if conflicts.iter().any(|path| path.is_dir()) {
+        message.push_str("\n\nReplacing a folder deletes everything that is in it now.");
+    }
 
     let dialog = MessageDialog::new(
         Some(parent),
@@ -73,6 +78,7 @@ pub fn ask_replace_conflicts(parent: &ApplicationWindow, conflicts: &[PathBuf]) 
     dialog.set_title("Replace existing items?");
     dialog.add_button("Cancel", ResponseType::Cancel);
     dialog.add_button("Skip", ResponseType::No);
+    dialog.add_button("Keep Both", ResponseType::Apply);
     dialog.add_button("Replace", ResponseType::Yes);
     // Default to the non-destructive choice.
     dialog.set_default_response(ResponseType::Cancel);
@@ -81,6 +87,7 @@ pub fn ask_replace_conflicts(parent: &ApplicationWindow, conflicts: &[PathBuf]) 
     match response {
         ResponseType::Yes => ConflictChoice::Replace,
         ResponseType::No => ConflictChoice::Skip,
+        ResponseType::Apply => ConflictChoice::KeepBoth,
         _ => ConflictChoice::Cancel,
     }
 }
@@ -188,6 +195,32 @@ pub fn show_credits(parent: &ApplicationWindow) {
     dialog.set_default_size(260, -1);
     dialog.connect_response(|dialog, _| dialog.close());
     dialog.show_all();
+}
+
+/// An item failed during a copy or move: what now?
+pub fn ask_failed_item(parent: &ApplicationWindow, message: &str) -> crate::transfer::Answer {
+    use crate::transfer::Answer;
+    let dialog = MessageDialog::new(
+        Some(parent),
+        DialogFlags::MODAL,
+        MessageType::Warning,
+        gtk::ButtonsType::None,
+        message,
+    );
+    dialog.set_title("Could not copy an item");
+    dialog.add_button("Cancel", ResponseType::Cancel);
+    dialog.add_button("Skip All", ResponseType::No);
+    dialog.add_button("Skip", ResponseType::Reject);
+    dialog.add_button("Retry", ResponseType::Yes);
+    dialog.set_default_response(ResponseType::Yes);
+    let response = dialog.run();
+    dialog.close();
+    match response {
+        ResponseType::Yes => Answer::Retry,
+        ResponseType::Reject => Answer::Skip,
+        ResponseType::No => Answer::SkipAll,
+        _ => Answer::Cancel,
+    }
 }
 
 pub fn show_about(parent: &ApplicationWindow) {

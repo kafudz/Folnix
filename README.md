@@ -80,6 +80,25 @@ The window has no title bar. Move and resize it with your window
 manager (or drag the toolbar row). Set `FOLNIX_WM_DECORATIONS=1` to get
 the window manager's normal frame.
 
+## File safety
+
+- A copy is built under a `*.folnix-partial.N` name and takes the real
+  name only when complete. A failed or cancelled copy leaves nothing
+  behind and never damages an existing item. If Folnix or the computer
+  stops mid-copy, the partial item keeps that name; it is safe to delete
+  while the original still exists.
+- Replacing swaps the new item in first and removes the old one after.
+- A move to another drive deletes the source only after the copy is
+  flushed to disk.
+- Paste and drag-and-drop ask before replacing: Cancel, Skip, Keep Both
+  or Replace. Replacing a folder deletes its current contents (there is
+  no merge yet).
+
+When an item cannot be copied or moved, Folnix names it and the reason
+and offers Retry, Skip, Skip All or Cancel. A move with skipped items
+keeps the originals, and an incomplete copy never replaces an existing
+folder. Delete and Trash do not offer these choices yet.
+
 ## Look and feel
 
 Items get a rounded card when the pointer is over them, and the folder a
