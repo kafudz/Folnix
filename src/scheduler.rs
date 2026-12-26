@@ -31,6 +31,11 @@ impl CancellationToken {
         self.cancelled.load(Ordering::Relaxed)
     }
 
+    /// Whether both are clones of one token.
+    pub fn same_as(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.cancelled, &other.cancelled)
+    }
+
     pub fn reset(&self) {
         self.cancelled.store(false, Ordering::Relaxed);
     }

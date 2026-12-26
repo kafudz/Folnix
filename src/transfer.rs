@@ -10,6 +10,8 @@ use std::{
 /// final result.
 #[derive(Debug)]
 pub enum TransferEvent {
+    /// The operation reached the front of the queue.
+    Started,
     Progress(u64, Option<u64>, String),
     Done(Result<String, String>),
     /// The worker is blocked until the answer arrives.

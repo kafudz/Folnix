@@ -87,6 +87,8 @@ pub struct BrowserPage {
     pub(super) transfer_bar: gtk::ProgressBar,
     pub(super) transfer_card: GtkBox,
     pub(super) transfer_cancel: Rc<RefCell<Option<crate::scheduler::CancellationToken>>>,
+    /// Transfers from this page still waiting in the queue, with labels.
+    pub(super) transfer_waiting: Rc<RefCell<Vec<(crate::scheduler::CancellationToken, String)>>>,
     pub(super) transfer_title: Label,
     pub(super) transfer_detail: Label,
     pub(super) empty_box: GtkBox,
@@ -276,6 +278,7 @@ impl BrowserPage {
             transfer_bar,
             transfer_card,
             transfer_cancel: Rc::new(RefCell::new(None)),
+            transfer_waiting: Rc::default(),
             transfer_title,
             transfer_detail,
             empty_box,

@@ -88,6 +88,7 @@ mod launch;
 mod main_window;
 mod pane;
 mod preferences;
+mod queue;
 mod sidebar;
 mod state;
 mod tabs;

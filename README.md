@@ -99,6 +99,12 @@ and offers Retry, Skip, Skip All or Cancel. A move with skipped items
 keeps the originals, and an incomplete copy never replaces an existing
 folder. Delete and Trash do not offer these choices yet.
 
+File operations (copy, move, delete, Trash, restore, compress and
+extract) run one at a time in the order you start them, so two of them
+never work on the same files at once. Waiting transfers can be
+cancelled. Closing the window lets the queue finish in the background;
+Quit asks first, then stops it cleanly. There is no pause and resume.
+
 ## Look and feel
 
 Items get a rounded card when the pointer is over them, and the folder a

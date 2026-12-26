@@ -1,6 +1,7 @@
 //! Main window construction and signal wiring.
 
 use super::*;
+use crate::ui::queue;
 
 impl MainWindow {
     pub(crate) fn new(state: AppState) -> Self {
@@ -755,6 +756,31 @@ impl MainWindow {
         self.apply_config_visibility();
     }
 
+    /// Quit, asking first if file operations are still queued. Stopping
+    /// them waits for the current one to clean up.
+    fn request_quit(&self) {
+        if queue::pending() == 0 {
+            self.state.app.quit();
+            return;
+        }
+        if !crate::dialogs::confirm_dialog(
+            &self.window,
+            "File operations are still running. Stop them and quit?\n\n\
+             Finished items stay; unfinished copies are removed.",
+        ) {
+            return;
+        }
+        queue::cancel_all();
+        let app = self.state.app.clone();
+        glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+            if queue::pending() > 0 {
+                return glib::ControlFlow::Continue;
+            }
+            app.quit();
+            glib::ControlFlow::Break
+        });
+    }
+
     pub(crate) fn show_main_menu(&self, button: &Button) {
         let menu = gtk::Menu::new();
         let page = self.active_page();
@@ -829,7 +855,7 @@ impl MainWindow {
 
         let quit = menu_item("Quit", "Ctrl+Q");
         let this = self.clone();
-        quit.connect_activate(move |_| this.state.app.quit());
+        quit.connect_activate(move |_| this.request_quit());
         menu.append(&quit);
 
         menu.show_all();
@@ -921,7 +947,7 @@ impl MainWindow {
             return glib::Propagation::Stop;
         }
         if control && key == keyname::q {
-            self.state.app.quit();
+            self.request_quit();
             return glib::Propagation::Stop;
         }
         // Toggle the side pane (and with it the toolbar, which

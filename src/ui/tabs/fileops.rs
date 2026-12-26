@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::ops::Resolution;
+use crate::ui::queue;
 
 impl BrowserPage {
     /// Compress the current selection into a new archive in the current folder.
@@ -288,8 +289,17 @@ impl BrowserPage {
     {
         self.set_status(label);
         let page = self.clone();
+        let label = label.to_owned();
+        // Keeps Folnix running if the window closes before this is done.
+        let hold = self.state.app.hold();
         let (sender, receiver) = async_channel::unbounded();
-        spawn_forwarder(receiver, move |result: Result<String, String>| {
+        let status = label.clone();
+        spawn_forwarder(receiver, move |event: Option<Result<String, String>>| {
+            let _keep = &hold;
+            let Some(result) = event else {
+                page.set_status(&status);
+                return true;
+            };
             match result {
                 Ok(message) => {
                     page.set_status(&message);
@@ -307,20 +317,62 @@ impl BrowserPage {
             }
             false
         });
-        thread::spawn(move || {
-            let _ = sender.send_blocking(operation());
+        let token = crate::scheduler::CancellationToken::new();
+        let cancelled = token.clone();
+        let waiting = queue::submit(token, move || {
+            // Quitting cancels what has not started yet.
+            let result = if cancelled.is_cancelled() {
+                Err("Cancelled".to_owned())
+            } else {
+                let _ = sender.send_blocking(None);
+                operation()
+            };
+            let _ = sender.send_blocking(Some(result));
         });
+        if waiting {
+            self.set_status(&format!("Queued: {label}"));
+        }
     }
 
     /// Like [`Self::spawn_operation`], but the worker reports byte progress
     /// (cumulative done bytes + current item name) so the status bar can
     /// show a live transfer percentage. Reports are throttled to at most
     /// one per MiB (plus one per item change).
-    /// Cancel the running transfer (copy/extract) for this page, if any.
+    /// The Cancel button: stop this page's running transfer, else drop
+    /// its next waiting one.
     pub(crate) fn cancel_transfer(&self) {
         if let Some(token) = self.transfer_cancel.borrow().clone() {
             token.cancel();
             self.set_status("Cancelling…");
+            return;
+        }
+        let waiting = self
+            .transfer_waiting
+            .borrow()
+            .iter()
+            .find(|(token, _)| !token.is_cancelled())
+            .map(|(token, _)| token.clone());
+        if let Some(token) = waiting {
+            token.cancel();
+            self.set_status("Cancelled");
+            self.show_waiting();
+        }
+    }
+
+    /// Show the card for the next waiting transfer, or hide it.
+    fn show_waiting(&self) {
+        if self.transfer_cancel.borrow().is_some() {
+            return;
+        }
+        let next = self
+            .transfer_waiting
+            .borrow()
+            .iter()
+            .find(|(token, _)| !token.is_cancelled())
+            .map(|(_, label)| label.clone());
+        match next {
+            Some(label) => self.show_transfer(&label, "Waiting for another operation…", Some(0.0)),
+            None => self.hide_transfer(),
         }
     }
 
@@ -334,15 +386,25 @@ impl BrowserPage {
             + Send
             + 'static,
     {
-        self.show_transfer(label, "", Some(0.0));
         let token = crate::scheduler::CancellationToken::new();
-        *self.transfer_cancel.borrow_mut() = Some(token.clone());
+        let hold = self.state.app.hold();
         let page = self.clone();
         let label = label.to_owned();
+        let waiting_label = label.clone();
         let (sender, receiver) = async_channel::unbounded();
+        let job = token.clone();
         spawn_forwarder(
             receiver,
             move |event: crate::transfer::TransferEvent| match event {
+                crate::transfer::TransferEvent::Started => {
+                    let _keep = &hold;
+                    page.transfer_waiting
+                        .borrow_mut()
+                        .retain(|(waiting, _)| !waiting.same_as(&job));
+                    *page.transfer_cancel.borrow_mut() = Some(job.clone());
+                    page.show_transfer(&label, "", Some(0.0));
+                    true
+                }
                 crate::transfer::TransferEvent::Progress(done, total, name) => {
                     let (detail, fraction) = match total {
                         Some(total) if total > 0 => {
@@ -366,13 +428,35 @@ impl BrowserPage {
                     // own main loop.
                     let window = page.window.clone();
                     glib::idle_add_local_once(move || {
-                        let _ = reply.send(crate::dialogs::ask_failed_item(&window, &message));
+                        // With the window closed there is nobody to ask.
+                        let answer = if window.is_visible() {
+                            crate::dialogs::ask_failed_item(&window, &message)
+                        } else {
+                            crate::transfer::Answer::Cancel
+                        };
+                        let _ = reply.send(answer);
                     });
                     true
                 }
                 crate::transfer::TransferEvent::Done(result) => {
-                    page.transfer_cancel.borrow_mut().take();
-                    page.hide_transfer();
+                    // A transfer cancelled while waiting never started.
+                    page.transfer_waiting
+                        .borrow_mut()
+                        .retain(|(waiting, _)| !waiting.same_as(&job));
+                    if page
+                        .transfer_cancel
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|running| running.same_as(&job))
+                    {
+                        page.transfer_cancel.borrow_mut().take();
+                    }
+                    page.show_waiting();
+                    let result = match result {
+                        // The user asked for it: no error dialog.
+                        Err(_) if job.is_cancelled() => Ok("Cancelled".to_owned()),
+                        other => other,
+                    };
                     match result {
                         Ok(message) => {
                             page.set_status(&message);
@@ -390,7 +474,17 @@ impl BrowserPage {
                 }
             },
         );
-        thread::spawn(move || {
+        self.transfer_waiting
+            .borrow_mut()
+            .push((token.clone(), waiting_label.clone()));
+        let waiting = queue::submit(token.clone(), move || {
+            if token.is_cancelled() {
+                let _ = sender.send_blocking(crate::transfer::TransferEvent::Done(Err(
+                    "Cancelled".to_owned(),
+                )));
+                return;
+            }
+            let _ = sender.send_blocking(crate::transfer::TransferEvent::Started);
             let last = std::sync::Arc::new(std::sync::Mutex::new((0u64, String::new())));
             let progress = {
                 let sender = sender.clone();
@@ -422,5 +516,9 @@ impl BrowserPage {
             let result = operation(&progress, &token, &ask);
             let _ = sender.send_blocking(crate::transfer::TransferEvent::Done(result));
         });
+        if waiting {
+            self.set_status(&format!("Queued: {waiting_label}"));
+        }
+        self.show_waiting();
     }
 }
