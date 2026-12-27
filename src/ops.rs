@@ -723,11 +723,11 @@ fn remove_file(path: &Path) -> io::Result<()> {
     fs::remove_file(path)
 }
 
-/// Delete a file, symlink, or directory tree. Directories are made
-/// owner-writable as the walk descends, so read-only trees delete
-/// instead of failing with EACCES (os error 13); symlinks are
-/// unlinked, never followed. Deletion is best-effort across the
-/// tree: every entry is attempted and the first failure is returned.
+/// Permanently delete `path` without following symlinks.
+///
+/// Folders are walked through open directory handles, so swapping a
+/// subfolder for a link while deleting cannot redirect the deletion.
+/// Mounted drives and bind mounts inside the tree are left untouched.
 pub fn remove_path(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.file_type().is_dir() {
@@ -738,42 +738,165 @@ pub fn remove_path(path: &Path) -> io::Result<()> {
         // directories inside the tree themselves below.
         return remove_file(path);
     }
-    let mut first_error: Option<io::Error> = None;
-    let mut note = |result: io::Result<()>| {
-        if first_error.is_none() {
-            first_error = result.err();
-        }
-    };
-    // Iterative post-order walk (deep trees must not overflow the
-    // stack): collect directories parent-first, remove in reverse.
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    let mut stack = vec![path.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let _ = chmod_dir_owner_writable(&dir);
-        dirs.push(dir.clone());
-        match fs::read_dir(&dir) {
-            Ok(entries) => {
-                for entry in entries {
-                    let entry = match entry {
-                        Ok(entry) => entry,
-                        Err(error) => {
-                            note(Err(error));
-                            continue;
-                        }
-                    };
-                    let child = entry.path();
-                    match fs::symlink_metadata(&child) {
-                        Ok(meta) if meta.file_type().is_dir() => stack.push(child),
-                        Ok(_) => note(fs::remove_file(&child)),
-                        Err(error) => note(Err(error)),
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "cannot delete this folder"))?;
+    let real = fs::canonicalize(parent)?.join(name);
+    remove_tree(&real, &mount_points())
+}
+
+/// Mount points, from `/proc/self/mountinfo`.
+fn mount_points() -> std::collections::HashSet<PathBuf> {
+    fs::read("/proc/self/mountinfo")
+        .map(|text| parse_mount_points(&text))
+        .unwrap_or_default()
+}
+
+fn parse_mount_points(text: &[u8]) -> std::collections::HashSet<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    text.split(|&byte| byte == b'\n')
+        .filter_map(|line| line.split(|&byte| byte == b' ').nth(4))
+        .map(|field| {
+            // Spaces and similar are written as three octal digits.
+            let mut out = Vec::with_capacity(field.len());
+            let mut rest = field;
+            while let Some((&byte, tail)) = rest.split_first() {
+                let octal = tail
+                    .get(..3)
+                    .filter(|_| byte == b'\\')
+                    .and_then(|digits| std::str::from_utf8(digits).ok())
+                    .and_then(|digits| u8::from_str_radix(digits, 8).ok());
+                match octal {
+                    Some(value) => {
+                        out.push(value);
+                        rest = &tail[3..];
+                    }
+                    None => {
+                        out.push(byte);
+                        rest = tail;
                     }
                 }
             }
-            Err(error) => note(Err(error)),
+            PathBuf::from(std::ffi::OsString::from_vec(out))
+        })
+        .collect()
+}
+
+/// An open folder being emptied.
+struct Level {
+    fd: std::os::fd::OwnedFd,
+    path: PathBuf,
+    /// Subfolders still to visit.
+    folders: Vec<std::ffi::CString>,
+}
+
+fn open_level(
+    parent: &std::os::fd::OwnedFd,
+    name: &std::ffi::CStr,
+    path: PathBuf,
+    mounts: &std::collections::HashSet<PathBuf>,
+    first_error: &mut Option<io::Error>,
+) -> io::Result<Level> {
+    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
+    use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
+    if mounts.contains(&path) {
+        return Err(io::Error::other(format!(
+            "{} is a mounted drive or folder; unmount it first",
+            path.display()
+        )));
+    }
+    // A handle that needs no read permission and never follows a link,
+    // used to make our own read-only folder writable.
+    let handle = rustix::fs::openat(
+        parent,
+        name,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let link = format!("/proc/self/fd/{}", handle.as_raw_fd());
+    if let Ok(metadata) = fs::metadata(&link) {
+        let mode = metadata.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            let _ = fs::set_permissions(&link, fs::Permissions::from_mode(mode | 0o700));
         }
     }
-    for dir in dirs.iter().rev() {
-        note(fs::remove_dir(dir));
+    let fd = rustix::fs::openat(
+        parent,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+
+    let mut names = Vec::new();
+    for entry in Dir::read_from(&fd)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.to_bytes() != b"." && name.to_bytes() != b".." {
+            names.push((name.to_owned(), entry.file_type()));
+        }
+    }
+    let mut folders = Vec::new();
+    for (name, mut kind) in names {
+        if kind == FileType::Unknown {
+            kind = rustix::fs::statat(&fd, &name, AtFlags::SYMLINK_NOFOLLOW)
+                .map(|stat| FileType::from_raw_mode(stat.st_mode))?;
+        }
+        if kind == FileType::Directory {
+            folders.push(name);
+        } else if let Err(error) = rustix::fs::unlinkat(&fd, &name, AtFlags::empty()) {
+            first_error.get_or_insert(error.into());
+        }
+    }
+    Ok(Level { fd, path, folders })
+}
+
+fn remove_tree(path: &Path, mounts: &std::collections::HashSet<PathBuf>) -> io::Result<()> {
+    use rustix::fs::{AtFlags, Mode, OFlags};
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    };
+    let parent_fd = rustix::fs::open(
+        parent,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let name = std::ffi::CString::new(name.as_bytes())?;
+    let mut first_error = None;
+    // Explicit stack: deep trees must not overflow the call stack.
+    let mut stack = vec![open_level(
+        &parent_fd,
+        &name,
+        path.to_path_buf(),
+        mounts,
+        &mut first_error,
+    )?];
+    while let Some(level) = stack.last_mut() {
+        if let Some(child) = level.folders.pop() {
+            let child_path = level
+                .path
+                .join(std::ffi::OsString::from_vec(child.to_bytes().to_vec()));
+            match open_level(&level.fd, &child, child_path, mounts, &mut first_error) {
+                Ok(next) => stack.push(next),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+            continue;
+        }
+        let Some(done) = stack.pop() else {
+            break;
+        };
+        let above = stack.last().map_or(&parent_fd, |level| &level.fd);
+        if let Some(own_name) = done.path.file_name() {
+            if let Err(error) = rustix::fs::unlinkat(above, own_name, AtFlags::REMOVEDIR) {
+                first_error.get_or_insert(error.into());
+            }
+        }
     }
     match first_error {
         Some(error) => Err(error),
@@ -1261,6 +1384,101 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert!(!dir.join("cancelled").exists());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 3, "no partial left");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn delete_removes_links_not_their_targets() {
+        let dir = temp_dir();
+        let outside = dir.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("keep"), b"keep").unwrap();
+        let tree = dir.join("tree");
+        fs::create_dir_all(tree.join("a/b")).unwrap();
+        std::os::unix::fs::symlink(&outside, tree.join("a/b/link")).unwrap();
+        std::os::unix::fs::symlink("nowhere", tree.join("broken")).unwrap();
+        remove_path(&tree).unwrap();
+        assert!(!tree.exists());
+        assert_eq!(fs::read(outside.join("keep")).unwrap(), b"keep");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mount_table_escapes_are_decoded() {
+        let points = parse_mount_points(b"36 35 98:0 / /mnt/My\\040Disk rw - ext4 /dev/sda1 rw\n");
+        assert!(points.contains(Path::new("/mnt/My Disk")));
+    }
+
+    #[test]
+    fn delete_leaves_a_mounted_folder_alone() {
+        let dir = temp_dir();
+        let tree = dir.join("tree");
+        fs::create_dir_all(tree.join("drive")).unwrap();
+        fs::write(tree.join("plain"), b"x").unwrap();
+        // Needs the right to mount; skipped otherwise.
+        let mounted = std::process::Command::new("mount")
+            .args(["-t", "tmpfs", "none"])
+            .arg(tree.join("drive"))
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if mounted {
+            fs::write(tree.join("drive/precious"), b"precious").unwrap();
+            let error = remove_path(&tree).unwrap_err();
+            assert!(error.to_string().contains("mounted"), "{error}");
+            assert_eq!(fs::read(tree.join("drive/precious")).unwrap(), b"precious");
+            assert!(!tree.join("plain").exists());
+            assert!(std::process::Command::new("umount")
+                .arg(tree.join("drive"))
+                .status()
+                .unwrap()
+                .success());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn read_only_filesystems_fail_cleanly() {
+        let dir = temp_dir();
+        let disk = dir.join("disk");
+        fs::create_dir(&disk).unwrap();
+        let mount = |args: &[&str]| {
+            std::process::Command::new("mount")
+                .args(args)
+                .arg(&disk)
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        // Needs the right to mount; skipped otherwise.
+        if !mount(&["-t", "tmpfs", "none"]) {
+            fs::remove_dir_all(dir).unwrap();
+            return;
+        }
+        fs::write(disk.join("file"), b"data").unwrap();
+        assert!(mount(&["-o", "remount,ro"]));
+        let local = dir.join("local");
+        fs::write(&local, b"local").unwrap();
+
+        assert!(copy_path(&local, &disk.join("file"), ExistingTarget::Replace).is_err());
+        assert!(rename_path(&disk.join("file"), &disk.join("other")).is_err());
+        assert!(remove_path(&disk.join("file")).is_err());
+        // Moving off a read-only disk copies, then says the original stays.
+        let error = move_path(
+            &disk.join("file"),
+            &dir.join("moved"),
+            ExistingTarget::Refuse,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("original"), "{error}");
+        assert_eq!(fs::read(dir.join("moved")).unwrap(), b"data");
+        assert_eq!(fs::read(disk.join("file")).unwrap(), b"data");
+
+        assert!(std::process::Command::new("umount")
+            .arg(&disk)
+            .status()
+            .unwrap()
+            .success());
         fs::remove_dir_all(dir).unwrap();
     }
 }

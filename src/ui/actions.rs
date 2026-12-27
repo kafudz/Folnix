@@ -29,22 +29,26 @@ pub(super) fn rename_split(source: &Path) -> (String, Option<String>) {
     }
 }
 
+/// A single file name typed by the user, never a path.
+pub(super) fn valid_name(typed: &str) -> Option<&str> {
+    let typed = typed.trim();
+    let path_like = typed.contains('/') || typed.contains('\0');
+    (!typed.is_empty() && typed != "." && typed != ".." && !path_like).then_some(typed)
+}
+
 /// Build the rename destination from the text typed in the rename
 /// dialog (the stem only). The original extension is re-attached
 /// unless the typed name already ends with it (case-insensitive), so
 /// both `summary` and `summary.pdf` yield `summary.pdf`. Returns
 /// `None` for empty or path-like names.
 pub(super) fn rename_destination(source: &Path, typed: &str) -> Option<PathBuf> {
-    let typed = typed.trim();
-    if typed.is_empty()
-        || typed == "."
-        || typed == ".."
-        || typed.contains('/')
-        || typed.contains('\0')
-    {
-        return None;
+    let typed = valid_name(typed)?;
+    let (stem, extension) = rename_split(source);
+    // Unchanged text means no rename, even when the shown stem is only an
+    // approximation of a name that is not valid UTF-8.
+    if typed == stem.trim() {
+        return Some(source.to_path_buf());
     }
-    let (_, extension) = rename_split(source);
     let name = match extension {
         Some(ext) if !ext.is_empty() => {
             let suffix = format!(".{ext}");
@@ -61,6 +65,15 @@ pub(super) fn rename_destination(source: &Path, typed: &str) -> Option<PathBuf> 
     };
     if name.is_empty() || name == "." || name == ".." {
         return None;
+    }
+    let mut name = std::ffi::OsString::from(name);
+    // An extension that is not UTF-8 is re-attached byte for byte.
+    if let Some(raw) = source.extension().filter(|raw| raw.to_str().is_none()) {
+        if !source.is_dir() {
+            name = typed.into();
+            name.push(".");
+            name.push(raw);
+        }
     }
     Some(source.with_file_name(name))
 }
@@ -275,10 +288,11 @@ impl MainWindow {
         else {
             return;
         };
-        if name.trim().is_empty() {
+        let Some(name) = valid_name(&name) else {
+            crate::dialogs::show_error(Some(&self.window), "Invalid name.");
             return;
-        }
-        let path = page.path.borrow().join(name.trim());
+        };
+        let path = page.path.borrow().join(name);
         match fs::create_dir(&path) {
             Ok(()) => page.reload(),
             Err(error) => crate::dialogs::show_error(
@@ -300,10 +314,11 @@ impl MainWindow {
         else {
             return;
         };
-        if name.trim().is_empty() {
+        let Some(name) = valid_name(&name) else {
+            crate::dialogs::show_error(Some(&self.window), "Invalid name.");
             return;
-        }
-        let path = page.path.borrow().join(name.trim());
+        };
+        let path = page.path.borrow().join(name);
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -556,5 +571,16 @@ mod tests {
         for invalid in ["", "   ", ".", "..", "a/b", "a\0b"] {
             assert_eq!(rename_destination(source, invalid), None, "{invalid:?}");
         }
+    }
+
+    #[test]
+    fn typed_names_are_never_paths_and_odd_bytes_survive() {
+        use std::os::unix::ffi::OsStrExt;
+        for bad in ["", " ", ".", "..", "../x", "a/b", "/etc/x"] {
+            assert_eq!(valid_name(bad), None, "{bad:?}");
+        }
+        let raw = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/caf\xe9.txt"));
+        let (stem, _) = rename_split(raw);
+        assert_eq!(rename_destination(raw, &stem).unwrap(), raw);
     }
 }

@@ -263,7 +263,7 @@ impl Sink for ZipSink {
     fn symlink(&mut self, name: &str, path: &Path, meta: &fs::Metadata) -> io::Result<()> {
         let target = fs::read_link(path)?;
         self.writer
-            .add_symlink(name, target.to_string_lossy(), Self::options(meta))
+            .add_symlink(name, entry_name(target.as_os_str())?, Self::options(meta))
             .map_err(io::Error::from)
     }
 }
@@ -325,6 +325,17 @@ fn zip_datetime(unix: i64) -> Option<::zip::DateTime> {
     .ok()
 }
 
+/// Archive entry names are text. Converting an undecodable name lossily
+/// could give two files the same name and lose one of them.
+fn entry_name(name: &std::ffi::OsStr) -> io::Result<&str> {
+    name.to_str().ok_or_else(|| {
+        invalid(format!(
+            "\"{}\" has a name that is not valid UTF-8; rename it before compressing",
+            name.to_string_lossy()
+        ))
+    })
+}
+
 fn add_tree(
     sink: &mut dyn Sink,
     path: &Path,
@@ -347,7 +358,7 @@ fn add_tree(
             .collect::<io::Result<Vec<OsString>>>()?;
         children.sort();
         for child in children {
-            let child_name = format!("{name}/{}", child.to_string_lossy());
+            let child_name = format!("{name}/{}", entry_name(&child)?);
             add_tree(sink, &path.join(&child), &child_name, skip, progress, done)?;
         }
         Ok(())
@@ -377,9 +388,8 @@ fn write_archive(
         for source in sources {
             let name = source
                 .file_name()
-                .ok_or_else(|| invalid(format!("{} has no file name", source.display())))?
-                .to_string_lossy()
-                .into_owned();
+                .ok_or_else(|| invalid(format!("{} has no file name", source.display())))?;
+            let name = entry_name(name)?.to_owned();
             add_tree(sink, source, &name, temp, progress, done)?;
         }
         Ok(())
@@ -447,7 +457,7 @@ fn write_archive(
                         .collect::<io::Result<Vec<OsString>>>()?;
                     children.sort();
                     for child in children {
-                        let child_name = format!("{name}/{}", child.to_string_lossy());
+                        let child_name = format!("{name}/{}", entry_name(&child)?);
                         collect(
                             &path.join(&child),
                             &child_name,
@@ -468,9 +478,8 @@ fn write_archive(
             for source in sources {
                 let name = source
                     .file_name()
-                    .ok_or_else(|| invalid(format!("{} has no file name", source.display())))?
-                    .to_string_lossy()
-                    .into_owned();
+                    .ok_or_else(|| invalid(format!("{} has no file name", source.display())))?;
+                let name = entry_name(name)?.to_owned();
                 collect(source, &name, temp, &mut entries, progress, &mut done)?;
             }
             let mut out = output;
@@ -751,7 +760,7 @@ fn extract_inner(
                 _ => (child_str, String::new()),
             };
             let target = free_name(destination_dir, &stem, &suffix)?;
-            fs::rename(staging.join(&child), &target)?;
+            crate::ops::rename_noreplace(&staging.join(&child), &target)?;
             if !deferred_dir_modes.is_empty() {
                 let mapped: Vec<(PathBuf, u32)> = deferred_dir_modes
                     .iter()
@@ -770,7 +779,7 @@ fn extract_inner(
             Ok(target)
         } else {
             let target = free_name(destination_dir, &stem, "")?;
-            fs::rename(&staging, &target)?;
+            crate::ops::rename_noreplace(&staging, &target)?;
             tar::apply_deferred_dir_modes(&target, &deferred_dir_modes);
             Ok(target)
         }

@@ -105,6 +105,12 @@ never work on the same files at once. Waiting transfers can be
 cancelled. Closing the window lets the queue finish in the background;
 Quit asks first, then stops it cleanly. There is no pause and resume.
 
+Permanent delete never follows symlinks, and leaves drives or folders
+mounted inside the deleted tree untouched. Names typed for new or renamed
+items cannot contain `/`. Files whose names are not valid UTF-8 can be
+copied, moved, renamed and deleted, but must be renamed before they can
+be compressed.
+
 ## Look and feel
 
 Items get a rounded card when the pointer is over them, and the folder a
