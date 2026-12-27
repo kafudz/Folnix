@@ -115,8 +115,8 @@ be compressed.
 
 Folders with more than 20,000 entries are shown as a list, because the
 GTK 3 icon grid freezes on that many; your view setting is not changed.
-Image thumbnails are still loaded on the UI thread, so big photo folders
-remain slow.
+Image and video thumbnails are generated on background threads and
+appear as they finish.
 
 ## Look and feel
 

@@ -246,10 +246,7 @@ impl BrowserPage {
             .iter()
             .any(|path| path.indices().first() == Some(&wanted))
             || self
-                .list_view
-                .selection()
-                .selected_rows()
-                .0
+                .list_selection()
                 .iter()
                 .any(|path| path.indices().first() == Some(&wanted))
     }

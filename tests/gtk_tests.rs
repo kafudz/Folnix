@@ -67,6 +67,9 @@ fn gtk_integration_suite() {
     if let Err(msg) = run_subtest("virtual_places", virtual_places_test) {
         failures.push(format!("virtual_places: {msg}"));
     }
+    if let Err(msg) = run_subtest("list_reload", list_reload_test) {
+        failures.push(format!("list_reload: {msg}"));
+    }
     assert!(
         failures.is_empty(),
         "subtest failures:\n{}",
@@ -312,5 +315,46 @@ fn dual_pane_test() {
     assert_eq!(window.test_pane_len(true), 0);
     assert_eq!(window.test_pane_len(false), 1);
 
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Regression: reloading a list view large enough to be refilled
+/// off-screen asked GTK for the selection of a model-less tree view,
+/// which panicked inside a callback and aborted the program.
+fn list_reload_test() {
+    use std::time::{Duration, Instant};
+    let app: gtk::Application = gio::Application::default()
+        .expect("application from dual_pane subtest")
+        .downcast::<gtk::Application>()
+        .expect("registered app is a GtkApplication");
+    let root = std::env::temp_dir().join(format!("folnix-list-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    for index in 0..1500 {
+        std::fs::write(work.join(format!("f{index:04}")), b"").unwrap();
+    }
+    let _home_guard = HomeGuard::set(&root);
+    let state = folnix::ui::AppState::for_tests(app, root.join("config"));
+    let window = folnix::ui::MainWindow::for_tests(state.clone());
+    window.test_register(&state);
+    let pump = |cond: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let context = glib::MainContext::default();
+        while !cond() {
+            assert!(Instant::now() < deadline, "timed out");
+            context.iteration(false);
+        }
+    };
+    window.open_path(&work, false);
+    let page = window.test_pane_page(false, 0).expect("first page");
+    pump(&|| page.test_model_lens().1 == 1500);
+    for _ in 0..2 {
+        page.test_reload_as_list();
+        pump(&|| page.test_model_lens().1 == 0);
+        pump(&|| page.test_model_lens().1 == 1500);
+        page.test_select(3);
+        assert_eq!(page.test_selected_paths().len(), 1);
+    }
     let _ = std::fs::remove_dir_all(&root);
 }

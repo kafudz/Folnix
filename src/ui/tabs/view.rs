@@ -118,14 +118,15 @@ impl BrowserPage {
         String,
         String,
     ) {
-        let icon = self.video_thumbnail(entry).unwrap_or_else(|| {
-            load_icon(
-                &self.state,
-                entry,
-                self.view_mode.get() == ViewMode::Thumbnail,
-                self.icon_px(),
-                self.thumbnail_px(),
-            )
+        // Until a thumbnail arrives, the file type's icon is shown at the
+        // size the view uses, so rows do not jump when it does.
+        let icon = self.thumbnail(entry).unwrap_or_else(|| {
+            let px = if self.view_mode.get() == ViewMode::Thumbnail {
+                self.thumbnail_px()
+            } else {
+                self.icon_px()
+            };
+            load_icon(&self.state, entry, px)
         });
         let list_icon = load_list_icon(&self.state, entry, self.list_icon_px());
         let name = entry.name.to_string_lossy().into_owned();
@@ -245,6 +246,7 @@ impl BrowserPage {
     }
 
     pub(crate) fn clear_models(&self) {
+        self.drop_thumbnail_jobs();
         self.detach_views();
         self.icon_store.clear();
         self.list_store.clear();
@@ -369,6 +371,13 @@ impl BrowserPage {
         if mode == ViewMode::Icon || mode == ViewMode::Thumbnail {
             self.stack.set_visible_child_name("icons");
             self.icon_view.set_item_width(self.item_width());
+            // A fixed height, so a late thumbnail moves nothing.
+            let px = if mode == ViewMode::Thumbnail {
+                self.thumbnail_px()
+            } else {
+                self.icon_px()
+            };
+            self.picture.set_fixed_size(-1, px);
         } else {
             self.stack.set_visible_child_name("list");
             // Compact vs Detailed share the list widget but differ in

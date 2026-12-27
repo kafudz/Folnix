@@ -59,41 +59,10 @@ pub(super) fn load_theme_icon(
 /// the first available external tool (`heif-convert`, ImageMagick, then
 /// ffmpeg) into a temp PNG and load that. Results land in the caller's
 /// in-memory thumbnail cache, so conversion happens once per file.
-pub(super) fn load_icon(
-    state: &AppState,
-    entry: &FileEntry,
-    thumbnail: bool,
-    icon_px: i32,
-    thumbnail_px: i32,
-) -> gdk_pixbuf::Pixbuf {
+/// The theme icon for an entry (or an application's own icon).
+pub(super) fn load_icon(state: &AppState, entry: &FileEntry, icon_px: i32) -> gdk_pixbuf::Pixbuf {
     if let Some(pixbuf) = application_icon(&state.icon_theme, &entry.path, icon_px) {
         return pixbuf;
-    }
-    if thumbnail && !entry.is_directory && crate::thumbs::is_image(&entry.path) {
-        let cached = state
-            .thumbnail_cache
-            .borrow()
-            .get(&entry.path)
-            .filter(|(modified, size, _)| *modified == entry.modified && *size == thumbnail_px)
-            .map(|(_, _, pixbuf)| pixbuf.clone());
-        if let Some(pixbuf) = cached {
-            return pixbuf;
-        }
-        let loaded =
-            gdk_pixbuf::Pixbuf::from_file_at_scale(&entry.path, thumbnail_px, thumbnail_px, true)
-                .ok()
-                .or_else(|| crate::thumbs::convert_thumbnail(&entry.path, thumbnail_px));
-        if let Some(pixbuf) = loaded {
-            let mut cache = state.thumbnail_cache.borrow_mut();
-            if cache.len() >= 512 {
-                cache.clear();
-            }
-            cache.insert(
-                entry.path.clone(),
-                (entry.modified, thumbnail_px, pixbuf.clone()),
-            );
-            return pixbuf;
-        }
     }
     let name = icon_name_for(entry);
     let theme = &state.icon_theme;

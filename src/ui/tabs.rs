@@ -29,7 +29,7 @@ mod dnd;
 mod fileops;
 mod hover;
 mod navigation;
-mod video;
+mod thumbnails;
 mod view;
 mod watching;
 
@@ -69,9 +69,14 @@ pub struct BrowserPage {
     pub(super) drag_armed: Rc<Cell<bool>>,
     pub(super) drag_payload: Rc<RefCell<Vec<PathBuf>>>,
     pub(super) drag_hover: Rc<RefCell<Option<DropHover>>>,
-    /// Video frames already queued (or that failed).
-    pub(super) video_requested: Rc<RefCell<video::Requested>>,
-    video_sender: Rc<RefCell<Option<async_channel::Sender<video::Done>>>>,
+    /// The grid's picture renderer, sized to the view's thumbnail size.
+    pub(super) picture: CellRendererPixbuf,
+    pub(super) shown_thumbnails: Rc<RefCell<thumbnails::Shown>>,
+    /// Thumbnails already queued (or that failed).
+    pub(super) thumbnail_requested: Rc<RefCell<thumbnails::Requested>>,
+    /// Bumped when the view is refilled, to skip obsolete jobs.
+    thumbnail_epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    thumbnail_sender: Rc<RefCell<Option<async_channel::Sender<thumbnails::Done>>>>,
     pub(super) dir_monitor: Rc<RefCell<Option<gio::FileMonitor>>>,
     pub(super) reload_pending: Rc<Cell<bool>>,
     pub(super) monitor_batch: Rc<RefCell<Vec<PathBuf>>>,
@@ -151,7 +156,30 @@ impl BrowserPage {
         ]);
         let icon_view = IconView::with_model(&icon_store);
         icon_view.set_text_column(ICON_NAME_COLUMN);
-        icon_view.set_pixbuf_column(ICON_COLUMN);
+        // Not set_pixbuf_column: finished thumbnails are drawn over the
+        // row's icon without changing the row, because a row change makes
+        // GtkIconView measure every item again.
+        let shown_thumbnails = Rc::<RefCell<thumbnails::Shown>>::default();
+        let picture = CellRendererPixbuf::new();
+        gtk::prelude::CellLayoutExt::pack_start(&icon_view, &picture, false);
+        let shown = Rc::clone(&shown_thumbnails);
+        gtk::prelude::CellLayoutExt::set_cell_data_func(
+            &icon_view,
+            &picture,
+            Some(Box::new(move |_, cell, model, iter| {
+                let uri: String = model
+                    .value(iter, ICON_PATH_COLUMN)
+                    .get()
+                    .unwrap_or_default();
+                let pixbuf = shown.borrow().get(&uri).cloned().or_else(|| {
+                    model
+                        .value(iter, ICON_COLUMN)
+                        .get::<gdk_pixbuf::Pixbuf>()
+                        .ok()
+                });
+                cell.set_property("pixbuf", pixbuf);
+            })),
+        );
         icon_view.set_selection_mode(SelectionMode::Multiple);
         icon_view.set_item_width(ICON_VIEW_ITEM_WIDTH);
         icon_view.set_item_padding(6);
@@ -263,8 +291,11 @@ impl BrowserPage {
             drag_armed,
             drag_payload,
             drag_hover,
-            video_requested: Rc::default(),
-            video_sender: Rc::default(),
+            thumbnail_requested: Rc::default(),
+            picture,
+            shown_thumbnails,
+            thumbnail_epoch: std::sync::Arc::default(),
+            thumbnail_sender: Rc::default(),
             dir_monitor,
             reload_pending,
             monitor_batch,
@@ -345,6 +376,12 @@ impl BrowserPage {
     #[allow(dead_code)]
     pub fn test_entry_count(&self) -> usize {
         self.entries.borrow().len()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_reload_as_list(&self) {
+        self.set_view_mode(ViewMode::Detailed);
+        self.reload();
     }
     #[doc(hidden)]
     #[allow(dead_code)]
@@ -880,13 +917,25 @@ impl BrowserPage {
             || TrashContext::default().is_files_dir(&self.path.borrow())
     }
 
+    /// Selected rows of the list view. While it is detached from its
+    /// model, asking GTK for them panics, so there are none.
+    pub(super) fn list_selection(&self) -> Vec<TreePath> {
+        if self.list_view.model().is_none() {
+            return Vec::new();
+        }
+        self.list_view.selection().selected_rows().0
+    }
+
     pub(super) fn selected_paths(&self) -> Vec<PathBuf> {
         let mut paths = Vec::new();
         if self.stack.visible_child_name().as_deref() == Some("list") {
-            let (rows, model) = self.list_view.selection().selected_rows();
-            for path in rows {
-                if let Some(iter) = model.iter(&path) {
-                    if let Ok(value) = model.value(&iter, LIST_PATH_COLUMN).get::<String>() {
+            for path in self.list_selection() {
+                if let Some(iter) = self.list_store.iter(&path) {
+                    if let Ok(value) = self
+                        .list_store
+                        .value(&iter, LIST_PATH_COLUMN)
+                        .get::<String>()
+                    {
                         if let Some(path) = bookmarks::uri_to_path(&value) {
                             paths.push(path);
                         }
