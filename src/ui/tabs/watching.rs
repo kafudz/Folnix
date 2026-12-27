@@ -83,6 +83,9 @@ impl BrowserPage {
         let this = self.clone();
         monitor.connect_changed(move |_, file, other, event| {
             use gio::FileMonitorEvent;
+            if this.closed.get() {
+                return;
+            }
             match event {
                 FileMonitorEvent::Changed
                 | FileMonitorEvent::ChangesDoneHint
@@ -132,6 +135,9 @@ impl BrowserPage {
     /// anything ambiguous (the directory itself changed, unmount, a
     /// still-loading view, or a bulk burst) falls back to a full reload.
     pub(crate) fn process_monitor_batch(&self) {
+        if self.closed.get() {
+            return;
+        }
         let batch = std::mem::take(&mut *self.monitor_batch.borrow_mut());
         let full = self.monitor_full.replace(false);
         if batch.is_empty() && !full {

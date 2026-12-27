@@ -63,6 +63,9 @@ pub struct BrowserPage {
     pub(super) zoom: Rc<Cell<i32>>,
     pub(super) cancel: Rc<RefCell<Option<ScanCancellation>>>,
     pub(super) generation: Rc<Cell<u64>>,
+    /// Set when the tab is closed or its window destroyed; late worker
+    /// callbacks must not reload or show dialogs for a dead page.
+    pub(super) closed: Rc<Cell<bool>>,
     pub(super) entries: Rc<RefCell<Vec<FileEntry>>>,
     pub(super) entry_index: Rc<RefCell<HashMap<PathBuf, usize>>>,
     pub(super) populate_index: Rc<Cell<usize>>,
@@ -130,6 +133,7 @@ impl BrowserPage {
         let history_index = Rc::new(Cell::new(0));
         let cancel = Rc::new(RefCell::new(None));
         let generation = Rc::new(Cell::new(0));
+        let closed = Rc::new(Cell::new(false));
         let entries = Rc::new(RefCell::new(Vec::new()));
         let entry_index = Rc::new(RefCell::new(HashMap::new()));
         let populate_index = Rc::new(Cell::new(0));
@@ -285,6 +289,7 @@ impl BrowserPage {
             zoom,
             cancel,
             generation,
+            closed,
             entries,
             entry_index,
             populate_index,

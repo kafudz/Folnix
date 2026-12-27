@@ -315,6 +315,11 @@ fn dual_pane_test() {
     assert_eq!(window.test_pane_len(true), 0);
     assert_eq!(window.test_pane_len(false), 1);
 
+    // Close the window before deleting the scratch tree; otherwise a
+    // pending watcher or transfer completion callback can reload the
+    // missing folder during a later test's context pump, opening a modal
+    // error dialog.
+    window.test_close();
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -356,5 +361,6 @@ fn list_reload_test() {
         page.test_select(3);
         assert_eq!(page.test_selected_paths().len(), 1);
     }
+    window.test_close();
     let _ = std::fs::remove_dir_all(&root);
 }

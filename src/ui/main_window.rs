@@ -178,6 +178,14 @@ impl MainWindow {
     pub fn test_register(&self, state: &AppState) {
         state.windows.borrow_mut().push(self.clone());
     }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_close(&self) {
+        for page in self.all_pages() {
+            page.close();
+        }
+        self.window.close();
+    }
 
     pub(super) fn apply_config_visibility(&self) {
         let config = self.state.config.borrow();

@@ -679,9 +679,7 @@ impl MainWindow {
         let this = self.clone();
         self.window.connect_destroy(move |window| {
             for page in this.all_pages().iter() {
-                page.stop_directory_watch();
-                page.cancel_scan();
-                page.generation.set(page.generation.get().wrapping_add(1));
+                page.close();
             }
             this.state.save_window_state(window);
             if let Some(page) = this.active_page() {
