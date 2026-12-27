@@ -187,7 +187,9 @@ impl BrowserPage {
         // right edge when the window is narrow.
         for (column, width) in list_columns.iter().skip(1).zip([80, 90, 150]) {
             column.set_min_width(width);
+            column.set_fixed_width(width.max(100));
         }
+        list_view.set_fixed_height_mode(true);
 
         let icon_scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         icon_scroll.set_policy(PolicyType::Automatic, PolicyType::Automatic);

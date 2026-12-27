@@ -1,8 +1,6 @@
 # Maintainer: kafudz
-# Builds the tagged source archive; the release workflow rewrites
-# sha256sums to the freshly downloaded tag archive's checksum.
 pkgname=folnix
-pkgver=0.3.14
+pkgver=0.3.11
 pkgrel=1
 pkgdesc='Fast, memory-safe file manager written in Rust'
 arch=('x86_64' 'aarch64')
@@ -10,7 +8,6 @@ url='https://github.com/kafudz/Folnix'
 license=('GPL-2.0-or-later')
 depends=('glibc' 'gtk3')
 makedepends=('rust' 'cargo' 'pkgconf')
-checkdepends=('xorg-server-xvfb')
 optdepends=(
   'libheif: HEIF/AVIF thumbnails (heif-convert)'
   'imagemagick: image thumbnails and format fallback (magick/convert)'
@@ -23,7 +20,7 @@ optdepends=(
 )
 conflicts=('folnix-git' 'rustfm' 'pcmanfm-rust' 'pcmanfm-rust-git' 'pcmanfm-rs')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/${pkgver}.tar.gz")
-sha256sums=('0dc6fb2e131f14c867eb13c566c56d0a7f9badf18693bec5986fab7f5ed7e9cd')
+sha256sums=('2d9c7852c9dfedf0b4cfa198a55c46067280a795b312c2847706ca3115080ade')
 
 # GitHub's archive tarball's top-level directory is "Folnix-<version>"
 # (verified with `tar tzf`). There is no .git directory in it, so there
@@ -51,16 +48,17 @@ build() {
 check() {
   cd "$_srcdir"
   _remap_flags
-  # The GTK tests need a display; use a throwaway X server.
-  xvfb-run -a cargo test --release --locked --offline -- --test-threads=1
+  cargo test --release --locked --offline
 }
 
 package() {
   cd "$_srcdir"
   install -Dm755 target/release/folnix "$pkgdir/usr/bin/folnix"
   install -Dm644 data/folnix.desktop "$pkgdir/usr/share/applications/folnix.desktop"
-  install -Dm644 data/org.folnix.FileManager1.service \
-    "$pkgdir/usr/share/dbus-1/services/org.folnix.FileManager1.service"
+  if [[ -f data/org.folnix.FileManager1.service ]]; then
+    install -Dm644 data/org.folnix.FileManager1.service \
+      "$pkgdir/usr/share/dbus-1/services/org.folnix.FileManager1.service"
+  fi
   install -Dm644 data/folnix.1 "$pkgdir/usr/share/man/man1/folnix.1"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"

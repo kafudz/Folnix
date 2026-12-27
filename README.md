@@ -111,6 +111,13 @@ items cannot contain `/`. Files whose names are not valid UTF-8 can be
 copied, moved, renamed and deleted, but must be renamed before they can
 be compressed.
 
+## Large folders
+
+Folders with more than 20,000 entries are shown as a list, because the
+GTK 3 icon grid freezes on that many; your view setting is not changed.
+Image thumbnails are still loaded on the UI thread, so big photo folders
+remain slow.
+
 ## Look and feel
 
 Items get a rounded card when the pointer is over them, and the folder a

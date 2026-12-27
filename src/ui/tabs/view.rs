@@ -37,6 +37,12 @@ pub(super) fn item_width_for(mode: ViewMode, zoom: i32) -> i32 {
     }
 }
 
+/// Above this many entries a grid is shown as a list instead.
+const GRID_LIMIT: usize = 20_000;
+
+/// Above this many entries the views are detached while filling.
+const DETACHED_FILL_ABOVE: usize = 1_000;
+
 impl BrowserPage {
     pub(crate) fn apply_entries(&self, entries: Vec<FileEntry>, extra: Option<String>) {
         self.clear_models();
@@ -53,11 +59,17 @@ impl BrowserPage {
         self.populate_index.set(0);
         *self.status_extra.borrow_mut() = extra;
         self.sync_empty_state();
+        self.apply_view_mode();
         let page = self.clone();
         let generation = self.generation.get();
         if page.entries.borrow().is_empty() {
             page.update_status();
             return;
+        }
+        // Big folders are filled off-screen and shown once; small ones
+        // appear row by row as before.
+        if page.entries.borrow().len() > DETACHED_FILL_ABOVE {
+            page.detach_views();
         }
         glib::idle_add_local(move || {
             if page.generation.get() != generation {
@@ -83,6 +95,7 @@ impl BrowserPage {
             drop(entries);
             page.populate_index.set(end);
             if end >= total {
+                page.attach_views();
                 page.update_status();
                 glib::ControlFlow::Break
             } else {
@@ -199,9 +212,43 @@ impl BrowserPage {
         }
     }
 
+    /// Take the views off their models. An attached `GtkIconView` walks
+    /// every item on each insert or removal, which is quadratic for a
+    /// big folder.
+    fn detach_views(&self) {
+        self.icon_view.set_model(None::<&ListStore>);
+        self.list_view.set_model(None::<&ListStore>);
+    }
+
+    /// Give the visible view its model; the hidden one stays empty, so it
+    /// costs no time or memory.
+    fn attach_views(&self) {
+        // Decided from the mode: the stack reports no visible child until
+        // the page has been shown.
+        if matches!(self.shown_mode(), ViewMode::Icon | ViewMode::Thumbnail) {
+            self.list_view.set_model(None::<&ListStore>);
+            if self.icon_view.model().is_none() {
+                self.icon_view.set_model(Some(&self.icon_store));
+            }
+        } else {
+            self.icon_view.set_model(None::<&ListStore>);
+            if self.list_view.model().is_none() {
+                self.list_view.set_model(Some(&self.list_store));
+            }
+        }
+    }
+
+    /// Whether a big folder is still being filled off-screen.
+    fn filling_detached(&self) -> bool {
+        let total = self.entries.borrow().len();
+        total > DETACHED_FILL_ABOVE && self.populate_index.get() < total
+    }
+
     pub(crate) fn clear_models(&self) {
+        self.detach_views();
         self.icon_store.clear();
         self.list_store.clear();
+        self.attach_views();
         self.entries.borrow_mut().clear();
         self.entry_index.borrow_mut().clear();
         self.populate_index.set(0);
@@ -303,8 +350,22 @@ impl BrowserPage {
         self.apply_entries(entries, extra);
     }
 
-    pub(crate) fn apply_view_mode(&self) {
+    /// The view in use: the chosen one, except that a huge folder is not
+    /// shown as a grid. `GtkIconView` measures every item at once, which
+    /// freezes the window. The saved preference is not changed.
+    fn shown_mode(&self) -> ViewMode {
         let mode = self.view_mode.get();
+        if self.entries.borrow().len() > GRID_LIMIT
+            && matches!(mode, ViewMode::Icon | ViewMode::Thumbnail)
+        {
+            ViewMode::Detailed
+        } else {
+            mode
+        }
+    }
+
+    pub(crate) fn apply_view_mode(&self) {
+        let mode = self.shown_mode();
         if mode == ViewMode::Icon || mode == ViewMode::Thumbnail {
             self.stack.set_visible_child_name("icons");
             self.icon_view.set_item_width(self.item_width());
@@ -319,6 +380,9 @@ impl BrowserPage {
             for (index, column) in self.list_columns.iter().enumerate() {
                 column.set_visible(!compact || index < 2);
             }
+        }
+        if !self.filling_detached() {
+            self.attach_views();
         }
         self.apply_config_visibility();
         self.update_selection_status();
@@ -422,6 +486,11 @@ impl BrowserPage {
             format!("{extra} — {count} item(s)")
         } else {
             format!("{count} item(s)")
+        };
+        let base = if self.shown_mode() != self.view_mode.get() {
+            format!("{base}, shown as a list because the folder is very large")
+        } else {
+            base
         };
         let selected = self.selected_paths();
         let text = if selected.is_empty() {

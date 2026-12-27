@@ -206,6 +206,10 @@ fn add_column(view: &TreeView, title: &str, icon_column: i32, text_column: i32, 
     column.set_title(title);
     column.set_expand(expand);
     column.set_resizable(true);
+    // Fixed widths let the list use fixed row heights, so it does not
+    // measure every row of a big folder.
+    column.set_sizing(gtk::TreeViewColumnSizing::Fixed);
+    column.set_fixed_width(if expand { 220 } else { 120 });
     if icon_column >= 0 {
         let icon = CellRendererPixbuf::new();
         glib::object::ObjectExt::set_property(&icon, "xpad", 8u32);
