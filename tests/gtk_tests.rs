@@ -315,11 +315,6 @@ fn dual_pane_test() {
     assert_eq!(window.test_pane_len(true), 0);
     assert_eq!(window.test_pane_len(false), 1);
 
-    // Close the window before deleting the scratch tree; otherwise a
-    // pending watcher or transfer completion callback can reload the
-    // missing folder during a later test's context pump, opening a modal
-    // error dialog.
-    window.test_close();
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -338,6 +333,11 @@ fn list_reload_test() {
     std::fs::create_dir_all(&work).unwrap();
     for index in 0..1500 {
         std::fs::write(work.join(format!("f{index:04}")), b"").unwrap();
+    }
+    // Earlier subtests delete folders their windows still watch; close
+    // them, or their "cannot read" dialog would block this test.
+    for leftover in app.windows() {
+        leftover.close();
     }
     let _home_guard = HomeGuard::set(&root);
     let state = folnix::ui::AppState::for_tests(app, root.join("config"));
@@ -361,6 +361,13 @@ fn list_reload_test() {
         page.test_select(3);
         assert_eq!(page.test_selected_paths().len(), 1);
     }
-    window.test_close();
+    // A closed tab must be freed, not kept alive by its own handlers.
+    window.open_path(&work, true);
+    let second = window.test_pane_page(false, 1).expect("second tab");
+    pump(&|| second.test_model_lens().1 == 1500);
+    let weak = second.test_weak_root();
+    window.close_page(&second);
+    drop(second);
+    pump(&|| weak.upgrade().is_none());
     let _ = std::fs::remove_dir_all(&root);
 }

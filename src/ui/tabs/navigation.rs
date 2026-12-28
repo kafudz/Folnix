@@ -390,16 +390,9 @@ impl BrowserPage {
         });
     }
 
-    /// Stop background work for a tab that is going away.
-    pub(crate) fn close(&self) {
-        self.closed.set(true);
-        self.stop_directory_watch();
-        self.cancel_scan();
-        self.generation.set(self.generation.get().wrapping_add(1));
-    }
-
     pub(crate) fn reload(&self) {
-        if self.closed.get() {
+        // A file operation may finish after its tab was closed.
+        if self.is_closed() {
             return;
         }
         if self.search_mode.get() {
@@ -666,9 +659,11 @@ impl MainWindow {
         let Some(index) = pane.index_of(&page.root) else {
             return;
         };
-        page.close();
+        page.cancel_scan();
+        page.generation.set(page.generation.get().wrapping_add(1));
         pane.pages.borrow_mut().remove(index);
         pane.notebook.remove_page(Some(index as u32));
+        page.dispose();
         pane.sync_tabs_visibility(self.state.config.borrow().show_tabs);
 
         let remaining = [self.panes[0].len(), self.panes[1].len()];

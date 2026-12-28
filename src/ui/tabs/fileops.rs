@@ -296,9 +296,6 @@ impl BrowserPage {
         let status = label.clone();
         spawn_forwarder(receiver, move |event: Option<Result<String, String>>| {
             let _keep = &hold;
-            if page.closed.get() {
-                return false;
-            }
             let Some(result) = event else {
                 page.set_status(&status);
                 return true;
@@ -396,11 +393,9 @@ impl BrowserPage {
         let waiting_label = label.clone();
         let (sender, receiver) = async_channel::unbounded();
         let job = token.clone();
-        spawn_forwarder(receiver, move |event: crate::transfer::TransferEvent| {
-            if page.closed.get() {
-                return false;
-            }
-            match event {
+        spawn_forwarder(
+            receiver,
+            move |event: crate::transfer::TransferEvent| match event {
                 crate::transfer::TransferEvent::Started => {
                     let _keep = &hold;
                     page.transfer_waiting
@@ -477,8 +472,8 @@ impl BrowserPage {
                     }
                     false
                 }
-            }
-        });
+            },
+        );
         self.transfer_waiting
             .borrow_mut()
             .push((token.clone(), waiting_label.clone()));

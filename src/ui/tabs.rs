@@ -63,9 +63,6 @@ pub struct BrowserPage {
     pub(super) zoom: Rc<Cell<i32>>,
     pub(super) cancel: Rc<RefCell<Option<ScanCancellation>>>,
     pub(super) generation: Rc<Cell<u64>>,
-    /// Set when the tab is closed or its window destroyed; late worker
-    /// callbacks must not reload or show dialogs for a dead page.
-    pub(super) closed: Rc<Cell<bool>>,
     pub(super) entries: Rc<RefCell<Vec<FileEntry>>>,
     pub(super) entry_index: Rc<RefCell<HashMap<PathBuf, usize>>>,
     pub(super) populate_index: Rc<Cell<usize>>,
@@ -102,6 +99,8 @@ pub struct BrowserPage {
     pub(super) empty_box: GtkBox,
     pub(super) empty_label: Label,
     pub(super) tab_label: Label,
+    /// Set once the tab is closed; late results are then ignored.
+    closed: Rc<Cell<bool>>,
 }
 
 impl BrowserPage {
@@ -133,7 +132,6 @@ impl BrowserPage {
         let history_index = Rc::new(Cell::new(0));
         let cancel = Rc::new(RefCell::new(None));
         let generation = Rc::new(Cell::new(0));
-        let closed = Rc::new(Cell::new(false));
         let entries = Rc::new(RefCell::new(Vec::new()));
         let entry_index = Rc::new(RefCell::new(HashMap::new()));
         let populate_index = Rc::new(Cell::new(0));
@@ -289,7 +287,6 @@ impl BrowserPage {
             zoom,
             cancel,
             generation,
-            closed,
             entries,
             entry_index,
             populate_index,
@@ -297,6 +294,7 @@ impl BrowserPage {
             drag_payload,
             drag_hover,
             thumbnail_requested: Rc::default(),
+            closed: Rc::default(),
             picture,
             shown_thumbnails,
             thumbnail_epoch: std::sync::Arc::default(),
@@ -326,6 +324,49 @@ impl BrowserPage {
         page.connect_signals();
         page.apply_view_mode();
         page
+    }
+
+    /// Release a closed tab. Its widgets' signal handlers hold clones of
+    /// the page, which holds the widgets: without this neither is freed.
+    pub(super) fn dispose(&self) {
+        if self.closed.replace(true) {
+            return;
+        }
+        self.cancel_scan();
+        self.generation.set(self.generation.get().wrapping_add(1));
+        if let Some(monitor) = self.dir_monitor.borrow_mut().take() {
+            monitor.cancel();
+        }
+        self.clear_models();
+        self.entries.borrow_mut().clear();
+        self.entry_index.borrow_mut().clear();
+        self.thumbnail_sender.borrow_mut().take();
+        // A transfer started here still reports into these widgets.
+        if self.transfer_cancel.borrow().is_some() || !self.transfer_waiting.borrow().is_empty() {
+            return;
+        }
+        // Destroying a widget disconnects its handlers. Closing a window
+        // that holds it does that without `unsafe`.
+        let bin = gtk::Window::new(gtk::WindowType::Toplevel);
+        if let Some(parent) = self.root.parent() {
+            if let Ok(parent) = parent.downcast::<gtk::Container>() {
+                parent.remove(&self.root);
+            }
+        }
+        bin.add(&self.root);
+        bin.realize();
+        bin.close();
+    }
+
+    /// The window is going away (GTK destroys the widgets itself): end
+    /// the background channel that keeps the page alive.
+    pub(super) fn release_background(&self) {
+        self.closed.set(true);
+        self.thumbnail_sender.borrow_mut().take();
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        self.closed.get()
     }
 
     pub(super) fn connect_signals(&self) {
@@ -381,6 +422,12 @@ impl BrowserPage {
     #[allow(dead_code)]
     pub fn test_entry_count(&self) -> usize {
         self.entries.borrow().len()
+    }
+    /// A weak handle on the page's widgets, to check that closing frees them.
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_weak_root(&self) -> glib::WeakRef<GtkBox> {
+        self.root.downgrade()
     }
     #[doc(hidden)]
     #[allow(dead_code)]
