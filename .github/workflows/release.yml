@@ -50,6 +50,7 @@ jobs:
           curl -fsSL "$URL" -o "folnix-${TAG}.tar.gz"
           gzip -t "folnix-${TAG}.tar.gz"
           SUM="$(sha256sum "folnix-${TAG}.tar.gz" | cut -d' ' -f1)"
+          cp package/release/PKGBUILD PKGBUILD
           # The PKGBUILD inside the tag tree cannot contain its own
           # archive's checksum (self-reference), so rewrite it here
           # to the freshly downloaded archive's sum.
