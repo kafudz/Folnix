@@ -109,6 +109,113 @@ impl BrowserPage {
         self.transfer_paths_inner(destination, paths, copy, true)
     }
 
+    /// Copy each item next to itself under a free name.
+    pub(crate) fn duplicate_paths(&self, paths: Vec<PathBuf>) {
+        let mut taken = std::collections::HashSet::new();
+        let transfers: Vec<_> = paths
+            .into_iter()
+            .filter_map(|source| {
+                let target = crate::transfer::keep_both_name(&source, &taken)?;
+                taken.insert(target.clone());
+                Some(crate::transfer::DropTransfer {
+                    source,
+                    target,
+                    exists: false,
+                    replace: false,
+                })
+            })
+            .collect();
+        if !transfers.is_empty() {
+            self.run_transfers(transfers, true);
+        }
+    }
+
+    /// Queue planned transfers and report on the progress card.
+    fn run_transfers(&self, transfers: Vec<crate::transfer::DropTransfer>, copy: bool) {
+        let total_bytes: u64 = transfers
+            .iter()
+            .map(|transfer| crate::format::transfer_source_bytes(&transfer.source))
+            .sum();
+        self.spawn_operation_with_progress(
+            if copy { "Copying" } else { "Moving" },
+            move |progress, cancel, ask| {
+                let mut done = 0u64;
+                let mut count = 0usize;
+                let mut skipped = 0usize;
+                let mut skip_all = false;
+                // One answer for a failed item, at any depth.
+                let mut resolve = |path: &std::path::Path, error: &std::io::Error| {
+                    use crate::transfer::Answer;
+                    if skip_all {
+                        return Resolution::Skip;
+                    }
+                    match ask(format!("{}\n\n{error}", path.display())) {
+                        Answer::Retry => Resolution::Retry,
+                        Answer::Skip => Resolution::Skip,
+                        Answer::SkipAll => {
+                            skip_all = true;
+                            Resolution::Skip
+                        }
+                        Answer::Cancel => Resolution::Cancel,
+                    }
+                };
+                for transfer in transfers {
+                    let policy = if transfer.replace {
+                        ExistingTarget::Replace
+                    } else {
+                        ExistingTarget::Refuse
+                    };
+                    let display = transfer
+                        .source
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| transfer.target.to_string_lossy().into_owned());
+                    loop {
+                        progress(done, Some(total_bytes), &display);
+                        let result = ops::transfer_path(
+                            &transfer.source,
+                            &transfer.target,
+                            policy,
+                            copy,
+                            &mut |bytes| {
+                                done += bytes;
+                                progress(done, Some(total_bytes), &display);
+                            },
+                            Some(cancel),
+                            &mut resolve,
+                        );
+                        match result {
+                            Ok(missed) => {
+                                count += 1;
+                                skipped += missed;
+                                break;
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                                return Err("Cancelled".to_owned());
+                            }
+                            Err(error) => match resolve(&transfer.source, &error) {
+                                Resolution::Retry => {}
+                                Resolution::Skip => {
+                                    skipped += 1;
+                                    break;
+                                }
+                                Resolution::Cancel => return Err("Cancelled".to_owned()),
+                            },
+                        }
+                    }
+                }
+                let verb = if copy { "copied" } else { "moved" };
+                Ok(match skipped {
+                    0 => format!("{count} item(s) {verb}"),
+                    _ if copy => format!("{count} item(s) copied, {skipped} skipped"),
+                    _ => format!(
+                        "{count} item(s) moved, {skipped} skipped; originals with skips were kept"
+                    ),
+                })
+            },
+        );
+    }
+
     fn transfer_paths_inner(
         &self,
         destination: PathBuf,
@@ -198,88 +305,7 @@ impl BrowserPage {
             return false;
         }
 
-        let total_bytes: u64 = transfers
-            .iter()
-            .map(|transfer| crate::format::transfer_source_bytes(&transfer.source))
-            .sum();
-        self.spawn_operation_with_progress(
-            if copy { "Copying" } else { "Moving" },
-            move |progress, cancel, ask| {
-                let mut done = 0u64;
-                let mut count = 0usize;
-                let mut skipped = 0usize;
-                let mut skip_all = false;
-                // One answer for a failed item, at any depth.
-                let mut resolve = |path: &std::path::Path, error: &std::io::Error| {
-                    use crate::transfer::Answer;
-                    if skip_all {
-                        return Resolution::Skip;
-                    }
-                    match ask(format!("{}\n\n{error}", path.display())) {
-                        Answer::Retry => Resolution::Retry,
-                        Answer::Skip => Resolution::Skip,
-                        Answer::SkipAll => {
-                            skip_all = true;
-                            Resolution::Skip
-                        }
-                        Answer::Cancel => Resolution::Cancel,
-                    }
-                };
-                for transfer in transfers {
-                    let policy = if transfer.replace {
-                        ExistingTarget::Replace
-                    } else {
-                        ExistingTarget::Refuse
-                    };
-                    let display = transfer
-                        .source
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| transfer.target.to_string_lossy().into_owned());
-                    loop {
-                        progress(done, Some(total_bytes), &display);
-                        let result = ops::transfer_path(
-                            &transfer.source,
-                            &transfer.target,
-                            policy,
-                            copy,
-                            &mut |bytes| {
-                                done += bytes;
-                                progress(done, Some(total_bytes), &display);
-                            },
-                            Some(cancel),
-                            &mut resolve,
-                        );
-                        match result {
-                            Ok(missed) => {
-                                count += 1;
-                                skipped += missed;
-                                break;
-                            }
-                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
-                                return Err("Cancelled".to_owned());
-                            }
-                            Err(error) => match resolve(&transfer.source, &error) {
-                                Resolution::Retry => {}
-                                Resolution::Skip => {
-                                    skipped += 1;
-                                    break;
-                                }
-                                Resolution::Cancel => return Err("Cancelled".to_owned()),
-                            },
-                        }
-                    }
-                }
-                let verb = if copy { "copied" } else { "moved" };
-                Ok(match skipped {
-                    0 => format!("{count} item(s) {verb}"),
-                    _ if copy => format!("{count} item(s) copied, {skipped} skipped"),
-                    _ => format!(
-                        "{count} item(s) moved, {skipped} skipped; originals with skips were kept"
-                    ),
-                })
-            },
-        );
+        self.run_transfers(transfers, copy);
         true
     }
 

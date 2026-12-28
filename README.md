@@ -118,6 +118,13 @@ GTK 3 icon grid freezes on that many; your view setting is not changed.
 Image and video thumbnails are generated on background threads and
 appear as they finish.
 
+## Batch rename and duplicate
+
+Select several items and press F2 to rename them together, by find and
+replace or by a numbered pattern such as `Holiday ###`, with a preview.
+Either every item is renamed or none is. Duplicate (Ctrl+D or the
+right-click menu) copies items beside themselves as `name (2)`.
+
 ## Look and feel
 
 Items get a rounded card when the pointer is over them, and the folder a

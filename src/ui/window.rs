@@ -1034,6 +1034,10 @@ impl MainWindow {
             }
             return glib::Propagation::Stop;
         }
+        if control && key == keyname::d {
+            self.duplicate_selection();
+            return glib::Propagation::Stop;
+        }
         if key == keyname::F2 {
             self.rename_selection();
             return glib::Propagation::Stop;

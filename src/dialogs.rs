@@ -223,6 +223,125 @@ pub fn ask_failed_item(parent: &ApplicationWindow, message: &str) -> crate::tran
     }
 }
 
+/// Ask how to rename several items, previewing the result as the user
+/// types. Returns the renames to make.
+pub fn ask_batch_rename(
+    parent: &ApplicationWindow,
+    paths: &[PathBuf],
+) -> Option<Vec<crate::batch_rename::Rename>> {
+    use crate::batch_rename::{plan, Rename, Rule};
+    use std::{cell::RefCell, rc::Rc};
+
+    let title = format!("Rename {} items", paths.len());
+    let dialog = gtk::Dialog::with_buttons(
+        Some(&title),
+        Some(parent),
+        DialogFlags::MODAL,
+        &[
+            ("Cancel", ResponseType::Cancel),
+            ("Rename", ResponseType::Ok),
+        ],
+    );
+    dialog.set_default_size(460, -1);
+    let content = dialog.content_area();
+    content.set_spacing(8);
+    content.set_margin(12);
+
+    let replace = gtk::RadioButton::with_label("Find and replace");
+    let number = gtk::RadioButton::with_label_from_widget(&replace, "Number them");
+    let modes = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+    modes.add(&replace);
+    modes.add(&number);
+    content.add(&modes);
+
+    let field = |placeholder: &str| {
+        let entry = Entry::new();
+        entry.set_placeholder_text(Some(placeholder));
+        entry.set_activates_default(true);
+        content.add(&entry);
+        entry
+    };
+    let find = field("Find");
+    let with = field("Replace with");
+    let pattern = field("Pattern, for example: Holiday ###");
+
+    let preview = Label::new(None);
+    preview.set_halign(Align::Start);
+    preview.set_xalign(0.0);
+    preview.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    preview.set_max_width_chars(56);
+    content.add(&preview);
+
+    let planned = Rc::new(RefCell::new(Vec::<Rename>::new()));
+    let update = {
+        let (find, with, pattern) = (find.clone(), with.clone(), pattern.clone());
+        let (number, preview) = (number.clone(), preview.clone());
+        let planned = Rc::clone(&planned);
+        let ok = dialog.widget_for_response(ResponseType::Ok);
+        let paths = paths.to_vec();
+        Rc::new(move || {
+            let numbering = number.is_active();
+            find.set_visible(!numbering);
+            with.set_visible(!numbering);
+            pattern.set_visible(numbering);
+            let rule = if numbering {
+                Rule::Number {
+                    pattern: pattern.text().to_string(),
+                    start: 1,
+                }
+            } else {
+                Rule::Replace {
+                    find: find.text().to_string(),
+                    with: with.text().to_string(),
+                }
+            };
+            let (renames, text) = match plan(&paths, &rule) {
+                Ok(renames) => {
+                    let name = |path: &std::path::Path| {
+                        path.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    };
+                    let mut lines: Vec<String> = renames
+                        .iter()
+                        .take(8)
+                        .map(|(from, to)| format!("{}  →  {}", name(from), name(to)))
+                        .collect();
+                    if renames.len() > 8 {
+                        lines.push(format!("…and {} more", renames.len() - 8));
+                    }
+                    if renames.is_empty() {
+                        lines.push("No names change yet".into());
+                    }
+                    (renames, lines.join("\n"))
+                }
+                Err(error) => (Vec::new(), error),
+            };
+            preview.set_text(&text);
+            if let Some(ok) = &ok {
+                ok.set_sensitive(!renames.is_empty());
+            }
+            *planned.borrow_mut() = renames;
+        })
+    };
+    for entry in [&find, &with, &pattern] {
+        let update = Rc::clone(&update);
+        entry.connect_changed(move |_| update());
+    }
+    let refresh = Rc::clone(&update);
+    number.connect_toggled(move |_| refresh());
+
+    dialog.set_default_response(ResponseType::Ok);
+    dialog.show_all();
+    update();
+    find.grab_focus();
+    let response = dialog.run();
+    let renames = planned.borrow().clone();
+    dialog.close();
+    (response == ResponseType::Ok && !renames.is_empty()).then_some(renames)
+}
+
 pub fn show_about(parent: &ApplicationWindow) {
     let dialog = gtk::Dialog::with_buttons(
         Some("About"),

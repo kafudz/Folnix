@@ -808,6 +808,16 @@ impl BrowserPage {
             }
         }
 
+        if !in_trash {
+            let duplicate = menu_item("Duplicate", "Ctrl+D");
+            let this = self.clone();
+            duplicate.connect_activate(move |_| {
+                if let Some(main) = this.main_window() {
+                    main.duplicate_selection();
+                }
+            });
+            menu.append(&duplicate);
+        }
         let rename = menu_item("Rename…", "F2");
         let this = self.clone();
         rename.connect_activate(move |_| {

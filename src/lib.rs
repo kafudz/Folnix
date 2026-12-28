@@ -3,6 +3,7 @@
 
 pub mod apps;
 pub mod archive;
+pub mod batch_rename;
 pub mod bookmarks;
 pub mod cli;
 pub mod config;

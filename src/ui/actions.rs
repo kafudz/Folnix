@@ -235,6 +235,16 @@ impl MainWindow {
         });
     }
 
+    pub(super) fn duplicate_selection(&self) {
+        let Some((page, paths)) = self.selected_page() else {
+            return;
+        };
+        if page.in_listing() || page.in_trash() {
+            return;
+        }
+        page.duplicate_paths(paths);
+    }
+
     pub(super) fn rename_selection(&self) {
         let Some((page, paths)) = self.selected_page() else {
             return;
@@ -242,8 +252,13 @@ impl MainWindow {
         if page.in_listing() {
             return;
         }
-        if paths.len() != 1 {
-            page.set_status("Select one item to rename");
+        if paths.len() > 1 {
+            if let Some(renames) = crate::dialogs::ask_batch_rename(&self.window, &paths) {
+                page.spawn_operation("Renaming…", move || {
+                    crate::batch_rename::apply(&renames).map_err(|error| error.to_string())?;
+                    Ok(format!("{} item(s) renamed", renames.len()))
+                });
+            }
             return;
         }
         let Some(source) = paths.into_iter().next() else {
