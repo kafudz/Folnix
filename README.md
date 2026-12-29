@@ -125,6 +125,14 @@ replace or by a numbered pattern such as `Holiday ###`, with a preview.
 Either every item is renamed or none is. Duplicate (Ctrl+D or the
 right-click menu) copies items beside themselves as `name (2)`.
 
+## Properties: permissions and checksums
+
+For items you own, Properties lets you tick read, write and execute for
+owner, group and others. It can calculate a file's SHA-256 and check it
+(or a SHA-512) against the value a download page publishes. Changing
+ownership and applying permissions to a whole folder tree are not
+supported.
+
 ## Look and feel
 
 Items get a rounded card when the pointer is over them, and the folder a
@@ -152,9 +160,8 @@ highlight the downloaded file.
 |-----------|--------|---------|
 | `package/local/` | this checkout, including uncommitted changes | `cd package/local && makepkg -si` |
 | `package/git/` | the latest commit on GitHub (`folnix-git`) | `cd package/git && makepkg -si` |
-| `package/release/` | the tagged release source archive | `cd package/release && makepkg -si` |
 
-The `PKGBUILD` in `package/release/` builds tagged releases.
+The `PKGBUILD` in the repository root builds tagged releases.
 
 ## Build and install
 
@@ -174,10 +181,10 @@ sudo pacman -U folnix-*-1-x86_64.pkg.tar.zst
 ```
 
 or build the current tagged release from a checkout of this repo
-with the release PKGBUILD:
+with the PKGBUILD:
 
 ```sh
-cd package/release && makepkg -si
+makepkg -si
 ```
 
 Runtime dependencies: `gtk3`. Optional external helpers (declared
@@ -248,7 +255,7 @@ untested).
 Releases are git version tags (e.g. `0.3.8`). Pushing a tag runs
 the release workflow, which builds the Arch Linux package from
 the tag's source archive and attaches it to the GitHub Release;
-`package/release/PKGBUILD` tracks the latest tag.
+the PKGBUILD in this repo tracks the latest tag.
 
 License: GPL-2.0-or-later (see `COPYING`).
 

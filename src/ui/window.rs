@@ -766,8 +766,10 @@ impl MainWindow {
         }
         if !crate::dialogs::confirm_dialog(
             &self.window,
-            "File operations are still running. Stop them and quit?\n\n\
-             Finished items stay; unfinished copies are removed.",
+            "Stop file operations and quit?",
+            "Finished items stay; unfinished copies are removed.",
+            "Stop and Quit",
+            true,
         ) {
             return;
         }

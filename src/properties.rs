@@ -1,6 +1,20 @@
 //! Properties dialog and executable-bit helpers.
 
-use std::{cell::Cell, fs, os::unix::fs::MetadataExt, path::Path, rc::Rc};
+use crate::checksum::{digest_file, Digests};
+use std::{
+    cell::{Cell, RefCell},
+    fs, io,
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
+    path::Path,
+    rc::Rc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 use gtk::{
     gio, prelude::*, Align, ApplicationWindow, DialogFlags, Label, Orientation, ResponseType,
@@ -97,6 +111,139 @@ fn time_text(time: std::io::Result<std::time::SystemTime>) -> String {
     time.map(format_time).unwrap_or_else(|_| "—".into())
 }
 
+/// Set or clear permission bits, never through a symbolic link.
+fn change_mode(path: &Path, bit: u32, on: bool) -> io::Result<u32> {
+    // O_PATH works even on a file we cannot read.
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+        .open(path)?;
+    let metadata = handle.metadata()?;
+    if metadata.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the item is now a link",
+        ));
+    }
+    let old = metadata.mode() & 0o7777;
+    let mode = if on { old | bit } else { old & !bit };
+    fs::set_permissions(
+        format!("/proc/self/fd/{}", handle.as_raw_fd()),
+        fs::Permissions::from_mode(mode),
+    )?;
+    Ok(mode)
+}
+
+/// Nine check boxes for read, write and execute. Returns them with their
+/// bits, so other controls can keep them up to date.
+fn permission_boxes(card: &gtk::Box, mode: u32, is_dir: bool) -> Vec<(gtk::CheckButton, u32)> {
+    let grid = gtk::Grid::new();
+    grid.set_row_spacing(4);
+    grid.set_column_spacing(18);
+    let execute = if is_dir { "Open" } else { "Execute" };
+    for (column, title) in ["Read", "Write", execute].into_iter().enumerate() {
+        let label = Label::new(Some(title));
+        label.style_context().add_class("dim-label");
+        grid.attach(&label, column as i32 + 1, 0, 1, 1);
+    }
+    let mut boxes = Vec::new();
+    for (row, who) in ["Owner", "Group", "Others"].into_iter().enumerate() {
+        let label = Label::new(Some(who));
+        label.set_halign(Align::Start);
+        grid.attach(&label, 0, row as i32 + 1, 1, 1);
+        for column in 0..3 {
+            let bit = 0o400 >> (row * 3 + column);
+            let check = gtk::CheckButton::new();
+            check.set_halign(Align::Center);
+            check.set_active(mode & bit != 0);
+            let name = format!("{who} {}", ["read", "write", execute][column]);
+            check.set_tooltip_text(Some(&name));
+            grid.attach(&check, column as i32 + 1, row as i32 + 1, 1, 1);
+            boxes.push((check, bit));
+        }
+    }
+    card.add(&grid);
+    boxes
+}
+
+/// Calculate checksums on request, and compare them with one the user
+/// pastes. Setting `cancel` stops the calculation.
+fn checksum_card(content: &gtk::Box, path: &Path, cancel: &Arc<AtomicBool>) {
+    let card = card(content);
+    let button = gtk::Button::with_label("Calculate checksum");
+    button.set_halign(Align::Start);
+    card.add(&button);
+
+    let result = Label::new(None);
+    result.set_selectable(true);
+    result.set_xalign(0.0);
+    result.set_line_wrap(true);
+    result.set_line_wrap_mode(gtk::pango::WrapMode::Char);
+    result.set_max_width_chars(36);
+    result.set_no_show_all(true);
+    card.add(&result);
+
+    let expected = gtk::Entry::new();
+    expected.set_placeholder_text(Some("Paste the published SHA-256 or SHA-512"));
+    card.add(&expected);
+    let verdict = Label::new(None);
+    verdict.set_halign(Align::Start);
+    verdict.set_no_show_all(true);
+    card.add(&verdict);
+
+    let digests = Rc::new(RefCell::new(None::<Digests>));
+    let compare: Rc<dyn Fn()> = {
+        let (digests, expected, verdict) = (digests.clone(), expected.clone(), verdict.clone());
+        Rc::new(move || {
+            let text = expected.text();
+            match digests.borrow().as_ref() {
+                Some(digests) if !text.trim().is_empty() => {
+                    verdict.set_text(if digests.matches(&text) {
+                        "✓ Matches: the file is intact"
+                    } else {
+                        "✗ Does not match"
+                    });
+                    verdict.show();
+                }
+                _ => verdict.hide(),
+            }
+        })
+    };
+    let changed = compare.clone();
+    expected.connect_changed(move |_| changed());
+
+    let path = path.to_path_buf();
+    let cancel = cancel.clone();
+    button.connect_clicked(move |button| {
+        button.set_sensitive(false);
+        button.set_label("Calculating…");
+        let (sender, receiver) = async_channel::unbounded();
+        let (button, result) = (button.clone(), result.clone());
+        let (digests, compare) = (digests.clone(), compare.clone());
+        crate::ui::spawn_forwarder(receiver, move |done: io::Result<Digests>| {
+            match done {
+                Ok(done) => {
+                    result.set_text(&format!("SHA-256\n{}", done.sha256));
+                    *digests.borrow_mut() = Some(done);
+                    button.hide();
+                    compare();
+                }
+                Err(error) => {
+                    result.set_text(&format!("Cannot read the file: {error}"));
+                    button.set_label("Try again");
+                    button.set_sensitive(true);
+                }
+            }
+            result.show();
+            false
+        });
+        let (path, cancel) = (path.clone(), cancel.clone());
+        thread::spawn(move || {
+            let _ = sender.send_blocking(digest_file(&path, &cancel));
+        });
+    });
+}
+
 /// The name an id has in `/etc/passwd` or `/etc/group`, else the number.
 fn account_name(database: &str, id: u32) -> String {
     fs::read_to_string(database)
@@ -122,9 +269,17 @@ pub fn show_properties(parent: &ApplicationWindow, path: &Path) {
         &[("Close", ResponseType::Close)],
     );
     dialog.set_default_size(460, -1);
-    let content = dialog.content_area();
-    content.set_spacing(12);
+    // Scrolls on small screens.
+    let scroller = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_propagate_natural_height(true);
+    scroller.set_max_content_height(540);
+    let content = gtk::Box::new(Orientation::Vertical, 12);
     content.set_margin(16);
+    scroller.add(&content);
+    dialog.content_area().add(&scroller);
+    // Stops a running checksum when the dialog closes.
+    let cancel = Arc::new(AtomicBool::new(false));
 
     match &metadata {
         Err(error) => {
@@ -231,9 +386,18 @@ pub fn show_properties(parent: &ApplicationWindow, path: &Path) {
             );
             let mode_label = row(&access, "Permissions", &permissions_text(metadata.mode()));
 
+            // Links have no permissions of their own, and only the owner
+            // may change them.
+            let editable = !metadata.file_type().is_symlink()
+                && crate::ops::current_uid().is_some_and(|uid| uid == 0 || uid == metadata.uid());
+            let boxes = Rc::new(permission_boxes(&access_card, metadata.mode(), is_dir));
+            for (check, _) in boxes.iter() {
+                check.set_sensitive(editable);
+            }
+
             // Scripts and AppImages usually need the executable bit before
             // the desktop can launch them. Offer the toggle only there.
-            if is_executable_candidate(path, metadata) {
+            let toggle = (editable && is_executable_candidate(path, metadata)).then(|| {
                 let line = gtk::Box::new(Orientation::Horizontal, 12);
                 let text = Label::new(Some("Allow executing file as program"));
                 text.set_halign(Align::Start);
@@ -243,31 +407,73 @@ pub fn show_properties(parent: &ApplicationWindow, path: &Path) {
                 line.pack_start(&text, true, true, 0);
                 line.pack_end(&toggle, false, false, 0);
                 access_card.add(&line);
+                toggle
+            });
 
+            // Show what the disk says after any change, including a
+            // failed one. The flag stops that from counting as input.
+            let updating = Rc::new(Cell::new(false));
+            let refresh: Rc<dyn Fn()> = {
                 let target = path.to_path_buf();
-                let error_parent = parent.clone();
-                // Reverting a failed toggle flips the switch again; guard
-                // against re-entering the handler while we do that.
-                let updating = Rc::new(Cell::new(false));
+                let (boxes, toggle) = (boxes.clone(), toggle.clone());
+                let (updating, mode_label) = (updating.clone(), mode_label.clone());
+                Rc::new(move || {
+                    let Ok(metadata) = fs::symlink_metadata(&target) else {
+                        return;
+                    };
+                    updating.set(true);
+                    for (check, bit) in boxes.iter() {
+                        check.set_active(metadata.mode() & bit != 0);
+                    }
+                    if let Some(toggle) = &toggle {
+                        toggle.set_active(is_executable(&metadata));
+                    }
+                    mode_label.set_text(&permissions_text(metadata.mode()));
+                    updating.set(false);
+                })
+            };
+            let report = {
+                let (target, parent) = (path.to_path_buf(), parent.clone());
+                Rc::new(move |error: io::Error| {
+                    show_error(
+                        Some(&parent),
+                        &format!(
+                            "Cannot change the permissions of {}: {error}",
+                            target.display()
+                        ),
+                    );
+                })
+            };
+            for (check, bit) in boxes.iter() {
+                let (bit, target) = (*bit, path.to_path_buf());
+                let (updating, refresh) = (updating.clone(), refresh.clone());
+                let report = report.clone();
+                check.connect_toggled(move |check| {
+                    if updating.get() {
+                        return;
+                    }
+                    if let Err(error) = change_mode(&target, bit, check.is_active()) {
+                        report(error);
+                    }
+                    refresh();
+                });
+            }
+            if let Some(toggle) = &toggle {
+                let target = path.to_path_buf();
+                let (updating, refresh) = (updating.clone(), refresh.clone());
                 toggle.connect_active_notify(move |toggle| {
                     if updating.get() {
                         return;
                     }
                     if let Err(error) = set_executable(&target, toggle.is_active()) {
-                        updating.set(true);
-                        toggle.set_active(!toggle.is_active());
-                        updating.set(false);
-                        show_error(
-                            Some(&error_parent),
-                            &format!(
-                                "Cannot change the executable permission for {}: {error}",
-                                target.display()
-                            ),
-                        );
-                    } else if let Ok(metadata) = fs::metadata(&target) {
-                        mode_label.set_text(&permissions_text(metadata.mode()));
+                        report(error);
                     }
+                    refresh();
                 });
+            }
+
+            if metadata.is_file() {
+                checksum_card(&content, path, &cancel);
             }
         }
     }
@@ -278,6 +484,7 @@ pub fn show_properties(parent: &ApplicationWindow, path: &Path) {
         button.grab_focus();
     }
     dialog.run();
+    cancel.store(true, Ordering::Relaxed);
     dialog.close();
 }
 
@@ -333,6 +540,25 @@ pub fn is_executable_candidate(path: &Path, metadata: &fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_changes_touch_one_bit_and_skip_links() {
+        let dir = std::env::temp_dir().join(format!("folnix-mode-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("file");
+        fs::write(&file, b"x").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o4600)).unwrap();
+        assert_eq!(change_mode(&file, 0o040, true).unwrap(), 0o4640);
+        // Works even after read permission is gone.
+        assert_eq!(change_mode(&file, 0o400, false).unwrap(), 0o4240);
+        assert_eq!(change_mode(&file, 0o400, true).unwrap(), 0o4640);
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(change_mode(&link, 0o001, true).is_err());
+        assert_eq!(fs::metadata(&file).unwrap().mode() & 0o7777, 0o4640);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn permissions_read_like_ls() {

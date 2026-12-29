@@ -1,8 +1,7 @@
 //! Small modal dialogs shared across views.
 
 use gtk::{
-    prelude::*, Align, ApplicationWindow, DialogFlags, Entry, Label, MessageDialog, MessageType,
-    Orientation, ResponseType,
+    prelude::*, Align, ApplicationWindow, DialogFlags, Entry, Label, Orientation, ResponseType,
 };
 
 use std::path::PathBuf;
@@ -16,33 +15,133 @@ pub enum ConflictChoice {
     KeepBoth,
 }
 
-pub fn show_error(parent: Option<&ApplicationWindow>, message: &str) {
-    let dialog = MessageDialog::new(
-        parent,
-        DialogFlags::MODAL,
-        MessageType::Error,
-        gtk::ButtonsType::Close,
-        message,
-    );
-    dialog.set_title("Folnix");
-    dialog.run();
-    dialog.close();
+/// The colour and picture of a pop-up.
+#[derive(Debug, Clone, Copy)]
+enum Tone {
+    Question,
+    Warning,
+    Danger,
+    Password,
+    Info,
 }
 
-pub fn confirm_dialog(parent: &ApplicationWindow, message: &str) -> bool {
-    let dialog = MessageDialog::new(
-        Some(parent),
-        DialogFlags::MODAL,
-        MessageType::Question,
-        gtk::ButtonsType::Cancel,
-        message,
-    );
+/// How a pop-up button looks: plain, the recommended one, or one that
+/// destroys something.
+const PLAIN: &str = "";
+const SUGGESTED: &str = "suggested-action";
+const DESTRUCTIVE: &str = "destructive-action";
+
+/// The shared pop-up layout: a tinted icon beside a heading and an
+/// explanation. Returns the dialog and the text column, for extra
+/// widgets.
+fn popup(
+    parent: Option<&ApplicationWindow>,
+    tone: Tone,
+    heading: &str,
+    body: &str,
+    buttons: &[(&str, ResponseType, &str)],
+) -> (gtk::Dialog, gtk::Box) {
+    let dialog = gtk::Dialog::new();
     dialog.set_title("Folnix");
-    dialog.add_button("Continue", ResponseType::Ok);
-    dialog.set_default_response(ResponseType::Ok);
+    dialog.set_modal(true);
+    dialog.set_resizable(false);
+    dialog.set_transient_for(parent);
+    dialog.style_context().add_class("folnix-popup");
+    for (label, response, style) in buttons {
+        let button = dialog.add_button(label, *response);
+        if !style.is_empty() {
+            button.style_context().add_class(style);
+        }
+    }
+
+    let (icon, class) = match tone {
+        Tone::Question => ("dialog-question-symbolic", "question"),
+        Tone::Warning => ("dialog-warning-symbolic", "warning"),
+        Tone::Danger => ("user-trash-symbolic", "danger"),
+        Tone::Password => ("dialog-password-symbolic", "question"),
+        Tone::Info => ("help-about-symbolic", "question"),
+    };
+    let image = gtk::Image::from_icon_name(Some(icon), gtk::IconSize::Dialog);
+    image.set_pixel_size(28);
+    let badge = gtk::Box::new(Orientation::Vertical, 0);
+    badge.style_context().add_class("folnix-badge");
+    badge.style_context().add_class(class);
+    badge.set_valign(Align::Start);
+    badge.add(&image);
+
+    let column = gtk::Box::new(Orientation::Vertical, 8);
+    let text = |content: &str, class: &str| {
+        let label = Label::new(Some(content));
+        label.style_context().add_class(class);
+        label.set_halign(Align::Start);
+        label.set_xalign(0.0);
+        label.set_line_wrap(true);
+        label.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+        label.set_max_width_chars(46);
+        label.set_width_chars(34);
+        column.add(&label);
+    };
+    text(heading, "folnix-title");
+    if !body.is_empty() {
+        text(body, "folnix-body");
+    }
+
+    let row = gtk::Box::new(Orientation::Horizontal, 16);
+    row.style_context().add_class("folnix-popup-content");
+    row.pack_start(&badge, false, false, 0);
+    row.pack_start(&column, true, true, 0);
+    dialog.content_area().add(&row);
+    (dialog, column)
+}
+
+/// Show a pop-up and wait for one of its buttons.
+fn run_popup(dialog: &gtk::Dialog, default: ResponseType) -> ResponseType {
+    dialog.set_default_response(default);
+    dialog.show_all();
+    if let Some(button) = dialog.widget_for_response(default) {
+        button.grab_focus();
+    }
     let response = dialog.run();
     dialog.close();
-    response == ResponseType::Ok
+    response
+}
+
+pub fn show_error(parent: Option<&ApplicationWindow>, message: &str) {
+    let (dialog, _) = popup(
+        parent,
+        Tone::Warning,
+        "Something went wrong",
+        message,
+        &[("Close", ResponseType::Close, SUGGESTED)],
+    );
+    run_popup(&dialog, ResponseType::Close);
+}
+
+/// Ask before doing `action`. When it destroys data the button says so
+/// in red, and Enter cancels.
+pub fn confirm_dialog(
+    parent: &ApplicationWindow,
+    heading: &str,
+    body: &str,
+    action: &str,
+    destructive: bool,
+) -> bool {
+    let (tone, style, default) = if destructive {
+        (Tone::Danger, DESTRUCTIVE, ResponseType::Cancel)
+    } else {
+        (Tone::Question, SUGGESTED, ResponseType::Ok)
+    };
+    let (dialog, _) = popup(
+        Some(parent),
+        tone,
+        heading,
+        body,
+        &[
+            ("Cancel", ResponseType::Cancel, PLAIN),
+            (action, ResponseType::Ok, style),
+        ],
+    );
+    run_popup(&dialog, default) == ResponseType::Ok
 }
 
 /// Ask whether existing destination names may be replaced. Returns `Skip`
@@ -53,38 +152,37 @@ pub fn ask_replace_conflicts(parent: &ApplicationWindow, conflicts: &[PathBuf]) 
     let shown = names.iter().take(8).cloned().collect::<Vec<_>>().join("\n");
     let remaining = names.len().saturating_sub(8);
     let count = conflicts.len();
-    let mut message = if count == 1 {
-        format!("“{}” already exists in this folder.\n\nReplace it?", shown)
+    let heading = if count == 1 {
+        format!("“{shown}” already exists")
     } else {
-        format!("{count} items already exist in this folder:\n\n{shown}")
+        format!("{count} items already exist")
+    };
+    let mut body = if count == 1 {
+        "There is an item with that name in this folder.".to_owned()
+    } else {
+        shown
     };
     if remaining > 0 {
-        message.push_str(&format!("\n…and {remaining} more"));
-    }
-    if count > 1 {
-        message.push_str("\n\nReplace them?");
+        body.push_str(&format!("\n…and {remaining} more"));
     }
     if conflicts.iter().any(|path| path.is_dir()) {
-        message.push_str("\n\nReplacing a folder deletes everything that is in it now.");
+        body.push_str("\n\nReplacing a folder deletes everything that is in it now.");
     }
 
-    let dialog = MessageDialog::new(
+    let (dialog, _) = popup(
         Some(parent),
-        DialogFlags::MODAL,
-        MessageType::Question,
-        gtk::ButtonsType::None,
-        message.as_str(),
+        Tone::Question,
+        &heading,
+        &body,
+        &[
+            ("Cancel", ResponseType::Cancel, PLAIN),
+            ("Skip", ResponseType::No, PLAIN),
+            ("Keep Both", ResponseType::Apply, SUGGESTED),
+            ("Replace", ResponseType::Yes, DESTRUCTIVE),
+        ],
     );
-    dialog.set_title("Replace existing items?");
-    dialog.add_button("Cancel", ResponseType::Cancel);
-    dialog.add_button("Skip", ResponseType::No);
-    dialog.add_button("Keep Both", ResponseType::Apply);
-    dialog.add_button("Replace", ResponseType::Yes);
-    // Default to the non-destructive choice.
-    dialog.set_default_response(ResponseType::Cancel);
-    let response = dialog.run();
-    dialog.close();
-    match response {
+    // Default to the choice that changes nothing.
+    match run_popup(&dialog, ResponseType::Cancel) {
         ResponseType::Yes => ConflictChoice::Replace,
         ResponseType::No => ConflictChoice::Skip,
         ResponseType::Apply => ConflictChoice::KeepBoth,
@@ -113,62 +211,53 @@ pub fn ask_text(
     prompt: &str,
     initial: &str,
 ) -> Option<String> {
-    let dialog = gtk::Dialog::with_buttons(
-        Some(title),
+    let (dialog, column) = popup(
         Some(parent),
-        DialogFlags::MODAL,
-        &[("Cancel", ResponseType::Cancel), ("OK", ResponseType::Ok)],
+        Tone::Question,
+        title,
+        prompt,
+        &[
+            ("Cancel", ResponseType::Cancel, PLAIN),
+            ("OK", ResponseType::Ok, SUGGESTED),
+        ],
     );
-    dialog.set_default_size(360, 100);
-    let content = dialog.content_area();
-    let label = Label::new(Some(prompt));
-    label.set_halign(Align::Start);
     let entry = Entry::new();
     entry.set_text(initial);
     entry.set_activates_default(true);
-    entry.select_region(0, -1);
-    content.add(&label);
-    content.add(&entry);
-    dialog.show_all();
+    column.add(&entry);
     dialog.set_default_response(ResponseType::Ok);
+    dialog.show_all();
+    entry.grab_focus();
     let response = dialog.run();
     let text = entry.text().to_string();
     dialog.close();
-    if response == ResponseType::Ok {
-        Some(text)
-    } else {
-        None
-    }
+    (response == ResponseType::Ok).then_some(text)
 }
 
 /// Prompt for an archive password. The input is hidden.
 pub fn ask_password(parent: &ApplicationWindow, archive: &std::path::Path) -> Option<String> {
-    let dialog = gtk::Dialog::with_buttons(
-        Some("Password required"),
+    let name = archive.file_name().unwrap_or(archive.as_os_str());
+    let (dialog, column) = popup(
         Some(parent),
-        DialogFlags::MODAL,
+        Tone::Password,
+        "Password required",
+        &format!(
+            "“{}” is encrypted. Enter its password.",
+            name.to_string_lossy()
+        ),
         &[
-            ("Cancel", ResponseType::Cancel),
-            ("Extract", ResponseType::Ok),
+            ("Cancel", ResponseType::Cancel, PLAIN),
+            ("Extract", ResponseType::Ok, SUGGESTED),
         ],
     );
-    dialog.set_default_size(360, 100);
-    let content = dialog.content_area();
-    let name = archive.file_name().unwrap_or(archive.as_os_str());
-    let label = Label::new(Some(&format!(
-        "“{}” is encrypted. Enter its password:",
-        name.to_string_lossy()
-    )));
-    label.set_halign(Align::Start);
-    label.set_line_wrap(true);
     let entry = Entry::new();
     entry.set_visibility(false);
     entry.set_input_purpose(gtk::InputPurpose::Password);
     entry.set_activates_default(true);
-    content.add(&label);
-    content.add(&entry);
-    dialog.show_all();
+    column.add(&entry);
     dialog.set_default_response(ResponseType::Ok);
+    dialog.show_all();
+    entry.grab_focus();
     let response = dialog.run();
     let text = entry.text().to_string();
     dialog.close();
@@ -177,22 +266,13 @@ pub fn ask_password(parent: &ApplicationWindow, archive: &std::path::Path) -> Op
 
 /// The hamburger menu's "Credits" entry.
 pub fn show_credits(parent: &ApplicationWindow) {
-    let dialog = gtk::Dialog::with_buttons(
-        Some("Credits"),
+    let (dialog, _) = popup(
         Some(parent),
-        DialogFlags::MODAL,
-        &[("Close", ResponseType::Close)],
+        Tone::Info,
+        "Dadang Mahfud",
+        "aka kafudz",
+        &[("Close", ResponseType::Close, SUGGESTED)],
     );
-    let content = dialog.content_area();
-    content.set_spacing(8);
-    content.set_margin(16);
-    let name = Label::new(None);
-    name.set_markup("<span size=\"large\" weight=\"bold\">Dadang Mahfud</span>");
-    let alias = Label::new(Some("aka kafudz"));
-    alias.style_context().add_class("dim-label");
-    content.add(&name);
-    content.add(&alias);
-    dialog.set_default_size(260, -1);
     dialog.connect_response(|dialog, _| dialog.close());
     dialog.show_all();
 }
@@ -200,22 +280,19 @@ pub fn show_credits(parent: &ApplicationWindow) {
 /// An item failed during a copy or move: what now?
 pub fn ask_failed_item(parent: &ApplicationWindow, message: &str) -> crate::transfer::Answer {
     use crate::transfer::Answer;
-    let dialog = MessageDialog::new(
+    let (dialog, _) = popup(
         Some(parent),
-        DialogFlags::MODAL,
-        MessageType::Warning,
-        gtk::ButtonsType::None,
+        Tone::Warning,
+        "Could not copy an item",
         message,
+        &[
+            ("Cancel", ResponseType::Cancel, PLAIN),
+            ("Skip All", ResponseType::No, PLAIN),
+            ("Skip", ResponseType::Reject, PLAIN),
+            ("Retry", ResponseType::Yes, SUGGESTED),
+        ],
     );
-    dialog.set_title("Could not copy an item");
-    dialog.add_button("Cancel", ResponseType::Cancel);
-    dialog.add_button("Skip All", ResponseType::No);
-    dialog.add_button("Skip", ResponseType::Reject);
-    dialog.add_button("Retry", ResponseType::Yes);
-    dialog.set_default_response(ResponseType::Yes);
-    let response = dialog.run();
-    dialog.close();
-    match response {
+    match run_popup(&dialog, ResponseType::Yes) {
         ResponseType::Yes => Answer::Retry,
         ResponseType::Reject => Answer::Skip,
         ResponseType::No => Answer::SkipAll,

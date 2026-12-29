@@ -163,15 +163,25 @@ impl MainWindow {
         let in_trash = page.in_trash();
         let confirm = self.state.config.borrow().confirm_delete;
         if confirm {
-            let message = if permanent || in_trash {
-                format!(
-                    "Permanently delete {} item(s)? This cannot be undone.",
-                    paths.len()
+            let count = paths.len();
+            let confirmed = if permanent || in_trash {
+                crate::dialogs::confirm_dialog(
+                    &self.window,
+                    &format!("Permanently delete {count} item(s)?"),
+                    "This cannot be undone.",
+                    "Delete",
+                    true,
                 )
             } else {
-                format!("Move {} item(s) to Trash?", paths.len())
+                crate::dialogs::confirm_dialog(
+                    &self.window,
+                    &format!("Move {count} item(s) to Trash?"),
+                    "You can restore them from the Trash.",
+                    "Move to Trash",
+                    false,
+                )
             };
-            if !crate::dialogs::confirm_dialog(&self.window, &message) {
+            if !confirmed {
                 return;
             }
         }
@@ -486,7 +496,13 @@ impl MainWindow {
                 return;
             }
         };
-        if !crate::dialogs::confirm_dialog(&self.window, "Empty the Trash permanently?") {
+        if !crate::dialogs::confirm_dialog(
+            &self.window,
+            "Empty the Trash?",
+            "Everything in it is deleted permanently.",
+            "Empty Trash",
+            true,
+        ) {
             return;
         }
         match context.empty_snapshot(&snapshot) {
