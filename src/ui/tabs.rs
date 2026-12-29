@@ -25,6 +25,7 @@ fn launch_application(window: &ApplicationWindow, path: &Path) {
     }
 }
 
+mod actions_menu;
 mod dnd;
 mod fileops;
 mod hover;
@@ -908,6 +909,9 @@ impl BrowserPage {
             }
         }
 
+        if !in_trash {
+            self.append_custom_actions(&menu);
+        }
         menu.append(&gtk::SeparatorMenuItem::new());
         let properties = menu_item("Properties", "");
         let this = self.clone();

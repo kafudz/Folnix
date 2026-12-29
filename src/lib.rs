@@ -8,6 +8,7 @@ pub mod bookmarks;
 pub mod checksum;
 pub mod cli;
 pub mod config;
+pub mod custom_actions;
 pub mod dialogs;
 pub mod dnd;
 pub mod filemanager1;

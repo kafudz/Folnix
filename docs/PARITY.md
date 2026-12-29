@@ -33,7 +33,7 @@ Status key: ✅ implemented · ◐ partial · ❌ missing
 | Search | ✅ advanced search | ◐ | Recursive name search; no content/date/size/type filters yet |
 | File associations / Open With | ✅ | ✅ | Via GIO app info; terminal wrapping for TUI apps |
 | Single-click to open | ✅ preference | ✅ | Preference, persisted |
-| Custom actions (user context-menu commands) | ✅ | ❌ | — |
+| Custom actions (user context-menu commands) | ✅ | ◐ | DES-EMA `.desktop` subset: MimeTypes, Basenames, SelectionCount; no submenus |
 | Translations | ✅ gettext, many languages | ◐ | Dependency-free catalogs (id/de/es/fr/pt/ja) for menus/toolbar; dialogs/preferences still English |
 | Single instance | ✅ | ✅ | Unix-socket forwarding, `--new-win` |
 | Twin/split pane | ✅ (in some builds) | ✅ | Dual pane via “Open in New Pane” context menus or the Dual Pane main-menu toggle, with “Copy/Move to Other Pane” for cross-pane transfers like drag-and-drop; close it from the second pane’s tab-bar × or the “Close Pane” menu entries; closing the last tab of either pane collapses to the remaining pane (second-pane tabs are promoted into the main pane), and the divider keeps its proportion across window resizes |
@@ -47,9 +47,8 @@ Status key: ✅ implemented · ◐ partial · ❌ missing
    (`sftp://`, `smb://`, `davs://`, …) through GIO in the model
    layer instead of requiring a FUSE mount first. This also unlocks
    remote-trash behaviour. Biggest remaining gap.
-2. **Custom actions** — `[custom_commands]` from the profile config
-   appearing in context menus, with the usual `%f`/`%F`/`%d`
-   expansions. Small surface, signature upstream feature.
+2. **Custom actions** — basic `.desktop` actions are built in; submenus,
+   icons and the remaining conditions remain.
 3. **Desktop completeness** — saved icon positions and
    per-monitor wallpaper selection.
 4. **Translation completeness** — migrate catalogs to gettext `.po`

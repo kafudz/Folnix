@@ -826,6 +826,20 @@ impl MainWindow {
         });
         menu.append(&preferences);
 
+        let custom = menu_item("Custom Actions…", "");
+        let this = self.clone();
+        custom.connect_activate(move |_| {
+            let folder = crate::custom_actions::actions_dir(&glib::user_data_dir());
+            match crate::custom_actions::ensure_example(&folder) {
+                Ok(()) => this.open_path(&folder, true),
+                Err(error) => crate::dialogs::show_error(
+                    Some(&this.window),
+                    &format!("Cannot create {}: {error}", folder.display()),
+                ),
+            }
+        });
+        menu.append(&custom);
+
         let credits = menu_item("Credits", "");
         let this = self.clone();
         credits.connect_activate(move |_| {

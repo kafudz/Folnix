@@ -133,6 +133,30 @@ owner, group and others. It can calculate a file's SHA-256 and check it
 ownership and applying permissions to a whole folder tree are not
 supported.
 
+## Custom actions
+
+Add your own right-click entries as `.desktop` files in
+`~/.local/share/file-manager/actions/` (the format PCManFM reads). The
+menu button's "Custom Actions…" opens that folder and creates an
+example. For instance:
+
+```ini
+[Desktop Entry]
+Type=Action
+Name=Set as Wallpaper
+Profiles=main;
+
+[X-Action-Profile main]
+Exec=feh --bg-fill %f
+MimeTypes=image/*;
+SelectionCount==1
+```
+
+Codes: `%f` file, `%F` all files, `%u`/`%U` URIs, `%d` folder, `%b`
+name, `%c` count. Commands run without a shell, so pipes and `&&` need a
+script. Supported conditions are `MimeTypes`, `Basenames` and
+`SelectionCount`; actions using others, and submenus, are not shown.
+
 ## Look and feel
 
 Items get a rounded card when the pointer is over them, and the folder a
@@ -160,9 +184,8 @@ highlight the downloaded file.
 |-----------|--------|---------|
 | `package/local/` | this checkout, including uncommitted changes | `cd package/local && makepkg -si` |
 | `package/git/` | the latest commit on GitHub (`folnix-git`) | `cd package/git && makepkg -si` |
-| `package/release/` | the tagged release source archive | `cd package/release && makepkg -si` |
 
-The `PKGBUILD` in `package/release/` builds tagged releases.
+The `PKGBUILD` in the repository root builds tagged releases.
 
 ## Build and install
 
@@ -182,10 +205,10 @@ sudo pacman -U folnix-*-1-x86_64.pkg.tar.zst
 ```
 
 or build the current tagged release from a checkout of this repo
-with the release PKGBUILD:
+with the PKGBUILD:
 
 ```sh
-cd package/release && makepkg -si
+makepkg -si
 ```
 
 Runtime dependencies: `gtk3`. Optional external helpers (declared
@@ -219,7 +242,6 @@ ones today:
   their local FUSE path (e.g. Android MTP via `gvfs-mtp`, iPhone AFC
   via `gvfs-afc`); seamless `sftp://`/`smb://` browsing and remote
   trash are not there yet
-- No custom context-menu actions
 - 7z passwords apply to extraction only: Folnix cannot create
   encrypted archives, and encrypted zip or RAR archives are not handled
   by the password prompt. Deflate64 and other 7z coders are rejected
@@ -256,7 +278,7 @@ untested).
 Releases are git version tags (e.g. `0.3.8`). Pushing a tag runs
 the release workflow, which builds the Arch Linux package from
 the tag's source archive and attaches it to the GitHub Release;
-`package/release/PKGBUILD` tracks the latest tag.
+the PKGBUILD in this repo tracks the latest tag.
 
 License: GPL-2.0-or-later (see `COPYING`).
 
