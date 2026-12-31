@@ -735,6 +735,7 @@ impl MainWindow {
         }
         self.sync_sidebar_selection();
         self.update_navigation_buttons();
+        self.sync_zoom_slider();
         self.apply_config_visibility();
     }
 

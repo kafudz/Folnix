@@ -37,8 +37,10 @@ listed there too.
   `computer://`
 - Live folder watching: external creates, deletes, renames, and edits
   update just the affected entries, preserving selection and scroll
-- Status bar with a disk-usage slider for the current folder's
-  filesystem next to the free-space readout
+- Status bar with an icon size slider, and a disk-usage bar for the
+  current folder's filesystem next to the free-space readout
+- “Remember last state” (Preferences, on by default): reopens the
+  last tabs, second pane, hidden-file setting and window size
 - Full keyboard and context-menu operations: open / Open With
   (terminal-aware), copy/cut/paste, Copy Path / Copy Path as URI,
   F9 toggles the side pane,

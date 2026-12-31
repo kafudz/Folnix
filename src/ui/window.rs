@@ -7,16 +7,23 @@ use crate::ui::queue;
 impl MainWindow {
     pub(crate) fn new(state: AppState) -> Self {
         let config = state.config.borrow();
+        // Saved geometry only applies with "Remember last state" on.
+        let (width, height) = if config.remember_state {
+            (config.window_width, config.window_height)
+        } else {
+            let defaults = AppConfig::default();
+            (defaults.window_width, defaults.window_height)
+        };
         let window = ApplicationWindow::builder()
             .application(&state.app)
             .title("Folnix")
-            .default_width(config.window_width)
-            .default_height(config.window_height)
+            .default_width(width)
+            .default_height(height)
             .build();
-        if config.window_position_saved {
+        if config.remember_state && config.window_position_saved {
             window.move_(config.window_x, config.window_y);
         }
-        if config.window_maximized {
+        if config.remember_state && config.window_maximized {
             window.maximize();
         }
 
@@ -264,11 +271,28 @@ impl MainWindow {
         overlay.add(&split_pane);
         overlay.add_overlay(&transfer_card);
 
+        // Icon size slider for the main pane, left of the disk usage
+        // bar; the same steps as Ctrl+Plus / Ctrl+Minus.
+        let zoom_slider = gtk::Scale::with_range(
+            Orientation::Horizontal,
+            f64::from(ICON_ZOOM_MIN),
+            f64::from(ICON_ZOOM_MAX),
+            1.0,
+        );
+        zoom_slider.set_widget_name("folnix-zoom-slider");
+        zoom_slider.set_draw_value(false);
+        zoom_slider.set_round_digits(0);
+        zoom_slider.set_size_request(110, -1);
+        zoom_slider.set_valign(Align::Center);
+        zoom_slider.set_tooltip_text(Some(tr("Icon size")));
+
         let status_bar = GtkBox::new(Orientation::Horizontal, 0);
         status_bar.set_widget_name("folnix-statusbar");
         status_bar.pack_start(&status, true, true, 0);
         status_bar.pack_end(&disk_status, false, false, 0);
         status_bar.pack_end(&disk_bar, false, false, 6);
+        // Packed after the disk bar, so it sits to its left.
+        status_bar.pack_end(&zoom_slider, false, false, 6);
 
         // Right column: address bar (left) and the shorter search
         // bar (right) on top, then the tabs, then the status bar.
@@ -330,6 +354,7 @@ impl MainWindow {
             search_entry,
             disk_status,
             disk_bar,
+            zoom_slider,
             sidebar,
             sidebar_box,
             sidebar_store,
@@ -453,6 +478,22 @@ impl MainWindow {
         });
 
         let this = self.clone();
+        self.zoom_slider.connect_value_changed(move |slider| {
+            if let Some(page) = this.active_page() {
+                page.set_zoom(slider.value().round() as i32);
+            }
+        });
+        // "switch-page" runs before the notebook updates its current
+        // page, so resync the slider once it has.
+        for pane in &self.panes {
+            let this = self.clone();
+            pane.notebook.connect_switch_page(move |_, _, _| {
+                let this = this.clone();
+                glib::idle_add_local_once(move || this.sync_zoom_slider());
+            });
+        }
+
+        let this = self.clone();
         self.close_pane
             .connect_clicked(move |_| this.close_second_pane());
 
@@ -471,7 +512,9 @@ impl MainWindow {
             .connect_button_release_event(move |pane, _| {
                 this.split_dragging.set(false);
                 let width = pane.allocated_width();
-                if width > 0 {
+                // Button events bubble up from the file views; with one
+                // pane the position says nothing about the divider.
+                if this.dual.get() && width > 0 {
                     this.split_ratio
                         .set(f64::from(pane.position()) / f64::from(width));
                 }
@@ -671,30 +714,20 @@ impl MainWindow {
         });
 
         let this = self.clone();
-        self.window.connect_delete_event(move |window, _| {
-            this.state.save_window_state(window);
-            this.state.save_config();
+        self.window.connect_delete_event(move |_, _| {
+            this.save_state();
             glib::Propagation::Proceed
         });
 
         let this = self.clone();
-        self.window.connect_destroy(move |window| {
+        self.window.connect_destroy(move |_| {
             for page in this.all_pages().iter() {
                 page.stop_directory_watch();
                 page.cancel_scan();
                 page.generation.set(page.generation.get().wrapping_add(1));
                 page.release_background();
             }
-            this.state.save_window_state(window);
-            if let Some(page) = this.active_page() {
-                let path = page.path.borrow().to_string_lossy().into_owned();
-                let _ = this
-                    .state
-                    .config
-                    .borrow_mut()
-                    .set("ui", "last_folder", &path);
-            }
-            this.state.save_config();
+            this.save_state();
             this.state
                 .windows
                 .borrow_mut()
@@ -761,7 +794,10 @@ impl MainWindow {
     /// Quit, asking first if file operations are still queued. Stopping
     /// them waits for the current one to clean up.
     fn request_quit(&self) {
+        // Quitting the application does not send the window a close
+        // event, so save here too.
         if queue::pending() == 0 {
+            self.save_state();
             self.state.app.quit();
             return;
         }
@@ -774,6 +810,7 @@ impl MainWindow {
         ) {
             return;
         }
+        self.save_state();
         queue::cancel_all();
         let app = self.state.app.clone();
         glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
@@ -950,18 +987,21 @@ impl MainWindow {
             if let Some(page) = self.active_page() {
                 page.set_zoom(page.zoom.get() + 1);
             }
+            self.sync_zoom_slider();
             return glib::Propagation::Stop;
         }
         if control && (key == keyname::minus || key == keyname::KP_Subtract) {
             if let Some(page) = self.active_page() {
                 page.set_zoom(page.zoom.get() - 1);
             }
+            self.sync_zoom_slider();
             return glib::Propagation::Stop;
         }
         if control && (key == keyname::_0 || key == keyname::KP_0) {
             if let Some(page) = self.active_page() {
                 page.set_zoom(0);
             }
+            self.sync_zoom_slider();
             return glib::Propagation::Stop;
         }
         if control && key == keyname::q {

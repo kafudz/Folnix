@@ -369,5 +369,40 @@ fn list_reload_test() {
     window.close_page(&second);
     drop(second);
     pump(&|| weak.upgrade().is_none());
+
+    // The status bar slider drives the active page's icon size.
+    let slider = window.test_zoom_slider();
+    slider.set_value(3.0);
+    assert_eq!(page.test_zoom(), 3);
+    slider.set_value(0.0);
+    assert_eq!(page.test_zoom(), 0);
+
+    // Tabs and the second pane round-trip through a session.
+    let other = root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    window.open_path(&other, true);
+    window.open_in_new_pane(&work, false);
+    window
+        .test_pane_page(false, 0)
+        .expect("first tab")
+        .test_reload_as_list();
+    let mut session = window.test_session();
+    assert_eq!(session.tabs[0], [work.clone(), other.clone()]);
+    assert_eq!(session.tabs[1], std::slice::from_ref(&work));
+    assert!(session.dual);
+    // A folder deleted since the last run is skipped, and the active
+    // index follows the tab it pointed at.
+    session.tabs[0] = vec![work.clone(), root.join("gone"), other.clone()];
+    session.active[0] = 2;
+    let restored = folnix::ui::MainWindow::for_tests(state.clone());
+    restored.test_register(&state);
+    assert!(restored.test_restore_session(&session));
+    assert_eq!(restored.test_pane_len(false), 2);
+    assert_eq!(restored.test_pane_len(true), 1);
+    assert!(restored.test_dual());
+    assert_eq!(restored.test_session().tabs[0], [work.clone(), other]);
+    assert_eq!(restored.test_session().active[0], 1);
+    let empty = folnix::Session::default();
+    assert!(!restored.test_restore_session(&empty));
     let _ = std::fs::remove_dir_all(&root);
 }

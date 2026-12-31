@@ -47,6 +47,11 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
             .map(|window| window.dual.get())
             .unwrap_or(false),
     );
+    let remember = gtk::CheckButton::with_label(tr("Remember last state"));
+    remember.set_active(config.remember_state);
+    remember.set_tooltip_text(Some(tr(
+        "Reopen the last tabs, panes, hidden files and window size at the next launch",
+    )));
     // Side pane content: places list or folder tree (the tree loads
     // lazily as rows expand).
     let pane_heading = Label::new(Some(tr("Side Pane")));
@@ -56,12 +61,11 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
     let pane_tree = gtk::RadioButton::with_label_from_widget(&pane_places, tr("Folder Tree"));
     pane_places.set_active(config.side_pane_mode != SidePaneMode::DirectoryTree);
     pane_tree.set_active(config.side_pane_mode == SidePaneMode::DirectoryTree);
-    content.add(&pane_places);
-    content.add(&pane_tree);
 
     let show_tabs = gtk::CheckButton::with_label(tr("Always show tab bar"));
     show_tabs.set_active(config.show_tabs);
     for button in [
+        &remember,
         &hidden,
         &use_trash,
         &confirm_delete,
@@ -171,6 +175,7 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
     dialog.show_all();
     dialog.run();
     let mut config = state.config.borrow_mut();
+    config.remember_state = remember.is_active();
     config.use_trash = use_trash.is_active();
     config.confirm_delete = confirm_delete.is_active();
     config.single_click = single_click.is_active();

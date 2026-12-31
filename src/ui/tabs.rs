@@ -403,6 +403,11 @@ impl BrowserPage {
 
     #[doc(hidden)]
     #[allow(dead_code)]
+    pub fn test_zoom(&self) -> i32 {
+        self.zoom.get()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
     pub fn test_path(&self) -> PathBuf {
         self.path.borrow().clone()
     }

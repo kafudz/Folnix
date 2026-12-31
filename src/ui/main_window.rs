@@ -28,6 +28,7 @@ pub struct MainWindow {
     pub(super) search_entry: SearchEntry,
     pub(super) disk_status: Label,
     pub(super) disk_bar: gtk::LevelBar,
+    pub(super) zoom_slider: gtk::Scale,
     pub(super) sidebar: TreeView,
     pub(super) sidebar_box: GtkBox,
     pub(super) reload_button: Button,
@@ -54,6 +55,100 @@ impl MainWindow {
     #[allow(dead_code)]
     pub fn for_tests(state: AppState) -> Self {
         Self::new(state)
+    }
+
+    /// Show the active page's icon size on the status bar slider.
+    pub(super) fn sync_zoom_slider(&self) {
+        if let Some(page) = self.active_page() {
+            self.zoom_slider.set_value(f64::from(page.zoom.get()));
+        }
+    }
+
+    /// The open tabs and panes as they are now.
+    pub(super) fn current_session(&self) -> Session {
+        let mut session = Session {
+            dual: self.dual.get(),
+            show_hidden: self.active_page().is_some_and(|page| page.hidden.get()),
+            split_permille: (clamp_split_ratio(self.split_ratio.get()) * 1000.0).round() as u32,
+            ..Session::default()
+        };
+        for (index, pane) in self.panes.iter().enumerate() {
+            session.tabs[index] = pane
+                .snapshot()
+                .iter()
+                .map(|page| page.path.borrow().clone())
+                .collect();
+            session.active[index] = pane.notebook.current_page().unwrap_or(0) as usize;
+        }
+        session
+    }
+
+    /// Reopen saved tabs, skipping folders that no longer exist.
+    /// Returns false, opening nothing, if no main-pane tab survives.
+    pub(super) fn restore_session(&self, session: &Session) -> bool {
+        let usable = |pane: usize| -> (Vec<PathBuf>, usize) {
+            let mut tabs = Vec::new();
+            let mut active = 0;
+            for (index, path) in session.tabs[pane].iter().enumerate() {
+                if is_virtual_path(path) || path.is_dir() {
+                    if index <= session.active[pane] {
+                        active = tabs.len();
+                    }
+                    tabs.push(path.clone());
+                }
+            }
+            (tabs, active)
+        };
+        let (main, main_active) = usable(0);
+        if main.is_empty() {
+            return false;
+        }
+        for path in main {
+            self.add_tab_to(path, false);
+        }
+        self.panes[0]
+            .notebook
+            .set_current_page(Some(main_active as u32));
+        let (second, second_active) = usable(1);
+        if session.dual && !second.is_empty() {
+            self.split_ratio.set(clamp_split_ratio(
+                f64::from(session.split_permille) / 1000.0,
+            ));
+            self.show_second_pane();
+            for path in second {
+                self.add_tab_to(path, true);
+            }
+            self.panes[1]
+                .notebook
+                .set_current_page(Some(second_active as u32));
+        }
+        if session.show_hidden {
+            for page in self.all_pages() {
+                page.set_hidden(true);
+            }
+        }
+        self.on_page_switch_pane(false);
+        true
+    }
+
+    /// Record window size, last folder and open tabs, then write the
+    /// configuration. Called on close and on quit.
+    pub(super) fn save_state(&self) {
+        self.state.save_window_state(&self.window);
+        let session = self.current_session();
+        let last = self.active_page().map(|page| page.path.borrow().clone());
+        {
+            let mut config = self.state.config.borrow_mut();
+            if let Some(path) = last {
+                let _ = config.set("ui", "last_folder", &path.to_string_lossy());
+            }
+            if config.remember_state {
+                config.set_session(&session);
+            } else {
+                config.clear_session();
+            }
+        }
+        self.state.save_config();
     }
 
     pub(super) fn connect_volume_monitor(&self) {
@@ -167,6 +262,21 @@ impl MainWindow {
     #[allow(dead_code)]
     pub fn test_disk_bar(&self) -> gtk::LevelBar {
         self.disk_bar.clone()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_zoom_slider(&self) -> gtk::Scale {
+        self.zoom_slider.clone()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_session(&self) -> Session {
+        self.current_session()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_restore_session(&self, session: &Session) -> bool {
+        self.restore_session(session)
     }
     #[doc(hidden)]
     #[allow(dead_code)]

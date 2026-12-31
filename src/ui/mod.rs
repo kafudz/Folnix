@@ -33,7 +33,7 @@ use crate::{
     archive::{self, ArchiveFormat},
     bookmarks::{self, Bookmarks},
     cli::CliOptions,
-    config::{AppConfig, SidePaneMode, ViewMode},
+    config::{AppConfig, Session, SidePaneMode, ViewMode},
     filter::HiddenFilter,
     ipc::{self, IpcRequest, IpcServer},
     model::{

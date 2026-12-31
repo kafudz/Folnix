@@ -147,7 +147,10 @@ impl AppState {
 
         if !options.directories.is_empty() {
             self.open_paths(options.directories.clone(), options.new_window);
-        } else if (!options.desktop || options.new_window) && !preference_only {
+        } else if (!options.desktop || options.new_window)
+            && !preference_only
+            && !self.open_session()
+        {
             self.open_paths(
                 vec![window_default_path(&self.config.borrow())],
                 options.new_window,
@@ -166,6 +169,27 @@ impl AppState {
 
     pub(super) fn last_window(&self) -> Option<MainWindow> {
         self.windows.borrow().last().cloned()
+    }
+
+    /// On a plain launch, reopen the last tabs and panes if "Remember
+    /// last state" is on. Returns false if there is nothing to restore.
+    fn open_session(&self) -> bool {
+        let session = {
+            let config = self.config.borrow();
+            if !config.remember_state || !self.windows.borrow().is_empty() {
+                return false;
+            }
+            config.session()
+        };
+        if session.tabs[0].is_empty() {
+            return false;
+        }
+        let window = MainWindow::new(self.clone());
+        if !window.restore_session(&session) {
+            window.open_path(&window_default_path(&self.config.borrow()), false);
+        }
+        self.windows.borrow_mut().push(window);
+        true
     }
 
     pub(super) fn open_paths(&self, paths: Vec<PathBuf>, new_window: bool) {

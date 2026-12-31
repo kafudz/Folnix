@@ -20,6 +20,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::bookmarks;
 use crate::model::{SortField, SortOptions};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +59,28 @@ pub struct AppConfig {
     pub confirm_delete: bool,
     /// User-chosen terminal command for "Open in Terminal" (empty = auto-detect).
     pub terminal_command: String,
+    /// Reopen the last tabs, panes, hidden-file setting and window size
+    /// at the next launch. Off means a fresh window on the home folder.
+    pub remember_state: bool,
     values: BTreeMap<String, String>,
+}
+
+/// Open tabs and panes, restored at launch when "Remember last state"
+/// is on. Index 0 is the main pane, 1 the second pane.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Session {
+    pub tabs: [Vec<PathBuf>; 2],
+    pub active: [usize; 2],
+    pub dual: bool,
+    pub show_hidden: bool,
+    /// Divider position between the panes, in thousandths of the width.
+    pub split_permille: u32,
+}
+
+impl Session {
+    /// Cap on restored tabs per pane, so a hand-edited file cannot
+    /// make startup open thousands of folders.
+    pub const MAX_TABS: usize = 32;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +175,7 @@ impl Default for AppConfig {
             use_trash: true,
             confirm_delete: true,
             terminal_command: String::new(),
+            remember_state: true,
             values: BTreeMap::new(),
         };
         config.write_defaults();
@@ -396,6 +419,10 @@ impl AppConfig {
             bool_int(self.confirm_delete).to_string(),
         );
         values.insert("ui.terminal".into(), self.terminal_command.clone());
+        values.insert(
+            "ui.remember_state".into(),
+            bool_int(self.remember_state).to_string(),
+        );
 
         let mut out = String::from("# Folnix configuration\n");
         let mut current_section: Option<String> = None;
@@ -425,6 +452,65 @@ impl AppConfig {
             mode_name(self.wallpaper_mode)
         ));
         out
+    }
+
+    /// The tabs and panes saved by [`AppConfig::set_session`].
+    pub fn session(&self) -> Session {
+        let read = |key: &str| self.values.get(&format!("session.{key}"));
+        let number = |key: &str| read(key).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+        let mut session = Session {
+            dual: read("dual").is_some_and(|v| v == "1"),
+            show_hidden: read("show_hidden_files").is_some_and(|v| v == "1"),
+            split_permille: read("split").and_then(|v| v.parse().ok()).unwrap_or(500),
+            ..Session::default()
+        };
+        for pane in 0..2 {
+            let count = number(&format!("pane{pane}_count")).min(Session::MAX_TABS);
+            session.tabs[pane] = (0..count)
+                .filter_map(|tab| read(&format!("pane{pane}_tab{tab}")))
+                .map(|value| bookmarks::uri_to_path(value).unwrap_or_else(|| PathBuf::from(value)))
+                .collect();
+            session.active[pane] = number(&format!("pane{pane}_active"));
+        }
+        session
+    }
+
+    /// Replace the saved tabs and panes. Folders are stored as
+    /// `file://` URIs so any path, spaces and newlines included,
+    /// survives the line-based file format.
+    pub fn set_session(&mut self, session: &Session) {
+        self.clear_session();
+        let mut put = |key: String, value: String| {
+            self.values.insert(format!("session.{key}"), value);
+        };
+        put("dual".into(), bool_int(session.dual).to_string());
+        put(
+            "show_hidden_files".into(),
+            bool_int(session.show_hidden).to_string(),
+        );
+        put("split".into(), session.split_permille.to_string());
+        for pane in 0..2 {
+            let tabs = &session.tabs[pane];
+            let count = tabs.len().min(Session::MAX_TABS);
+            put(format!("pane{pane}_count"), count.to_string());
+            put(
+                format!("pane{pane}_active"),
+                session.active[pane].to_string(),
+            );
+            for (index, path) in tabs.iter().take(count).enumerate() {
+                // Virtual places (trash://) look relative; keep as is.
+                let value = if path.is_absolute() {
+                    bookmarks::path_to_uri(path)
+                } else {
+                    path.to_string_lossy().into_owned()
+                };
+                put(format!("pane{pane}_tab{index}"), value);
+            }
+        }
+    }
+
+    pub fn clear_session(&mut self) {
+        self.values.retain(|key, _| !key.starts_with("session."));
     }
 
     fn apply_known(&mut self, section: &str, key: &str, value: &str) {
@@ -493,6 +579,9 @@ impl AppConfig {
             ("ui", "use_trash") => self.use_trash = parse_bool(value).unwrap_or(self.use_trash),
             ("ui", "confirm_delete") => {
                 self.confirm_delete = parse_bool(value).unwrap_or(self.confirm_delete)
+            }
+            ("ui", "remember_state") => {
+                self.remember_state = parse_bool(value).unwrap_or(self.remember_state)
             }
             ("ui", "terminal") => {
                 self.terminal_command = value.trim().to_owned();
@@ -808,5 +897,49 @@ mod tests {
     #[test]
     fn profile_names_cannot_escape_the_config_directory() {
         assert_eq!(sanitize_profile_name("../etc/passwd"), ".._etc_passwd");
+    }
+
+    #[test]
+    fn session_round_trips_through_the_file_format() {
+        let mut cfg = AppConfig::default();
+        let session = Session {
+            tabs: [
+                vec![
+                    PathBuf::from("/tmp/a folder "),
+                    PathBuf::from("/tmp/\"quoted\""),
+                    PathBuf::from("trash://"),
+                ],
+                vec![PathBuf::from("/tmp/two\nlines")],
+            ],
+            active: [2, 0],
+            dual: true,
+            show_hidden: true,
+            split_permille: 640,
+        };
+        cfg.set_session(&session);
+        let parsed = AppConfig::parse(&cfg.serialize(), PathBuf::from("/tmp")).unwrap();
+        assert_eq!(parsed.session(), session);
+        assert!(!parsed.show_hidden);
+    }
+
+    #[test]
+    fn clearing_the_session_drops_every_saved_tab() {
+        let mut cfg = AppConfig::default();
+        cfg.set_session(&Session {
+            tabs: [vec![PathBuf::from("/tmp")], Vec::new()],
+            ..Session::default()
+        });
+        cfg.clear_session();
+        assert!(!cfg.serialize().contains("[session]"));
+        assert_eq!(cfg.session().tabs[0].len(), 0);
+    }
+
+    #[test]
+    fn remember_state_defaults_on_and_persists_off() {
+        let mut cfg = AppConfig::default();
+        assert!(cfg.remember_state);
+        cfg.remember_state = false;
+        let parsed = AppConfig::parse(&cfg.serialize(), PathBuf::from("/tmp")).unwrap();
+        assert!(!parsed.remember_state);
     }
 }

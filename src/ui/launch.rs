@@ -721,6 +721,9 @@ pub(super) fn home_dir() -> PathBuf {
 }
 
 pub(super) fn window_default_path(config: &AppConfig) -> PathBuf {
+    if !config.remember_state {
+        return home_dir();
+    }
     config
         .get("last_folder")
         .map(PathBuf::from)

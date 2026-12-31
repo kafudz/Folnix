@@ -29,7 +29,7 @@ pub mod ui;
 pub mod wallpaper;
 
 pub use bookmarks::{Bookmark, Bookmarks};
-pub use config::{AppConfig, ConfigError, SidePaneMode, ViewMode, WallpaperMode};
+pub use config::{AppConfig, ConfigError, Session, SidePaneMode, ViewMode, WallpaperMode};
 pub use filter::HiddenFilter;
 pub use model::{
     scan_directory, DirectoryScan, EntryKind, FileEntry, ScanCancellation, ScanError, SortField,
