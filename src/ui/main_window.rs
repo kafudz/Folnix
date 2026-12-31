@@ -36,6 +36,9 @@ pub struct MainWindow {
     pub(super) cut_button: Button,
     pub(super) copy_button: Button,
     pub(super) paste_button: Button,
+    pub(super) new_tab_button: Button,
+    pub(super) new_window_button: Button,
+    pub(super) side_pane_button: gtk::ToggleButton,
     pub(super) sidebar_store: ListStore,
     pub(super) tree_view: TreeView,
     pub(super) tree_store: gtk::TreeStore,
@@ -280,6 +283,16 @@ impl MainWindow {
     }
     #[doc(hidden)]
     #[allow(dead_code)]
+    pub fn test_new_tab_button(&self) -> Button {
+        self.new_tab_button.clone()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_side_pane_button(&self) -> gtk::ToggleButton {
+        self.side_pane_button.clone()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
     pub fn test_pane_page(&self, second: bool, index: usize) -> Option<BrowserPage> {
         self.pane(second).snapshot().into_iter().nth(index)
     }
@@ -296,6 +309,7 @@ impl MainWindow {
         // a 1px-wide pane stayed on screen and swallowed clicks.
         self.sidebar_box.set_visible(show_side_pane);
         self.apply_side_pane_mode();
+        self.side_pane_button.set_active(show_side_pane);
         if show_side_pane {
             self.pane.set_position(config.side_pane_width);
         }

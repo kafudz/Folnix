@@ -233,7 +233,7 @@ fn dual_pane_test() {
     assert_eq!(window.test_pane_len(true), 0);
     assert!(!window.test_dual());
     assert_eq!(window.all_pages().len(), 1);
-    // The hamburger menu's "Show Side Pane" flips the sidebar visibility.
+    // "Show Side Pane" (F9) flips the sidebar visibility.
     assert!(window.test_sidebar_box().is_visible());
     window.test_toggle_side_pane();
     assert!(!window.test_sidebar_box().is_visible());
@@ -376,6 +376,20 @@ fn list_reload_test() {
     assert_eq!(page.test_zoom(), 3);
     slider.set_value(0.0);
     assert_eq!(page.test_zoom(), 0);
+
+    // Toolbar: the side pane toggle tracks the pane both ways.
+    let toggle = window.test_side_pane_button();
+    assert!(toggle.is_active() && window.test_sidebar_box().is_visible());
+    toggle.clicked();
+    assert!(!window.test_sidebar_box().is_visible());
+    window.test_toggle_side_pane();
+    assert!(toggle.is_active() && window.test_sidebar_box().is_visible());
+    // Toolbar: New Tab opens another tab on the current folder.
+    window.test_new_tab_button().clicked();
+    assert_eq!(window.test_pane_len(false), 2);
+    let extra = window.test_pane_page(false, 1).expect("new tab");
+    assert_eq!(extra.test_path(), work);
+    window.close_page(&extra);
 
     // Tabs and the second pane round-trip through a session.
     let other = root.join("other");

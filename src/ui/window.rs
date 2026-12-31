@@ -57,6 +57,18 @@ impl MainWindow {
         let cut_button = toolbar_button("edit-cut-symbolic", "Cut");
         let copy_button = toolbar_button("edit-copy-symbolic", "Copy");
         let paste_button = toolbar_button("edit-paste-symbolic", "Paste");
+        let new_tab_button = toolbar_button("tab-new-symbolic", "New Tab (Ctrl+T)");
+        let new_window_button = toolbar_button("window-new-symbolic", "New Window (Ctrl+N)");
+        // A toggle, so the button shows whether the side pane is open.
+        let side_pane_button = gtk::ToggleButton::new();
+        side_pane_button.set_image(Some(&gtk::Image::from_icon_name(
+            Some("sidebar-show-symbolic"),
+            IconSize::Menu,
+        )));
+        side_pane_button.set_relief(ReliefStyle::None);
+        side_pane_button.set_focus_on_click(false);
+        side_pane_button.set_tooltip_text(Some("Show Side Pane (F9)"));
+        side_pane_button.set_valign(Align::Center);
 
         for button in [
             &back,
@@ -68,17 +80,23 @@ impl MainWindow {
             &cut_button,
             &copy_button,
             &paste_button,
+            &new_tab_button,
+            &new_window_button,
         ] {
             button.set_valign(Align::Center);
         }
         // Left-aligned cluster: hamburger, back, forward, up,
         // reload, add bookmark.
+        toolbar.pack_start(&side_pane_button, false, false, 0);
         toolbar.pack_start(&menu_button, false, false, 0);
         toolbar.pack_start(&back, false, false, 0);
         toolbar.pack_start(&forward, false, false, 0);
         toolbar.pack_start(&up, false, false, 0);
         toolbar.pack_start(&reload_button, false, false, 0);
         toolbar.pack_start(&bookmark_button, false, false, 0);
+        toolbar.pack_start(&gtk::Separator::new(Orientation::Vertical), false, false, 4);
+        toolbar.pack_start(&new_tab_button, false, false, 0);
+        toolbar.pack_start(&new_window_button, false, false, 0);
         toolbar.pack_start(&gtk::Separator::new(Orientation::Vertical), false, false, 4);
         toolbar.pack_start(&cut_button, false, false, 0);
         toolbar.pack_start(&copy_button, false, false, 0);
@@ -351,6 +369,9 @@ impl MainWindow {
             cut_button,
             copy_button,
             paste_button,
+            new_tab_button,
+            new_window_button,
+            side_pane_button,
             search_entry,
             disk_status,
             disk_bar,
@@ -413,6 +434,23 @@ impl MainWindow {
         let this = self.clone();
         self.bookmark_button
             .connect_clicked(move |_| this.add_active_bookmark());
+
+        let this = self.clone();
+        self.new_tab_button
+            .connect_clicked(move |_| this.open_new_tab());
+
+        let this = self.clone();
+        self.new_window_button
+            .connect_clicked(move |_| this.state.open_paths(vec![home_dir()], true));
+
+        let this = self.clone();
+        self.side_pane_button.connect_toggled(move |button| {
+            // Also fires when apply_config_visibility syncs the
+            // button, so only act on a real change.
+            if button.is_active() != this.sidebar_box.is_visible() {
+                this.toggle_side_pane();
+            }
+        });
 
         let this = self.clone();
         self.cut_button
@@ -745,6 +783,15 @@ impl MainWindow {
         self.connect_volume_monitor();
     }
 
+    /// A new tab on the folder the active page shows.
+    pub(crate) fn open_new_tab(&self) {
+        let path = self
+            .active_page()
+            .map(|page| page.path.borrow().clone())
+            .unwrap_or_else(home_dir);
+        self.add_tab(path);
+    }
+
     pub(crate) fn reload_active(&self) {
         if let Some(page) = self.active_page() {
             page.reload();
@@ -834,24 +881,15 @@ impl MainWindow {
             menu.append(&gtk::SeparatorMenuItem::new());
         }
 
-        // Reload and Add Bookmark live in the toolbar now; the
-        // side-pane toggle stays here (and on F9).
-        let side_pane = gtk::CheckMenuItem::with_label(crate::i18n::translate("Show Side Pane"));
-        side_pane.set_tooltip_text(Some("F9"));
-        side_pane.set_active(self.sidebar_box.is_visible());
-        let this = self.clone();
-        side_pane.connect_activate(move |_| this.toggle_side_pane());
-        menu.append(&side_pane);
-        menu.append(&gtk::SeparatorMenuItem::new());
-
-        // "Dual Pane" lives in Preferences, not here.
+        // Reload, Add Bookmark and Show Side Pane are toolbar
+        // buttons. "Dual Pane" lives in Preferences, not here.
         if self.dual.get() {
             let close_pane = menu_item("Close Pane", "");
             let this = self.clone();
             close_pane.connect_activate(move |_| this.close_second_pane());
             menu.append(&close_pane);
+            menu.append(&gtk::SeparatorMenuItem::new());
         }
-        menu.append(&gtk::SeparatorMenuItem::new());
 
         let preferences = menu_item("Preferences", "");
         let this = self.clone();
@@ -1030,11 +1068,7 @@ impl MainWindow {
             return glib::Propagation::Stop;
         }
         if control && key == keyname::t {
-            let path = self
-                .active_page()
-                .map(|page| page.path.borrow().clone())
-                .unwrap_or_else(home_dir);
-            self.add_tab(path);
+            self.open_new_tab();
             return glib::Propagation::Stop;
         }
         if control && key == keyname::w {

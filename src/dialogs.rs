@@ -150,8 +150,8 @@ pub fn confirm_dialog(
 /// the whole drop should be abandoned.
 pub fn ask_replace_conflicts(parent: &ApplicationWindow, conflicts: &[PathBuf]) -> ConflictChoice {
     let names = conflict_names(conflicts);
-    let shown = names.iter().take(8).cloned().collect::<Vec<_>>().join("\n");
-    let remaining = names.len().saturating_sub(8);
+    let shown = names.iter().take(4).cloned().collect::<Vec<_>>().join("\n");
+    let remaining = names.len().saturating_sub(4);
     let count = conflicts.len();
     let heading = if count == 1 {
         trf("“{}” already exists", &[&shown])
@@ -182,6 +182,7 @@ pub fn ask_replace_conflicts(parent: &ApplicationWindow, conflicts: &[PathBuf]) 
             (tr("Replace"), ResponseType::Yes, DESTRUCTIVE),
         ],
     );
+    compact(&dialog);
     // Default to the choice that changes nothing.
     match run_popup(&dialog, ResponseType::Cancel) {
         ResponseType::Yes => ConflictChoice::Replace,
@@ -189,6 +190,28 @@ pub fn ask_replace_conflicts(parent: &ApplicationWindow, conflicts: &[PathBuf]) 
         ResponseType::Apply => ConflictChoice::KeepBoth,
         _ => ConflictChoice::Cancel,
     }
+}
+
+/// The small card form of a pop-up, used for the replace question: no
+/// title bar, a small icon and tight buttons. Escape still cancels.
+fn compact(dialog: &gtk::Dialog) {
+    fn shrink(widget: &gtk::Widget) {
+        if let Some(image) = widget.downcast_ref::<gtk::Image>() {
+            image.set_pixel_size(18);
+        } else if let Some(label) = widget.downcast_ref::<Label>() {
+            label.set_width_chars(30);
+            label.set_max_width_chars(36);
+        }
+        if let Some(container) = widget.downcast_ref::<gtk::Container>() {
+            container.children().iter().for_each(shrink);
+        }
+    }
+    // Only the text row: the content area also holds the buttons.
+    if let Some(row) = dialog.content_area().children().first() {
+        shrink(row);
+    }
+    dialog.set_decorated(false);
+    dialog.style_context().add_class("folnix-compact");
 }
 
 fn conflict_names(conflicts: &[PathBuf]) -> Vec<String> {
