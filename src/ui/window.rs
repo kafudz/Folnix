@@ -1,6 +1,7 @@
 //! Main window construction and signal wiring.
 
 use super::*;
+use crate::i18n::translate as tr;
 use crate::ui::queue;
 
 impl MainWindow {
@@ -94,7 +95,7 @@ impl MainWindow {
         // in the top row beside the address bar (packed below).
         let search_entry = SearchEntry::new();
         search_entry.set_widget_name("folnix-search");
-        search_entry.set_placeholder_text(Some("Search…"));
+        search_entry.set_placeholder_text(Some(tr("Search…")));
         search_entry.set_hexpand(true);
         search_entry.set_tooltip_text(Some("Find files (Ctrl+F)"));
 
@@ -766,9 +767,9 @@ impl MainWindow {
         }
         if !crate::dialogs::confirm_dialog(
             &self.window,
-            "Stop file operations and quit?",
-            "Finished items stay; unfinished copies are removed.",
-            "Stop and Quit",
+            tr("Stop file operations and quit?"),
+            tr("Finished items stay; unfinished copies are removed."),
+            tr("Stop and Quit"),
             true,
         ) {
             return;

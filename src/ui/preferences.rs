@@ -1,15 +1,16 @@
 //! Preferences dialog.
 
 use super::*;
+use crate::i18n::translate as tr;
 
 pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&ApplicationWindow>) {
     let fallback = state.last_window().map(|window| window.window.clone());
     let parent = parent.or(fallback.as_ref());
     let dialog = gtk::Dialog::with_buttons(
-        Some("Preferences"),
+        Some(tr("Preferences")),
         parent,
         DialogFlags::MODAL,
-        &[("Close", ResponseType::Close)],
+        &[(tr("Close"), ResponseType::Close)],
     );
     dialog.set_default_size(440, 460);
     let content = dialog.content_area();
@@ -17,7 +18,7 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
     content.set_margin(12);
 
     let config = state.config.borrow();
-    let hidden = gtk::CheckButton::with_label("Show hidden files");
+    let hidden = gtk::CheckButton::with_label(tr("Show hidden files"));
     hidden.set_active(
         state
             .last_window()
@@ -25,21 +26,21 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
             .map(|page| page.hidden.get())
             .unwrap_or(false),
     );
-    let use_trash = gtk::CheckButton::with_label("Move deleted files to Trash");
+    let use_trash = gtk::CheckButton::with_label(tr("Move deleted files to Trash"));
     use_trash.set_active(config.use_trash);
-    let confirm_delete = gtk::CheckButton::with_label("Ask before deleting");
+    let confirm_delete = gtk::CheckButton::with_label(tr("Ask before deleting"));
     confirm_delete.set_active(config.confirm_delete);
-    let single_click = gtk::CheckButton::with_label("Open items with a single click");
+    let single_click = gtk::CheckButton::with_label(tr("Open items with a single click"));
     single_click.set_active(config.single_click);
-    let show_sidebar = gtk::CheckButton::with_label("Show side pane");
+    let show_sidebar = gtk::CheckButton::with_label(tr("Show side pane"));
     show_sidebar.set_active(config.show_side_pane);
-    let show_toolbar = gtk::CheckButton::with_label("Show toolbar buttons");
+    let show_toolbar = gtk::CheckButton::with_label(tr("Show toolbar buttons"));
     show_toolbar.set_active(config.show_toolbar);
-    let show_location = gtk::CheckButton::with_label("Show location bar");
+    let show_location = gtk::CheckButton::with_label(tr("Show location bar"));
     show_location.set_active(config.show_location_bar);
-    let show_status = gtk::CheckButton::with_label("Show status bar");
+    let show_status = gtk::CheckButton::with_label(tr("Show status bar"));
     show_status.set_active(config.show_statusbar);
-    let dual_pane = gtk::CheckButton::with_label("Dual Pane");
+    let dual_pane = gtk::CheckButton::with_label(tr("Dual Pane"));
     dual_pane.set_active(
         state
             .last_window()
@@ -48,17 +49,17 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
     );
     // Side pane content: places list or folder tree (the tree loads
     // lazily as rows expand).
-    let pane_heading = Label::new(Some("Side Pane"));
+    let pane_heading = Label::new(Some(tr("Side Pane")));
     pane_heading.set_halign(Align::Start);
     pane_heading.style_context().add_class("dim-label");
-    let pane_places = gtk::RadioButton::with_label("Places");
-    let pane_tree = gtk::RadioButton::with_label_from_widget(&pane_places, "Folder Tree");
+    let pane_places = gtk::RadioButton::with_label(tr("Places"));
+    let pane_tree = gtk::RadioButton::with_label_from_widget(&pane_places, tr("Folder Tree"));
     pane_places.set_active(config.side_pane_mode != SidePaneMode::DirectoryTree);
     pane_tree.set_active(config.side_pane_mode == SidePaneMode::DirectoryTree);
     content.add(&pane_places);
     content.add(&pane_tree);
 
-    let show_tabs = gtk::CheckButton::with_label("Always show tab bar");
+    let show_tabs = gtk::CheckButton::with_label(tr("Always show tab bar"));
     show_tabs.set_active(config.show_tabs);
     for button in [
         &hidden,
@@ -79,7 +80,7 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
     content.add(&pane_tree);
     // View mode: default for new tabs and applied to open pages on Close.
     content.add(&gtk::Separator::new(Orientation::Horizontal));
-    let view_heading = Label::new(Some("View Mode"));
+    let view_heading = Label::new(Some(tr("View Mode")));
     view_heading.set_halign(Align::Start);
     view_heading.style_context().add_class("dim-label");
     content.add(&view_heading);
@@ -91,10 +92,10 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
     let mut view_radios: Vec<gtk::RadioButton> = Vec::new();
     let mut view_group: Option<gtk::RadioButton> = None;
     for (label, mode) in [
-        ("Icon View", ViewMode::Icon),
-        ("Compact View", ViewMode::Compact),
-        ("Detailed List", ViewMode::Detailed),
-        ("Thumbnails", ViewMode::Thumbnail),
+        (tr("Icon View"), ViewMode::Icon),
+        (tr("Compact View"), ViewMode::Compact),
+        (tr("Detailed List"), ViewMode::Detailed),
+        (tr("Thumbnails"), ViewMode::Thumbnail),
     ] {
         let radio = match &view_group {
             Some(group) => gtk::RadioButton::with_label_from_widget(group, label),
@@ -128,10 +129,10 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
         .map(|page| page.sort.get())
         .unwrap_or(config.sort);
     let sort_row = gtk::Box::new(Orientation::Horizontal, 8);
-    let sort_label = Label::new(Some("Sort by:"));
+    let sort_label = Label::new(Some(tr("Sort by:")));
     sort_label.set_halign(Align::Start);
     let sort_combo = gtk::ComboBoxText::new();
-    for label in ["Name", "Type", "Size", "Modified"] {
+    for label in [tr("Name"), tr("Type"), tr("Size"), tr("Modified")] {
         sort_combo.append_text(label);
     }
     sort_combo.set_active(Some(match current_sort.field {
@@ -140,7 +141,7 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
         SortField::Size => 2,
         SortField::Modified => 3,
     }));
-    let ascending = gtk::CheckButton::with_label("Ascending");
+    let ascending = gtk::CheckButton::with_label(tr("Ascending"));
     ascending.set_active(current_sort.ascending);
     sort_row.pack_start(&sort_label, false, false, 0);
     sort_row.pack_start(&sort_combo, false, false, 0);
@@ -149,18 +150,18 @@ pub(super) fn show_preferences_dialog(state: &AppState, parent: Option<&Applicat
     content.add(&gtk::Separator::new(Orientation::Horizontal));
 
     let terminal_row = gtk::Box::new(Orientation::Horizontal, 8);
-    let terminal_label = Label::new(Some("Terminal:"));
+    let terminal_label = Label::new(Some(tr("Terminal:")));
     let terminal_entry = Entry::new();
     terminal_entry.set_text(&config.terminal_command);
-    terminal_entry.set_placeholder_text(Some("Auto-detect (e.g. st-rust)"));
+    terminal_entry.set_placeholder_text(Some(tr("Auto-detect (e.g. st-rust)")));
     terminal_entry.set_hexpand(true);
     terminal_row.pack_start(&terminal_label, false, false, 0);
     terminal_row.pack_start(&terminal_entry, true, true, 0);
     content.add(&terminal_row);
 
-    let note = Label::new(Some(
+    let note = Label::new(Some(tr(
         "These preferences are stored in the current Folnix profile.",
-    ));
+    )));
     note.set_line_wrap(true);
     note.set_halign(Align::Start);
     note.style_context().add_class("dim-label");

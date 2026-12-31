@@ -3,14 +3,11 @@
 //! English remains the source language (any string not in a catalog is
 //! shown as-is). Other catalogs are keyed by the normalised locale from
 //! `LC_ALL`/`LC_MESSAGES`/`LANG`/`LANGUAGE`, so e.g. `LANG=id_ID.UTF-8`
-//! selects Indonesian. The catalogs cover the shared menu and toolbar
-//! strings created through `menu_item`/`toolbar_button`; adding a
-//! language means adding a column to `i18n/catalogs.rs` (or, for `id` and
-//! `de`, a match arm here).
+//! selects Indonesian. The table in `i18n/catalogs.rs` covers menus,
+//! dialogs, Properties and Preferences.
 //!
 //! This is deliberately dependency-free (no gettext system headers or
-//! compiled message catalogs to ship), at the cost of not covering
-//! every label in the preferences dialog yet.
+//! compiled message catalogs to ship).
 
 mod catalogs;
 
@@ -61,123 +58,34 @@ pub fn translate(text: &str) -> &str {
 /// Translate `text` for an explicit locale code (`"id"`, `"de"`, ...).
 /// Unknown locales and strings fall through to the English source text.
 pub fn translate_with<'a>(locale: &str, text: &'a str) -> &'a str {
-    match locale {
-        "id" => match text {
-            "About" => "Tentang",
-            "Applications" => "Aplikasi",
-            "Add Bookmark" => "Tambah Marka",
-            "Back" => "Kembali",
-            "Back (Alt+Left)" => "Kembali (Alt+Left)",
-            "Find files (Ctrl+F)" => "Cari berkas (Ctrl+F)",
-            "Forward (Alt+Right)" => "Maju (Alt+Right)",
-            "Menu" => "Menu",
-            "Up (Alt+Up)" => "Naik (Alt+Up)",
-            "Close Tab" => "Tutup Tab",
-            "Close Pane" => "Tutup Panel",
-            "Close pane" => "Tutup panel",
-            "Connect to Remote Folder…" => "Sambungkan ke Folder Jarak Jauh…",
-            "Copy" => "Salin",
-            "Copy Path" => "Salin Path",
-            "Copy Path as URI" => "Salin Path sebagai URI",
-            "Cut" => "Potong",
-            "Delete" => "Hapus",
-            "Delete Permanently" => "Hapus Permanen",
-            "Delete Permanently…" => "Hapus Permanen…",
-            "Empty Trash" => "Kosongkan Tempat Sampah",
-            "Dual Pane" => "Panel Ganda",
-            "Find Files…" => "Cari Berkas…",
-            "Forward" => "Maju",
-            "Mount" => "Pasang",
-            "Move to Trash" => "Pindahkan ke Tempat Sampah",
-            "New File…" => "Berkas Baru…",
-            "New Folder…" => "Folder Baru…",
-            "Open" => "Buka",
-            "Open in New Tab" => "Buka di Tab Baru",
-            "Copy to Other Pane" => "Salin ke Panel Lain",
-            "Move to Other Pane" => "Pindahkan ke Panel Lain",
-            "Open in New Pane" => "Buka di Panel Baru",
-            "Open in New Window" => "Buka di Jendela Baru",
-            "Open in Terminal" => "Buka di Terminal",
-            "Other Application…" => "Aplikasi Lain…",
-            "Paste" => "Tempel",
-            "Preferences" => "Preferensi",
-            "Properties" => "Properti",
-            "Quit" => "Keluar",
-            "Reload" => "Muat Ulang",
-            "Reload (F5)" => "Muat Ulang (F5)",
-            "Rename…" => "Ubah Nama…",
-            "Restore from Trash" => "Pulihkan dari Tempat Sampah",
-            "Safely Remove" => "Lepaskan dengan Aman",
-            "Search" => "Cari",
-            "Select All" => "Pilih Semua",
-            "Show Hidden Files" => "Tampilkan Berkas Tersembunyi",
-            "Show Side Pane" => "Tampilkan Panel Samping",
-            "Sort By" => "Urutkan Menurut",
-            "Unmount" => "Lepaskan",
-            "Up" => "Naik",
-            _ => text,
-        },
-        "de" => match text {
-            "About" => "Info",
-            "Applications" => "Anwendungen",
-            "Add Bookmark" => "Lesezeichen hinzufügen",
-            "Back" => "Zurück",
-            "Back (Alt+Left)" => "Zurück (Alt+Left)",
-            "Find files (Ctrl+F)" => "Dateien suchen (Ctrl+F)",
-            "Forward (Alt+Right)" => "Vorwärts (Alt+Right)",
-            "Menu" => "Menü",
-            "Up (Alt+Up)" => "Nach oben (Alt+Up)",
-            "Close Tab" => "Tab schließen",
-            "Close Pane" => "Bereich schließen",
-            "Close pane" => "Bereich schließen",
-            "Connect to Remote Folder…" => "Mit entferntem Ordner verbinden…",
-            "Copy" => "Kopieren",
-            "Copy Path" => "Pfad kopieren",
-            "Copy Path as URI" => "Pfad als URI kopieren",
-            "Cut" => "Ausschneiden",
-            "Delete" => "Löschen",
-            "Delete Permanently" => "Endgültig löschen",
-            "Delete Permanently…" => "Endgültig löschen…",
-            "Empty Trash" => "Papierkorb leeren",
-            "Dual Pane" => "Zwei Bereiche",
-            "Find Files…" => "Dateien suchen…",
-            "Forward" => "Vorwärts",
-            "Mount" => "Einhängen",
-            "Move to Trash" => "In den Papierkorb verschieben",
-            "New File…" => "Neue Datei…",
-            "New Folder…" => "Neuer Ordner…",
-            "Open" => "Öffnen",
-            "Open in New Tab" => "In neuem Tab öffnen",
-            "Copy to Other Pane" => "In anderen Bereich kopieren",
-            "Move to Other Pane" => "In anderen Bereich verschieben",
-            "Open in New Pane" => "In neuem Bereich öffnen",
-            "Open in New Window" => "In neuem Fenster öffnen",
-            "Open in Terminal" => "Im Terminal öffnen",
-            "Other Application…" => "Andere Anwendung…",
-            "Paste" => "Einfügen",
-            "Preferences" => "Einstellungen",
-            "Properties" => "Eigenschaften",
-            "Quit" => "Beenden",
-            "Reload" => "Neu laden",
-            "Reload (F5)" => "Neu laden (F5)",
-            "Rename…" => "Umbenennen…",
-            "Restore from Trash" => "Aus Papierkorb wiederherstellen",
-            "Safely Remove" => "Sicher entfernen",
-            "Search" => "Suchen",
-            "Select All" => "Alles auswählen",
-            "Show Hidden Files" => "Verborgene Dateien anzeigen",
-            "Show Side Pane" => "Seitenbereich anzeigen",
-            "Sort By" => "Sortieren nach",
-            "Unmount" => "Aushängen",
-            "Up" => "Nach oben",
-            _ => text,
-        },
-        "es" => catalogs::lookup(&catalogs::ES, text),
-        "fr" => catalogs::lookup(&catalogs::FR, text),
-        "pt" => catalogs::lookup(&catalogs::PT, text),
-        "ja" => catalogs::lookup(&catalogs::JA, text),
-        _ => text,
+    let Some(column) = ["id", "de", "es", "fr", "pt", "ja"]
+        .iter()
+        .position(|known| *known == locale)
+    else {
+        return text;
+    };
+    catalogs::TABLE
+        .iter()
+        .find(|(english, _)| *english == text)
+        .map_or(text, |(_, translations)| translations[column])
+}
+
+/// Translate a template, then put `values` where its `{}` are.
+pub fn translate_args(template: &str, values: &[&dyn std::fmt::Display]) -> String {
+    fill(translate(template), values)
+}
+
+fn fill(template: &str, values: &[&dyn std::fmt::Display]) -> String {
+    let mut parts = template.split("{}");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for (index, part) in parts.enumerate() {
+        if let Some(value) = values.get(index) {
+            // Inserted text is never scanned for placeholders.
+            out.push_str(&value.to_string());
+        }
+        out.push_str(part);
     }
+    out
 }
 
 #[cfg(test)]
@@ -203,5 +111,53 @@ mod tests {
         assert_eq!(translate_with("zz", "Open"), "Open");
         assert_eq!(translate_with("id", "No Such String"), "No Such String");
         assert_eq!(translate_with("ja", "No Such String"), "No Such String");
+    }
+
+    /// Every string the interface asks to translate has a row, and no
+    /// translation loses or gains an inserted value.
+    #[test]
+    fn catalog_is_complete_and_consistent() {
+        let holes = |text: &str| text.matches("{}").count();
+        for (english, translations) in catalogs::TABLE {
+            for translation in translations {
+                assert!(!translation.is_empty(), "{english}");
+                assert_eq!(holes(translation), holes(english), "{english}");
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut pending = vec![root];
+        let mut missing = Vec::new();
+        while let Some(path) = pending.pop() {
+            if path.is_dir() {
+                pending.extend(std::fs::read_dir(path).unwrap().map(|e| e.unwrap().path()));
+                continue;
+            }
+            if path.ends_with("i18n.rs") || path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            for marker in ["tr(", "trf("] {
+                for (at, _) in source.match_indices(marker) {
+                    let before = source[..at].chars().next_back();
+                    if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                        continue;
+                    }
+                    let rest = source[at + marker.len()..].trim_start();
+                    let Some(literal) = rest.strip_prefix('"') else {
+                        continue;
+                    };
+                    let key = &literal[..literal.find('"').unwrap()];
+                    if !catalogs::TABLE.iter().any(|(english, _)| *english == key) {
+                        missing.push(format!("{}: {key}", path.display()));
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "untranslated: {missing:#?}");
+    }
+
+    #[test]
+    fn values_fill_placeholders_in_order() {
+        assert_eq!(fill("{} of {}", &[&1, &"{}"]), "1 of {}");
     }
 }

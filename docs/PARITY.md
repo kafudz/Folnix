@@ -34,7 +34,7 @@ Status key: ✅ implemented · ◐ partial · ❌ missing
 | File associations / Open With | ✅ | ✅ | Via GIO app info; terminal wrapping for TUI apps |
 | Single-click to open | ✅ preference | ✅ | Preference, persisted |
 | Custom actions (user context-menu commands) | ✅ | ◐ | DES-EMA `.desktop` subset: MimeTypes, Basenames, SelectionCount; no submenus |
-| Translations | ✅ gettext, many languages | ◐ | Dependency-free catalogs (id/de/es/fr/pt/ja) for menus/toolbar; dialogs/preferences still English |
+| Translations | ✅ gettext, many languages | ◐ | One dependency-free table (id/de/es/fr/pt/ja) for menus, dialogs, Properties and Preferences; many status messages still English |
 | Single instance | ✅ | ✅ | Unix-socket forwarding, `--new-win` |
 | Twin/split pane | ✅ (in some builds) | ✅ | Dual pane via “Open in New Pane” context menus or the Dual Pane main-menu toggle, with “Copy/Move to Other Pane” for cross-pane transfers like drag-and-drop; close it from the second pane’s tab-bar × or the “Close Pane” menu entries; closing the last tab of either pane collapses to the remaining pane (second-pane tabs are promoted into the main pane), and the divider keeps its proportion across window resizes |
 | Preferences storage | GSettings | config file | Deliberate divergence: `folnix/<profile>/folnix.conf`, unknown keys preserved |

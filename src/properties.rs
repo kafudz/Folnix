@@ -1,6 +1,7 @@
 //! Properties dialog and executable-bit helpers.
 
 use crate::checksum::{digest_file, Digests};
+use crate::i18n::{translate as tr, translate_args as trf};
 use std::{
     cell::{Cell, RefCell},
     fs, io,
@@ -140,14 +141,17 @@ fn permission_boxes(card: &gtk::Box, mode: u32, is_dir: bool) -> Vec<(gtk::Check
     let grid = gtk::Grid::new();
     grid.set_row_spacing(4);
     grid.set_column_spacing(18);
-    let execute = if is_dir { "Open" } else { "Execute" };
-    for (column, title) in ["Read", "Write", execute].into_iter().enumerate() {
+    let execute = if is_dir { tr("Open") } else { tr("Execute") };
+    for (column, title) in [tr("Read"), tr("Write"), execute].into_iter().enumerate() {
         let label = Label::new(Some(title));
         label.style_context().add_class("dim-label");
         grid.attach(&label, column as i32 + 1, 0, 1, 1);
     }
     let mut boxes = Vec::new();
-    for (row, who) in ["Owner", "Group", "Others"].into_iter().enumerate() {
+    for (row, who) in [tr("Owner"), tr("Group"), tr("Others")]
+        .into_iter()
+        .enumerate()
+    {
         let label = Label::new(Some(who));
         label.set_halign(Align::Start);
         grid.attach(&label, 0, row as i32 + 1, 1, 1);
@@ -156,7 +160,7 @@ fn permission_boxes(card: &gtk::Box, mode: u32, is_dir: bool) -> Vec<(gtk::Check
             let check = gtk::CheckButton::new();
             check.set_halign(Align::Center);
             check.set_active(mode & bit != 0);
-            let name = format!("{who} {}", ["read", "write", execute][column]);
+            let name = format!("{who}: {}", [tr("Read"), tr("Write"), execute][column]);
             check.set_tooltip_text(Some(&name));
             grid.attach(&check, column as i32 + 1, row as i32 + 1, 1, 1);
             boxes.push((check, bit));
@@ -170,7 +174,7 @@ fn permission_boxes(card: &gtk::Box, mode: u32, is_dir: bool) -> Vec<(gtk::Check
 /// pastes. Setting `cancel` stops the calculation.
 fn checksum_card(content: &gtk::Box, path: &Path, cancel: &Arc<AtomicBool>) {
     let card = card(content);
-    let button = gtk::Button::with_label("Calculate checksum");
+    let button = gtk::Button::with_label(tr("Calculate checksum"));
     button.set_halign(Align::Start);
     card.add(&button);
 
@@ -184,7 +188,7 @@ fn checksum_card(content: &gtk::Box, path: &Path, cancel: &Arc<AtomicBool>) {
     card.add(&result);
 
     let expected = gtk::Entry::new();
-    expected.set_placeholder_text(Some("Paste the published SHA-256 or SHA-512"));
+    expected.set_placeholder_text(Some(tr("Paste the published SHA-256 or SHA-512")));
     card.add(&expected);
     let verdict = Label::new(None);
     verdict.set_halign(Align::Start);
@@ -199,9 +203,9 @@ fn checksum_card(content: &gtk::Box, path: &Path, cancel: &Arc<AtomicBool>) {
             match digests.borrow().as_ref() {
                 Some(digests) if !text.trim().is_empty() => {
                     verdict.set_text(if digests.matches(&text) {
-                        "✓ Matches: the file is intact"
+                        tr("✓ Matches: the file is intact")
                     } else {
-                        "✗ Does not match"
+                        tr("✗ Does not match")
                     });
                     verdict.show();
                 }
@@ -216,7 +220,7 @@ fn checksum_card(content: &gtk::Box, path: &Path, cancel: &Arc<AtomicBool>) {
     let cancel = cancel.clone();
     button.connect_clicked(move |button| {
         button.set_sensitive(false);
-        button.set_label("Calculating…");
+        button.set_label(tr("Calculating…"));
         let (sender, receiver) = async_channel::unbounded();
         let (button, result) = (button.clone(), result.clone());
         let (digests, compare) = (digests.clone(), compare.clone());
@@ -229,8 +233,8 @@ fn checksum_card(content: &gtk::Box, path: &Path, cancel: &Arc<AtomicBool>) {
                     compare();
                 }
                 Err(error) => {
-                    result.set_text(&format!("Cannot read the file: {error}"));
-                    button.set_label("Try again");
+                    result.set_text(&trf("Cannot read the file: {}", &[&error]));
+                    button.set_label(tr("Try again"));
                     button.set_sensitive(true);
                 }
             }
@@ -263,10 +267,10 @@ pub fn show_properties(parent: &ApplicationWindow, path: &Path) {
     let metadata = fs::symlink_metadata(path);
 
     let dialog = gtk::Dialog::with_buttons(
-        Some("Properties"),
+        Some(tr("Properties")),
         Some(parent),
         DialogFlags::MODAL,
-        &[("Close", ResponseType::Close)],
+        &[(tr("Close"), ResponseType::Close)],
     );
     dialog.set_default_size(460, -1);
     // Scrolls on small screens.
@@ -283,7 +287,7 @@ pub fn show_properties(parent: &ApplicationWindow, path: &Path) {
 
     match &metadata {
         Err(error) => {
-            let label = Label::new(Some(&format!("Cannot read properties: {error}")));
+            let label = Label::new(Some(&trf("Cannot read properties: {}", &[&error])));
             label.set_line_wrap(true);
             content.add(&label);
         }
@@ -294,9 +298,9 @@ pub fn show_properties(parent: &ApplicationWindow, path: &Path) {
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy();
             let kind = if metadata.file_type().is_symlink() {
-                "Symbolic link".to_owned()
+                tr("Symbolic link").to_owned()
             } else if is_dir {
-                "Folder".to_owned()
+                tr("Folder").to_owned()
             } else {
                 gio::content_type_get_description(&content_type(path, false)).to_string()
             };
@@ -326,7 +330,7 @@ pub fn show_properties(parent: &ApplicationWindow, path: &Path) {
             let general = grid(&general_card);
             row(
                 &general,
-                "Location",
+                tr("Location"),
                 &path
                     .parent()
                     .map(|parent| parent.display().to_string())
@@ -334,15 +338,15 @@ pub fn show_properties(parent: &ApplicationWindow, path: &Path) {
             );
             if metadata.file_type().is_symlink() {
                 if let Ok(target) = fs::read_link(path) {
-                    row(&general, "Points to", &target.display().to_string());
+                    row(&general, tr("Points to"), &target.display().to_string());
                 }
             }
             if is_dir {
                 if let Some((free, total)) = mount_filesystem_info(path) {
                     // A mount root (drive/phone): report the filesystem
                     // instead of walking the whole volume.
-                    row(&general, "Capacity", &format_size_detailed(total));
-                    row(&general, "Free", &format_size_detailed(free));
+                    row(&general, tr("Capacity"), &format_size_detailed(total));
+                    row(&general, tr("Free"), &format_size_detailed(free));
                     let bar = gtk::ProgressBar::new();
                     if total > 0 {
                         bar.set_fraction(total.saturating_sub(free) as f64 / total as f64);
@@ -351,12 +355,12 @@ pub fn show_properties(parent: &ApplicationWindow, path: &Path) {
                 } else {
                     // Folder totals can be slow on big trees, so walk on a
                     // worker thread and fill the rows in when it finishes.
-                    let size_label = row(&general, "Size", "Calculating…");
-                    let items_label = row(&general, "Contains", "Calculating…");
+                    let size_label = row(&general, tr("Size"), tr("Calculating…"));
+                    let items_label = row(&general, tr("Contains"), tr("Calculating…"));
                     let (sender, receiver) = async_channel::unbounded();
                     crate::ui::spawn_forwarder(receiver, move |total: FolderSize| {
                         size_label.set_text(&format_size_detailed(total.bytes));
-                        items_label.set_text(&format!("{} items", total.items));
+                        items_label.set_text(&trf("{} items", &[&total.items]));
                         false
                     });
                     let target = path.to_path_buf();
@@ -365,26 +369,30 @@ pub fn show_properties(parent: &ApplicationWindow, path: &Path) {
                     });
                 }
             } else {
-                row(&general, "Size", &format_size_detailed(metadata.len()));
+                row(&general, tr("Size"), &format_size_detailed(metadata.len()));
             }
 
             let times = grid(&card(&content));
-            row(&times, "Modified", &time_text(metadata.modified()));
-            row(&times, "Accessed", &time_text(metadata.accessed()));
+            row(&times, tr("Modified"), &time_text(metadata.modified()));
+            row(&times, tr("Accessed"), &time_text(metadata.accessed()));
 
             let access_card = card(&content);
             let access = grid(&access_card);
             row(
                 &access,
-                "Owner",
+                tr("Owner"),
                 &account_name("/etc/passwd", metadata.uid()),
             );
             row(
                 &access,
-                "Group",
+                tr("Group"),
                 &account_name("/etc/group", metadata.gid()),
             );
-            let mode_label = row(&access, "Permissions", &permissions_text(metadata.mode()));
+            let mode_label = row(
+                &access,
+                tr("Permissions"),
+                &permissions_text(metadata.mode()),
+            );
 
             // Links have no permissions of their own, and only the owner
             // may change them.
@@ -399,7 +407,7 @@ pub fn show_properties(parent: &ApplicationWindow, path: &Path) {
             // the desktop can launch them. Offer the toggle only there.
             let toggle = (editable && is_executable_candidate(path, metadata)).then(|| {
                 let line = gtk::Box::new(Orientation::Horizontal, 12);
-                let text = Label::new(Some("Allow executing file as program"));
+                let text = Label::new(Some(tr("Allow executing file as program")));
                 text.set_halign(Align::Start);
                 let toggle = gtk::Switch::new();
                 toggle.set_valign(Align::Center);
@@ -437,9 +445,9 @@ pub fn show_properties(parent: &ApplicationWindow, path: &Path) {
                 Rc::new(move |error: io::Error| {
                     show_error(
                         Some(&parent),
-                        &format!(
-                            "Cannot change the permissions of {}: {error}",
-                            target.display()
+                        &trf(
+                            "Cannot change the permissions of {}: {}",
+                            &[&target.display(), &error],
                         ),
                     );
                 })

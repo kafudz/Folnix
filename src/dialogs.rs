@@ -1,5 +1,6 @@
 //! Small modal dialogs shared across views.
 
+use crate::i18n::{translate as tr, translate_args as trf};
 use gtk::{
     prelude::*, Align, ApplicationWindow, DialogFlags, Entry, Label, Orientation, ResponseType,
 };
@@ -110,9 +111,9 @@ pub fn show_error(parent: Option<&ApplicationWindow>, message: &str) {
     let (dialog, _) = popup(
         parent,
         Tone::Warning,
-        "Something went wrong",
+        tr("Something went wrong"),
         message,
-        &[("Close", ResponseType::Close, SUGGESTED)],
+        &[(tr("Close"), ResponseType::Close, SUGGESTED)],
     );
     run_popup(&dialog, ResponseType::Close);
 }
@@ -137,7 +138,7 @@ pub fn confirm_dialog(
         heading,
         body,
         &[
-            ("Cancel", ResponseType::Cancel, PLAIN),
+            (tr("Cancel"), ResponseType::Cancel, PLAIN),
             (action, ResponseType::Ok, style),
         ],
     );
@@ -153,17 +154,17 @@ pub fn ask_replace_conflicts(parent: &ApplicationWindow, conflicts: &[PathBuf]) 
     let remaining = names.len().saturating_sub(8);
     let count = conflicts.len();
     let heading = if count == 1 {
-        format!("“{shown}” already exists")
+        trf("“{}” already exists", &[&shown])
     } else {
-        format!("{count} items already exist")
+        trf("{} items already exist", &[&count])
     };
     let mut body = if count == 1 {
-        "There is an item with that name in this folder.".to_owned()
+        tr("There is an item with that name in this folder.").to_owned()
     } else {
         shown
     };
     if remaining > 0 {
-        body.push_str(&format!("\n…and {remaining} more"));
+        body.push_str(&format!("\n{}", trf("…and {} more", &[&remaining])));
     }
     if conflicts.iter().any(|path| path.is_dir()) {
         body.push_str("\n\nReplacing a folder deletes everything that is in it now.");
@@ -175,10 +176,10 @@ pub fn ask_replace_conflicts(parent: &ApplicationWindow, conflicts: &[PathBuf]) 
         &heading,
         &body,
         &[
-            ("Cancel", ResponseType::Cancel, PLAIN),
-            ("Skip", ResponseType::No, PLAIN),
-            ("Keep Both", ResponseType::Apply, SUGGESTED),
-            ("Replace", ResponseType::Yes, DESTRUCTIVE),
+            (tr("Cancel"), ResponseType::Cancel, PLAIN),
+            (tr("Skip"), ResponseType::No, PLAIN),
+            (tr("Keep Both"), ResponseType::Apply, SUGGESTED),
+            (tr("Replace"), ResponseType::Yes, DESTRUCTIVE),
         ],
     );
     // Default to the choice that changes nothing.
@@ -217,8 +218,8 @@ pub fn ask_text(
         title,
         prompt,
         &[
-            ("Cancel", ResponseType::Cancel, PLAIN),
-            ("OK", ResponseType::Ok, SUGGESTED),
+            (tr("Cancel"), ResponseType::Cancel, PLAIN),
+            (tr("OK"), ResponseType::Ok, SUGGESTED),
         ],
     );
     let entry = Entry::new();
@@ -240,14 +241,14 @@ pub fn ask_password(parent: &ApplicationWindow, archive: &std::path::Path) -> Op
     let (dialog, column) = popup(
         Some(parent),
         Tone::Password,
-        "Password required",
-        &format!(
+        tr("Password required"),
+        &trf(
             "“{}” is encrypted. Enter its password.",
-            name.to_string_lossy()
+            &[&name.to_string_lossy()],
         ),
         &[
-            ("Cancel", ResponseType::Cancel, PLAIN),
-            ("Extract", ResponseType::Ok, SUGGESTED),
+            (tr("Cancel"), ResponseType::Cancel, PLAIN),
+            (tr("Extract"), ResponseType::Ok, SUGGESTED),
         ],
     );
     let entry = Entry::new();
@@ -264,14 +265,14 @@ pub fn ask_password(parent: &ApplicationWindow, archive: &std::path::Path) -> Op
     (response == ResponseType::Ok).then_some(text)
 }
 
-/// The hamburger menu's "Credits" entry.
+/// The hamburger menu's tr("Credits") entry.
 pub fn show_credits(parent: &ApplicationWindow) {
     let (dialog, _) = popup(
         Some(parent),
         Tone::Info,
         "Dadang Mahfud",
         "aka kafudz",
-        &[("Close", ResponseType::Close, SUGGESTED)],
+        &[(tr("Close"), ResponseType::Close, SUGGESTED)],
     );
     dialog.connect_response(|dialog, _| dialog.close());
     dialog.show_all();
@@ -283,13 +284,13 @@ pub fn ask_failed_item(parent: &ApplicationWindow, message: &str) -> crate::tran
     let (dialog, _) = popup(
         Some(parent),
         Tone::Warning,
-        "Could not copy an item",
+        tr("Could not copy an item"),
         message,
         &[
-            ("Cancel", ResponseType::Cancel, PLAIN),
-            ("Skip All", ResponseType::No, PLAIN),
-            ("Skip", ResponseType::Reject, PLAIN),
-            ("Retry", ResponseType::Yes, SUGGESTED),
+            (tr("Cancel"), ResponseType::Cancel, PLAIN),
+            (tr("Skip All"), ResponseType::No, PLAIN),
+            (tr("Skip"), ResponseType::Reject, PLAIN),
+            (tr("Retry"), ResponseType::Yes, SUGGESTED),
         ],
     );
     match run_popup(&dialog, ResponseType::Yes) {
@@ -309,14 +310,14 @@ pub fn ask_batch_rename(
     use crate::batch_rename::{plan, Rename, Rule};
     use std::{cell::RefCell, rc::Rc};
 
-    let title = format!("Rename {} items", paths.len());
+    let title = trf("Rename {} items", &[&paths.len()]);
     let dialog = gtk::Dialog::with_buttons(
         Some(&title),
         Some(parent),
         DialogFlags::MODAL,
         &[
-            ("Cancel", ResponseType::Cancel),
-            ("Rename", ResponseType::Ok),
+            (tr("Cancel"), ResponseType::Cancel),
+            (tr("Rename"), ResponseType::Ok),
         ],
     );
     dialog.set_default_size(460, -1);
@@ -324,8 +325,8 @@ pub fn ask_batch_rename(
     content.set_spacing(8);
     content.set_margin(12);
 
-    let replace = gtk::RadioButton::with_label("Find and replace");
-    let number = gtk::RadioButton::with_label_from_widget(&replace, "Number them");
+    let replace = gtk::RadioButton::with_label(tr("Find and replace"));
+    let number = gtk::RadioButton::with_label_from_widget(&replace, tr("Number them"));
     let modes = gtk::Box::new(gtk::Orientation::Horizontal, 16);
     modes.add(&replace);
     modes.add(&number);
@@ -338,9 +339,9 @@ pub fn ask_batch_rename(
         content.add(&entry);
         entry
     };
-    let find = field("Find");
-    let with = field("Replace with");
-    let pattern = field("Pattern, for example: Holiday ###");
+    let find = field(tr("Find"));
+    let with = field(tr("Replace with"));
+    let pattern = field(tr("Pattern, for example: Holiday ###"));
 
     let preview = Label::new(None);
     preview.set_halign(Align::Start);
@@ -386,10 +387,10 @@ pub fn ask_batch_rename(
                         .map(|(from, to)| format!("{}  →  {}", name(from), name(to)))
                         .collect();
                     if renames.len() > 8 {
-                        lines.push(format!("…and {} more", renames.len() - 8));
+                        lines.push(trf("…and {} more", &[&(renames.len() - 8)]));
                     }
                     if renames.is_empty() {
-                        lines.push("No names change yet".into());
+                        lines.push(tr("No names change yet").into());
                     }
                     (renames, lines.join("\n"))
                 }
@@ -421,10 +422,10 @@ pub fn ask_batch_rename(
 
 pub fn show_about(parent: &ApplicationWindow) {
     let dialog = gtk::Dialog::with_buttons(
-        Some("About"),
+        Some(tr("About")),
         Some(parent),
         DialogFlags::MODAL,
-        &[("Close", ResponseType::Close)],
+        &[(tr("Close"), ResponseType::Close)],
     );
     dialog.set_default_size(440, 360);
     let content = dialog.content_area();
@@ -436,10 +437,9 @@ pub fn show_about(parent: &ApplicationWindow) {
     title.set_halign(Align::Start);
     content.pack_start(&title, false, false, 0);
 
-    let version = Label::new(Some(&format!(
+    let version = Label::new(Some(&trf(
         "Version {} — {}",
-        env!("CARGO_PKG_VERSION"),
-        env!("CARGO_PKG_DESCRIPTION")
+        &[&env!("CARGO_PKG_VERSION"), &env!("CARGO_PKG_DESCRIPTION")],
     )));
     version.set_halign(Align::Start);
     version.set_line_wrap(true);
@@ -454,7 +454,7 @@ pub fn show_about(parent: &ApplicationWindow) {
         0,
     );
 
-    let credits = Label::new(Some("Credits: Dadang Mahfud aka kafudz"));
+    let credits = Label::new(Some(tr("Credits: Dadang Mahfud aka kafudz")));
     credits.set_halign(Align::Start);
     credits.set_line_wrap(true);
     credits.set_width_chars(56);

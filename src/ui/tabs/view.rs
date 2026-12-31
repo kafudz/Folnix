@@ -1,6 +1,7 @@
 //! Tab view population: applying entries, zoom/px sizing, status line.
 
 use super::*;
+use crate::i18n::translate_args as trf;
 
 /// Pure sizing math for the icon views (zoom clamped by the caller).
 pub(super) fn icon_px_for(mode: ViewMode, zoom: i32) -> i32 {
@@ -427,9 +428,9 @@ impl BrowserPage {
             if path.as_path() == Path::new(APPLICATIONS_VIEW_PATH) {
                 crate::i18n::translate("Applications").to_owned()
             } else if path.as_path() == Path::new(TRASH_VIEW_PATH) {
-                "Trash".to_owned()
+                crate::i18n::translate("Trash").to_owned()
             } else if path.as_path() == Path::new("/") {
-                "File System".to_owned()
+                crate::i18n::translate("File System").to_owned()
             } else {
                 path.file_name()
                     .map(|name| name.to_string_lossy().into_owned())
@@ -492,12 +493,15 @@ impl BrowserPage {
     pub(crate) fn update_status(&self) {
         let count = self.entries.borrow().len();
         let base = if let Some(extra) = self.status_extra.borrow().as_ref() {
-            format!("{extra} — {count} item(s)")
+            format!("{extra} — {}", trf("{} item(s)", &[&count]))
         } else {
-            format!("{count} item(s)")
+            trf("{} item(s)", &[&count])
         };
         let base = if self.shown_mode() != self.view_mode.get() {
-            format!("{base}, shown as a list because the folder is very large")
+            format!(
+                "{base}, {}",
+                crate::i18n::translate("shown as a list because the folder is very large")
+            )
         } else {
             base
         };
@@ -519,8 +523,11 @@ impl BrowserPage {
                 }
             }
             format!(
-                "{base} — {selected_count} selected ({})",
-                crate::format::format_size(total)
+                "{base} — {}",
+                trf(
+                    "{} selected ({})",
+                    &[&selected_count, &crate::format::format_size(total)]
+                )
             )
         };
         self.set_status(&text);
@@ -535,7 +542,7 @@ impl BrowserPage {
         match crate::format::disk_space(path.as_path()) {
             Some((free, total)) => {
                 self.disk_status
-                    .set_text(&format!("{} free", crate::format::format_gb(free)));
+                    .set_text(&trf("{} free", &[&crate::format::format_gb(free)]));
                 let tooltip = format!(
                     "{} free of {}",
                     crate::format::format_gb(free),

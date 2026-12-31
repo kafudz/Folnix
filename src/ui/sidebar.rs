@@ -1,6 +1,7 @@
 //! Sidebar: places, bookmarks, volumes, mount handling, drag-to-sidebar.
 
 use super::*;
+use crate::i18n::translate as tr;
 
 impl MainWindow {
     pub(super) fn setup_sidebar_drop(&self) {
@@ -153,8 +154,8 @@ impl MainWindow {
         self.tree_store.clear();
         self.tree_loaded.borrow_mut().clear();
         let home = home_dir();
-        self.append_tree_row(None, "Home", &home, "user-home");
-        self.append_tree_row(None, "File System", Path::new("/"), "drive-harddisk");
+        self.append_tree_row(None, tr("Home"), &home, "user-home");
+        self.append_tree_row(None, tr("File System"), Path::new("/"), "drive-harddisk");
     }
 
     fn append_tree_row(
@@ -374,7 +375,7 @@ impl MainWindow {
         add_place(
             &self.sidebar_store,
             &self.state.icon_theme,
-            "Home",
+            tr("Home"),
             &home,
             "user-home",
         );
@@ -404,7 +405,7 @@ impl MainWindow {
         add_place(
             &self.sidebar_store,
             &self.state.icon_theme,
-            "File System",
+            tr("File System"),
             Path::new("/"),
             "drive-harddisk",
         );
@@ -412,7 +413,7 @@ impl MainWindow {
         add_place_uri(
             &self.sidebar_store,
             &self.state.icon_theme,
-            "Computer",
+            tr("Computer"),
             COMPUTER_VIEW_PATH,
             "computer",
         );
@@ -543,7 +544,7 @@ impl MainWindow {
             add_place_uri(
                 &self.sidebar_store,
                 &self.state.icon_theme,
-                "Trash",
+                tr("Trash"),
                 TRASH_VIEW_PATH,
                 icon,
             );

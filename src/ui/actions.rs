@@ -1,6 +1,7 @@
 //! User actions: file operations, menus, launching apps/terminals, clipboard.
 
 use super::*;
+use crate::i18n::{translate as tr, translate_args as trf};
 
 /// Split a name for rename editing into the editable stem and the
 /// extension that rename preserves. Directories are edited whole
@@ -167,17 +168,17 @@ impl MainWindow {
             let confirmed = if permanent || in_trash {
                 crate::dialogs::confirm_dialog(
                     &self.window,
-                    &format!("Permanently delete {count} item(s)?"),
-                    "This cannot be undone.",
-                    "Delete",
+                    &trf("Permanently delete {} item(s)?", &[&count]),
+                    tr("This cannot be undone."),
+                    tr("Delete"),
                     true,
                 )
             } else {
                 crate::dialogs::confirm_dialog(
                     &self.window,
-                    &format!("Move {count} item(s) to Trash?"),
-                    "You can restore them from the Trash.",
-                    "Move to Trash",
+                    &trf("Move {} item(s) to Trash?", &[&count]),
+                    tr("You can restore them from the Trash."),
+                    tr("Move to Trash"),
                     false,
                 )
             };
@@ -278,19 +279,23 @@ impl MainWindow {
         // Edit only the stem; the extension is preserved by
         // rename_destination, so renaming cannot mangle ".pdf" etc.
         let (stem, _) = rename_split(&source);
-        let Some(name) = crate::dialogs::ask_text(&self.window, "Rename", "New name:", &stem)
+        let Some(name) =
+            crate::dialogs::ask_text(&self.window, tr("Rename"), tr("New name:"), &stem)
         else {
             return;
         };
         let Some(destination) = rename_destination(&source, &name) else {
-            crate::dialogs::show_error(Some(&self.window), "Invalid name.");
+            crate::dialogs::show_error(Some(&self.window), tr("Invalid name."));
             return;
         };
         if destination == source {
             return;
         }
         if destination.exists() {
-            crate::dialogs::show_error(Some(&self.window), "A file with that name already exists.");
+            crate::dialogs::show_error(
+                Some(&self.window),
+                tr("A file with that name already exists."),
+            );
             return;
         }
         match ops::rename_path(&source, &destination) {
@@ -308,13 +313,16 @@ impl MainWindow {
         if is_virtual_path(&page.path.borrow()) {
             return;
         }
-        let Some(name) =
-            crate::dialogs::ask_text(&self.window, "New Folder", "Folder name:", "New Folder")
-        else {
+        let Some(name) = crate::dialogs::ask_text(
+            &self.window,
+            tr("New Folder"),
+            tr("Folder name:"),
+            tr("New Folder"),
+        ) else {
             return;
         };
         let Some(name) = valid_name(&name) else {
-            crate::dialogs::show_error(Some(&self.window), "Invalid name.");
+            crate::dialogs::show_error(Some(&self.window), tr("Invalid name."));
             return;
         };
         let path = page.path.borrow().join(name);
@@ -334,13 +342,16 @@ impl MainWindow {
         if is_virtual_path(&page.path.borrow()) {
             return;
         }
-        let Some(name) =
-            crate::dialogs::ask_text(&self.window, "New File", "File name:", "New File")
-        else {
+        let Some(name) = crate::dialogs::ask_text(
+            &self.window,
+            tr("New File"),
+            tr("File name:"),
+            tr("New File"),
+        ) else {
             return;
         };
         let Some(name) = valid_name(&name) else {
-            crate::dialogs::show_error(Some(&self.window), "Invalid name.");
+            crate::dialogs::show_error(Some(&self.window), tr("Invalid name."));
             return;
         };
         let path = page.path.borrow().join(name);
@@ -498,9 +509,9 @@ impl MainWindow {
         };
         if !crate::dialogs::confirm_dialog(
             &self.window,
-            "Empty the Trash?",
-            "Everything in it is deleted permanently.",
-            "Empty Trash",
+            tr("Empty the Trash?"),
+            tr("Everything in it is deleted permanently."),
+            tr("Empty Trash"),
             true,
         ) {
             return;
