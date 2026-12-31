@@ -24,7 +24,7 @@ optdepends=(
 )
 conflicts=('folnix-git' 'rustfm' 'pcmanfm-rust' 'pcmanfm-rust-git' 'pcmanfm-rs')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/${pkgver}.tar.gz")
-sha256sums=('de5f84ad88cdc70ea1064e9f3e76f2b775e5febeba01b89861376e5f574df81b')
+sha256sums=('465f2ec63c75b86d2630c46422ceabc8f393b07402f4848eb37dcbd6a0978052')
 
 # GitHub's archive tarball's top-level directory is "Folnix-<version>"
 # (verified with `tar tzf`). There is no .git directory in it, so there
