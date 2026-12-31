@@ -65,7 +65,7 @@ pub fn load(dir: &Path) -> Vec<Action> {
             parse(&text)
         })
         .collect();
-    actions.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    actions.sort_by_key(|a| a.name.to_lowercase());
     actions
 }
 
