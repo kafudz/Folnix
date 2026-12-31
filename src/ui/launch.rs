@@ -20,6 +20,26 @@ pub(super) fn menu_item(label: &str, accelerator: &str) -> gtk::MenuItem {
     item
 }
 
+/// A hamburger menu row: icon, label, and the shortcut dimmed on the
+/// right.
+pub(super) fn main_menu_item(icon: &str, label: &str, accelerator: &str) -> gtk::MenuItem {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let image = gtk::Image::from_icon_name(Some(icon), gtk::IconSize::Menu);
+    image.set_pixel_size(16);
+    row.pack_start(&image, false, false, 0);
+    let text = gtk::Label::new(Some(crate::i18n::translate(label)));
+    text.set_xalign(0.0);
+    row.pack_start(&text, true, true, 0);
+    if !accelerator.is_empty() {
+        let shortcut = gtk::Label::new(Some(accelerator));
+        shortcut.style_context().add_class("folnix-shortcut");
+        row.pack_end(&shortcut, false, false, 8);
+    }
+    let item = gtk::MenuItem::new();
+    item.add(&row);
+    item
+}
+
 /// Mount operation that answers GVFS credential prompts with a dialog
 /// (passwords, and host-key/confirmation questions via ask-question).
 /// When `preset` carries credentials typed into the Connect dialog they

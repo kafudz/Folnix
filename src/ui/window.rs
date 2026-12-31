@@ -871,10 +871,11 @@ impl MainWindow {
 
     pub(crate) fn show_main_menu(&self, button: &Button) {
         let menu = gtk::Menu::new();
+        menu.style_context().add_class("folnix-menu");
         let page = self.active_page();
 
         if page.as_ref().map(BrowserPage::in_trash).unwrap_or(false) {
-            let restore = menu_item("Restore from Trash", "");
+            let restore = main_menu_item("edit-undo-symbolic", "Restore from Trash", "");
             let this = self.clone();
             restore.connect_activate(move |_| this.restore_selection());
             menu.append(&restore);
@@ -884,14 +885,28 @@ impl MainWindow {
         // Reload, Add Bookmark and Show Side Pane are toolbar
         // buttons. "Dual Pane" lives in Preferences, not here.
         if self.dual.get() {
-            let close_pane = menu_item("Close Pane", "");
+            let close_pane = main_menu_item("window-close-symbolic", "Close Pane", "");
             let this = self.clone();
             close_pane.connect_activate(move |_| this.close_second_pane());
             menu.append(&close_pane);
             menu.append(&gtk::SeparatorMenuItem::new());
         }
 
-        let preferences = menu_item("Preferences", "");
+        let find = main_menu_item("edit-find-symbolic", "Find Files…", "Ctrl+F");
+        let this = self.clone();
+        find.connect_activate(move |_| this.show_search());
+        menu.append(&find);
+
+        let remote = main_menu_item("network-server-symbolic", "Connect to Remote Folder…", "");
+        let this = self.clone();
+        remote.connect_activate(move |_| {
+            let window = this.window.clone();
+            glib::idle_add_local_once(move || show_connect_remote(&window));
+        });
+        menu.append(&remote);
+        menu.append(&gtk::SeparatorMenuItem::new());
+
+        let preferences = main_menu_item("preferences-system-symbolic", "Preferences", "");
         let this = self.clone();
         preferences.connect_activate(move |_| {
             // Open after the menu has popped down so the menu's grab cannot
@@ -902,7 +917,7 @@ impl MainWindow {
         });
         menu.append(&preferences);
 
-        let custom = menu_item("Custom Actions…", "");
+        let custom = main_menu_item("system-run-symbolic", "Custom Actions…", "");
         let this = self.clone();
         custom.connect_activate(move |_| {
             let folder = crate::custom_actions::actions_dir(&glib::user_data_dir());
@@ -915,86 +930,40 @@ impl MainWindow {
             }
         });
         menu.append(&custom);
+        menu.append(&gtk::SeparatorMenuItem::new());
 
-        let credits = menu_item("Credits", "");
-        let this = self.clone();
-        credits.connect_activate(move |_| {
-            let window = this.window.clone();
-            glib::idle_add_local_once(move || crate::dialogs::show_credits(&window));
-        });
-        menu.append(&credits);
-
-        let about = menu_item("About", "");
+        let about = main_menu_item("help-about-symbolic", "About", "");
         let this = self.clone();
         about.connect_activate(move |_| {
             let window = this.window.clone();
             glib::idle_add_local_once(move || crate::dialogs::show_about(&window));
         });
         menu.append(&about);
+
+        let credits = main_menu_item("system-users-symbolic", "Credits", "");
+        let this = self.clone();
+        credits.connect_activate(move |_| {
+            let window = this.window.clone();
+            glib::idle_add_local_once(move || crate::dialogs::show_credits(&window));
+        });
+        menu.append(&credits);
         menu.append(&gtk::SeparatorMenuItem::new());
 
-        let remote = menu_item("Connect to Remote Folder…", "");
-        let this = self.clone();
-        remote.connect_activate(move |_| {
-            let window = this.window.clone();
-            glib::idle_add_local_once(move || show_connect_remote(&window));
-        });
-        menu.append(&remote);
-
-        let find = menu_item("Find Files…", "Ctrl+F");
-        let this = self.clone();
-        find.connect_activate(move |_| this.show_search());
-        menu.append(&find);
-
-        let quit = menu_item("Quit", "Ctrl+Q");
+        let quit = main_menu_item("application-exit-symbolic", "Quit", "Ctrl+Q");
         let this = self.clone();
         quit.connect_activate(move |_| this.request_quit());
         menu.append(&quit);
 
+        menu.set_reserve_toggle_size(false);
         menu.show_all();
-        // Keep the popup inside the window: right-align it under the
-        // hamburger, clamped to the window rectangle (a plain
-        // popup_at_widget can spill past the window's edges when the
-        // window is small or parked at a screen corner).
-        let (_, natural) = menu.preferred_size();
-        let alloc = button.allocation();
-        let (bx, by) = button
-            .translate_coordinates(&self.window, alloc.x(), alloc.y())
-            .unwrap_or((alloc.x(), alloc.y()));
-        let (_, my) = clamped_menu_origin(
-            bx + alloc.width(),
-            by + alloc.height(),
-            natural.width,
-            natural.height,
-            self.window.allocated_width(),
-            self.window.allocated_height(),
+        // The hamburger sits at the left of the toolbar: drop the menu
+        // from its left edge. GTK slides it if the screen is too small.
+        menu.popup_at_widget(
+            button,
+            gdk::Gravity::SouthWest,
+            gdk::Gravity::NorthWest,
+            None,
         );
-        if let Some(gdk_window) = self.window.window() {
-            // Anchor by the menu's right edge (NorthEast/NorthEast on
-            // a 1px rect at the clamped right position): the menu then
-            // extends left from inside the window no matter what its
-            // measured width was, instead of spilling past the edge.
-            let right = clamped_menu_right(
-                bx + alloc.width(),
-                natural.width,
-                self.window.allocated_width(),
-            );
-            let rect = gdk::Rectangle::new(right - 1, my, 1, 1);
-            menu.popup_at_rect(
-                &gdk_window,
-                &rect,
-                gdk::Gravity::NorthEast,
-                gdk::Gravity::NorthEast,
-                None,
-            );
-        } else {
-            menu.popup_at_widget(
-                button,
-                gdk::Gravity::SouthEast,
-                gdk::Gravity::NorthEast,
-                None,
-            );
-        }
     }
 
     pub(crate) fn on_key_press(&self, event: &gdk::EventKey) -> glib::Propagation {

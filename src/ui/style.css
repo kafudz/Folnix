@@ -420,3 +420,30 @@ dialog.folnix-compact {
 .folnix-compact button:not(.suggested-action):not(.destructive-action):hover {
     background-color: alpha(@theme_fg_color, 0.12);
 }
+
+/* Hamburger menu: tight rows, quiet hover, dimmed shortcuts. */
+menu.folnix-menu {
+    padding: 4px;
+    background-color: @theme_base_color;
+    border: 1px solid alpha(@theme_fg_color, 0.18);
+}
+menu.folnix-menu menuitem {
+    min-height: 0;
+    padding: 5px 8px;
+}
+menu.folnix-menu menuitem:hover {
+    background-color: alpha(@theme_fg_color, 0.08);
+    color: @theme_fg_color;
+}
+menu.folnix-menu image {
+    color: alpha(@theme_fg_color, 0.7);
+}
+menu.folnix-menu .folnix-shortcut {
+    font-size: 0.88em;
+    color: alpha(@theme_fg_color, 0.5);
+}
+menu.folnix-menu separator {
+    min-height: 1px;
+    margin: 3px 6px;
+    background-color: alpha(@theme_fg_color, 0.1);
+}

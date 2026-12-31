@@ -14,37 +14,6 @@ pub(crate) fn clamp_split_ratio(ratio: f64) -> f64 {
     }
 }
 
-/// Top-left origin (in window coordinates) for a popup menu that
-/// must stay inside the window: right-aligned under the hamburger
-/// button, clamped so the whole menu fits the window where it can.
-pub(crate) fn clamped_menu_origin(
-    button_right: i32,
-    button_bottom: i32,
-    menu_w: i32,
-    menu_h: i32,
-    window_w: i32,
-    window_h: i32,
-) -> (i32, i32) {
-    let max_x = (window_w - menu_w).max(0);
-    let x = (button_right - menu_w).clamp(0, max_x);
-    let max_y = (window_h - menu_h).max(0);
-    let y = button_bottom.clamp(0, max_y);
-    (x, y)
-}
-
-/// Right edge (window coords) to anchor a popup menu by, so its
-/// right side aligns inside the window regardless of the menu's
-/// measured width: at the button's right edge, clamped to the
-/// window, or just far enough right that the menu fits at x >= 0.
-pub(crate) fn clamped_menu_right(button_right: i32, menu_w: i32, window_w: i32) -> i32 {
-    let right = button_right.clamp(0, window_w.max(0));
-    if right < menu_w && window_w >= menu_w {
-        menu_w
-    } else {
-        right
-    }
-}
-
 /// One side of the window: a tabbed notebook plus the pages in it.
 /// Both panes share this type so tab operations are written once and
 /// cannot accidentally apply to only the first pane.
