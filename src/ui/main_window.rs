@@ -23,6 +23,7 @@ pub struct MainWindow {
     pub(super) back: Button,
     pub(super) forward: Button,
     pub(super) up: Button,
+    pub(super) home_button: Button,
     pub(super) location: Entry,
     pub(super) menu_button: Button,
     pub(super) search_entry: SearchEntry,
@@ -283,6 +284,11 @@ impl MainWindow {
     }
     #[doc(hidden)]
     #[allow(dead_code)]
+    pub fn test_home_button(&self) -> Button {
+        self.home_button.clone()
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
     pub fn test_new_tab_button(&self) -> Button {
         self.new_tab_button.clone()
     }
@@ -315,7 +321,7 @@ impl MainWindow {
         }
         self.location.set_visible(config.show_location_bar);
         self.status_bar.set_visible(config.show_statusbar);
-        for button in [&self.back, &self.forward, &self.up] {
+        for button in [&self.back, &self.forward, &self.up, &self.home_button] {
             button.set_visible(config.show_toolbar);
         }
         for pane in &self.panes {

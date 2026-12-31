@@ -52,6 +52,7 @@ impl MainWindow {
         let back = toolbar_button("go-previous-symbolic", "Back (Alt+Left)");
         let forward = toolbar_button("go-next-symbolic", "Forward (Alt+Right)");
         let up = toolbar_button("go-up-symbolic", "Up (Alt+Up)");
+        let home_button = toolbar_button("go-home-symbolic", "Home (Alt+Home)");
         let reload_button = toolbar_button("view-refresh-symbolic", "Reload (F5)");
         let bookmark_button = toolbar_button("bookmark-new-symbolic", "Add Bookmark");
         let cut_button = toolbar_button("edit-cut-symbolic", "Cut");
@@ -74,6 +75,7 @@ impl MainWindow {
             &back,
             &forward,
             &up,
+            &home_button,
             &menu_button,
             &reload_button,
             &bookmark_button,
@@ -92,6 +94,7 @@ impl MainWindow {
         toolbar.pack_start(&back, false, false, 0);
         toolbar.pack_start(&forward, false, false, 0);
         toolbar.pack_start(&up, false, false, 0);
+        toolbar.pack_start(&home_button, false, false, 0);
         toolbar.pack_start(&reload_button, false, false, 0);
         toolbar.pack_start(&bookmark_button, false, false, 0);
         toolbar.pack_start(&gtk::Separator::new(Orientation::Vertical), false, false, 4);
@@ -362,6 +365,7 @@ impl MainWindow {
             back,
             forward,
             up,
+            home_button,
             location,
             menu_button,
             reload_button,
@@ -419,6 +423,10 @@ impl MainWindow {
                 page.go_forward();
             }
         });
+
+        let this = self.clone();
+        self.home_button
+            .connect_clicked(move |_| this.open_path(&home_dir(), false));
 
         let this = self.clone();
         self.up.connect_clicked(move |_| {
@@ -1092,6 +1100,10 @@ impl MainWindow {
             if let Some(page) = self.active_page() {
                 page.go_up();
             }
+            return glib::Propagation::Stop;
+        }
+        if alt && key == keyname::Home {
+            self.open_path(&home_dir(), false);
             return glib::Propagation::Stop;
         }
         if control && key == keyname::d {

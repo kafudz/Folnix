@@ -41,12 +41,14 @@ window.csd decoration {
     background-color: transparent;
 }
 #folnix-navrow {
-    padding: 0 0 0 6px;
+    padding: 0 0 0 12px;
 }
 #folnix-topbar-button {
+    /* Narrow, so the gap on each side of the glyph is the same 12px
+       as beside the search pill and left of the address bar. */
     min-height: 30px;
-    min-width: 30px;
-    padding: 0 2px;
+    min-width: 22px;
+    padding: 0;
     margin: 10px 6px 6px 6px;
     border: none;
     border-radius: 2px;
@@ -67,7 +69,7 @@ window.csd decoration {
     /* Same size and gaps as the sidebar search pill (2px corners) (window.rs
        raises both min-heights together to the measured row height). */
     min-height: 30px;
-    margin: 10px 0 6px 6px;
+    margin: 10px 0 6px 12px;
     padding: 0 14px;
     border-radius: 2px;
     border: 1px solid alpha(@theme_fg_color, 0.14);

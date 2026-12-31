@@ -391,6 +391,17 @@ fn list_reload_test() {
     assert_eq!(extra.test_path(), work);
     window.close_page(&extra);
 
+    // Toolbar: Home opens $HOME in the current tab.
+    let away = root.join("away");
+    std::fs::create_dir_all(&away).unwrap();
+    window.open_path(&away, false);
+    window.test_home_button().clicked();
+    assert_eq!(window.test_pane_len(false), 1);
+    let page = window.test_pane_page(false, 0).expect("page");
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+    assert_eq!(page.test_path(), home);
+    window.open_path(&work, false);
+
     // Tabs and the second pane round-trip through a session.
     let other = root.join("other");
     std::fs::create_dir_all(&other).unwrap();
