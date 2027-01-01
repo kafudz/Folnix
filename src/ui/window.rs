@@ -759,6 +759,8 @@ impl MainWindow {
             }
         });
 
+        self.connect_geometry_autosave();
+
         let this = self.clone();
         self.window.connect_delete_event(move |_, _| {
             this.save_state();
@@ -773,7 +775,8 @@ impl MainWindow {
                 page.generation.set(page.generation.get().wrapping_add(1));
                 page.release_background();
             }
-            this.save_state();
+            // No saving here: a destroyed window reports default
+            // geometry. delete_event and request_quit save before this.
             this.state
                 .windows
                 .borrow_mut()
@@ -844,6 +847,49 @@ impl MainWindow {
         self.state.config.borrow_mut().show_side_pane = show;
         self.state.save_config();
         self.apply_config_visibility();
+    }
+
+    /// Save the geometry a moment after the window stops moving or
+    /// resizing, so it survives a window that is killed or a session
+    /// that ends without closing it.
+    fn connect_geometry_autosave(&self) {
+        let pending: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+        let schedule = {
+            let this = self.clone();
+            let pending = pending.clone();
+            Rc::new(move || {
+                if let Some(source) = pending.borrow_mut().take() {
+                    source.remove();
+                }
+                let this = this.clone();
+                let done = pending.clone();
+                let source = glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(700),
+                    move || {
+                        done.borrow_mut().take();
+                        if this.state.config.borrow().remember_state {
+                            this.state.save_window_state(&this.window);
+                            this.state.save_config();
+                        }
+                    },
+                );
+                *pending.borrow_mut() = Some(source);
+            })
+        };
+        let on_change = schedule.clone();
+        self.window.connect_configure_event(move |_, _| {
+            on_change();
+            false
+        });
+        self.window.connect_window_state_event(move |_, _| {
+            schedule();
+            glib::Propagation::Proceed
+        });
+        self.window.connect_destroy(move |_| {
+            if let Some(source) = pending.borrow_mut().take() {
+                source.remove();
+            }
+        });
     }
 
     /// Quit, asking first if file operations are still queued. Stopping

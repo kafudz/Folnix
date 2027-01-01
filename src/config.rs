@@ -380,6 +380,12 @@ impl AppConfig {
         values.insert("ui.sort".into(), sort_to_config(self.sort));
         values.insert("ui.win_width".into(), self.window_width.to_string());
         values.insert("ui.win_height".into(), self.window_height.to_string());
+        values.insert("ui.win_x".into(), self.window_x.to_string());
+        values.insert("ui.win_y".into(), self.window_y.to_string());
+        values.insert(
+            "ui.win_pos_saved".into(),
+            bool_int(self.window_position_saved).to_string(),
+        );
         values.insert(
             "ui.maximized".into(),
             bool_int(self.window_maximized).to_string(),
@@ -932,6 +938,22 @@ mod tests {
         cfg.clear_session();
         assert!(!cfg.serialize().contains("[session]"));
         assert_eq!(cfg.session().tabs[0].len(), 0);
+    }
+
+    #[test]
+    fn window_geometry_round_trips() {
+        let mut cfg = AppConfig::default();
+        cfg.write_defaults();
+        cfg.window_x = 150;
+        cfg.window_y = 90;
+        cfg.window_width = 800;
+        cfg.window_height = 500;
+        cfg.window_position_saved = true;
+        cfg.window_maximized = true;
+        let parsed = AppConfig::parse(&cfg.serialize(), PathBuf::new()).unwrap();
+        assert_eq!((parsed.window_x, parsed.window_y), (150, 90));
+        assert_eq!((parsed.window_width, parsed.window_height), (800, 500));
+        assert!(parsed.window_position_saved && parsed.window_maximized);
     }
 
     #[test]

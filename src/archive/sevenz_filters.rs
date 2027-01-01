@@ -112,7 +112,7 @@ fn x86(data: &mut [u8], start: u32) {
 }
 
 fn arm(data: &mut [u8], start: u32) {
-    for (index, word) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+    for (index, word) in data.chunks_exact_mut(4).enumerate() {
         if word[3] != 0xEB {
             continue;
         }
@@ -143,7 +143,7 @@ fn arm_thumb(data: &mut [u8], start: u32) {
 }
 
 fn powerpc(data: &mut [u8], start: u32) {
-    for (index, word) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+    for (index, word) in data.chunks_exact_mut(4).enumerate() {
         if word[0] >> 2 != 0x12 || word[3] & 3 != 1 {
             continue;
         }
@@ -155,7 +155,7 @@ fn powerpc(data: &mut [u8], start: u32) {
 }
 
 fn sparc(data: &mut [u8], start: u32) {
-    for (index, word) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+    for (index, word) in data.chunks_exact_mut(4).enumerate() {
         let call =
             (word[0] == 0x40 && word[1] & 0xC0 == 0) || (word[0] == 0x7F && word[1] & 0xC0 == 0xC0);
         if !call {
@@ -174,7 +174,7 @@ fn ia64(data: &mut [u8], start: u32) {
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 6, 6, 0, 0, 7, 7, 4, 4, 0, 0, 4, 4,
         0, 0,
     ];
-    for (index, bundle) in data.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+    for (index, bundle) in data.chunks_exact_mut(16).enumerate() {
         let slots = BRANCH[usize::from(bundle[0] & 0x1F)];
         for slot in 0..3usize {
             if (slots >> slot) & 1 == 0 {
@@ -202,7 +202,7 @@ fn ia64(data: &mut [u8], start: u32) {
 }
 
 fn arm64(data: &mut [u8], start: u32) {
-    for (index, word) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+    for (index, word) in data.chunks_exact_mut(4).enumerate() {
         let pc = at(start, index * 4);
         let mut instruction = le32(word);
         if instruction >> 26 == 0x25 {
