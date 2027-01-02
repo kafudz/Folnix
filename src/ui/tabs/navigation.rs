@@ -469,6 +469,7 @@ impl MainWindow {
     /// ratio, or the middle on first use).
     pub(crate) fn show_second_pane(&self) {
         self.dual.set(true);
+        self.sync_pane_button();
         self.panes[1].notebook.set_visible(true);
         self.apply_split_position();
         // Re-apply after layout allocates the now-visible second pane
@@ -478,6 +479,11 @@ impl MainWindow {
         if !self.panes[1].is_empty() {
             self.on_page_switch_pane(true);
         }
+    }
+
+    /// Keep the toolbar's New Pane toggle in step with the panes.
+    fn sync_pane_button(&self) {
+        self.new_pane_button.set_active(self.dual.get());
     }
 
     /// Set the divider from the remembered ratio, clamped so neither pane
@@ -496,6 +502,7 @@ impl MainWindow {
     /// Collapse the second pane without discarding its tabs.
     pub(crate) fn hide_second_pane(&self) {
         self.dual.set(false);
+        self.sync_pane_button();
         self.panes[1].notebook.set_visible(false);
         self.active_second.set(false);
         self.on_page_switch_pane(false);
@@ -671,6 +678,7 @@ impl MainWindow {
             PaneCollapse::CloseWindow => self.window.close(),
             PaneCollapse::HideSecond => {
                 self.dual.set(false);
+                self.sync_pane_button();
                 self.active_second.set(false);
                 self.panes[1].notebook.set_visible(false);
                 self.on_page_switch_pane(false);
@@ -709,6 +717,7 @@ impl MainWindow {
         target.sync_tabs_visibility(self.state.config.borrow().show_tabs);
         source.sync_tabs_visibility(self.state.config.borrow().show_tabs);
         self.dual.set(false);
+        self.sync_pane_button();
         self.active_second.set(false);
         source.notebook.set_visible(false);
         if current < target.len() {

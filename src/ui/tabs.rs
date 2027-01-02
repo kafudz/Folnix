@@ -758,6 +758,15 @@ impl BrowserPage {
                     &self.state.config.borrow().terminal_command.clone(),
                 ));
             }
+            if !entry.is_directory && !in_trash && is_picture(&entry.path) {
+                let wallpaper = menu_item("Set as Wallpaper", "");
+                let this = self.clone();
+                let picture = entry.path.clone();
+                wallpaper.connect_activate(move |_| {
+                    set_wallpaper(&this.state, &this.window, &picture);
+                });
+                menu.append(&wallpaper);
+            }
         }
         menu.append(&gtk::SeparatorMenuItem::new());
 
@@ -1086,4 +1095,10 @@ impl BrowserPage {
             self.icon_view.select_all();
         }
     }
+}
+
+/// Judged by name, as the icons are.
+fn is_picture(path: &Path) -> bool {
+    let (kind, _) = gio::content_type_guess(Some(path), &[]);
+    gio::content_type_get_mime_type(&kind).is_some_and(|mime| mime.starts_with("image/"))
 }

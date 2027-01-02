@@ -5,7 +5,7 @@
 # Changes that are only in your checkout are NOT included; push them
 # first, or use ../local.
 pkgname=folnix-git
-pkgver=0.3.22
+pkgver=0.3.11
 pkgrel=1
 pkgdesc='Fast, memory-safe file manager written in Rust (git version)'
 arch=('x86_64' 'aarch64')
@@ -15,6 +15,7 @@ depends=('glibc' 'gtk3')
 makedepends=('git' 'rust' 'cargo' 'pkgconf')
 checkdepends=('xorg-server-xvfb')
 optdepends=(
+  'feh: "Set as Wallpaper" without the Folnix desktop'
   'libheif: HEIF/AVIF thumbnails (heif-convert)'
   'imagemagick: image thumbnails and format fallback (magick/convert)'
   'ffmpeg: video thumbnails'
@@ -67,6 +68,12 @@ package() {
   cd "$srcdir/folnix"
   install -Dm755 target/release/folnix "$pkgdir/usr/bin/folnix"
   install -Dm644 data/folnix.desktop "$pkgdir/usr/share/applications/folnix.desktop"
+  local size
+  for size in 16 24 32 48 64 128 256 512; do
+    [[ -f data/icons/hicolor/${size}x$size/apps/folnix.png ]] || continue
+    install -Dm644 "data/icons/hicolor/${size}x$size/apps/folnix.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x$size/apps/folnix.png"
+  done
   if [[ -f data/org.folnix.FileManager1.service ]]; then
     install -Dm644 data/org.folnix.FileManager1.service \
       "$pkgdir/usr/share/dbus-1/services/org.folnix.FileManager1.service"

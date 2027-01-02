@@ -135,7 +135,10 @@ pub fn run(options: CliOptions) -> Result<(), String> {
         .application_id("org.github.kafudz.Folnix")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_startup(|_| install_css());
+    app.connect_startup(|_| {
+        install_css();
+        install_window_icon();
+    });
 
     let initialized = Rc::new(Cell::new(false));
     let state_holder: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
@@ -167,6 +170,17 @@ pub fn run(options: CliOptions) -> Result<(), String> {
     let program = env::args().next().unwrap_or_else(|| "folnix".into());
     let _ = app.run_with_args(&[program.as_str()]);
     Ok(())
+}
+
+/// Built in, so the icon shows even when Folnix is run uninstalled.
+fn install_window_icon() {
+    let bytes = include_bytes!("../../data/icons/hicolor/128x128/apps/folnix.png");
+    let loader = gdk_pixbuf::PixbufLoader::new();
+    if loader.write(bytes).is_ok() && loader.close().is_ok() {
+        if let Some(icon) = loader.pixbuf() {
+            gtk::Window::set_default_icon(&icon);
+        }
+    }
 }
 
 fn install_css() {

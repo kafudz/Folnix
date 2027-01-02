@@ -40,6 +40,7 @@ pub struct MainWindow {
     pub(super) new_tab_button: Button,
     pub(super) new_window_button: Button,
     pub(super) side_pane_button: gtk::ToggleButton,
+    pub(super) new_pane_button: gtk::ToggleButton,
     pub(super) sidebar_store: ListStore,
     pub(super) tree_view: TreeView,
     pub(super) tree_store: gtk::TreeStore,
@@ -281,6 +282,11 @@ impl MainWindow {
     #[allow(dead_code)]
     pub fn test_restore_session(&self, session: &Session) -> bool {
         self.restore_session(session)
+    }
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn test_new_pane_button(&self) -> gtk::ToggleButton {
+        self.new_pane_button.clone()
     }
     #[doc(hidden)]
     #[allow(dead_code)]

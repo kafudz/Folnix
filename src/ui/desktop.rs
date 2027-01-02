@@ -2,6 +2,7 @@
 //! and its right-click menu (terminal, reload, wallpaper, preferences).
 
 use super::*;
+use crate::config::WallpaperMode;
 
 /// (Re)populate the desktop icon store from ~/Desktop, sorted by name.
 fn populate_desktop_icons(state: &AppState, store: &ListStore) {
@@ -33,6 +34,75 @@ fn populate_desktop_icons(state: &AppState, store: &ListStore) {
         };
         let uri = bookmarks::path_to_uri(&path);
         store.insert_with_values(None, &[(0, &icon), (1, &name), (2, &uri)]);
+    }
+}
+
+/// "Set as Wallpaper" on a picture. The choice is saved, then shown by
+/// Folnix's own desktop if it is running, otherwise by `feh`, which
+/// plain window managers use (it writes ~/.fehbg for the next login).
+pub(super) fn set_wallpaper(state: &AppState, parent: &ApplicationWindow, image: &Path) {
+    if let Err(error) = gdk_pixbuf::Pixbuf::from_file(image) {
+        crate::dialogs::show_error(
+            Some(parent),
+            &format!("Cannot use {} as wallpaper: {error}", image.display()),
+        );
+        return;
+    }
+    state.config.borrow_mut().wallpaper = Some(image.to_path_buf());
+    state.save_config();
+    if state.desktop_window.borrow().is_some() {
+        state.close_desktop();
+        state.show_desktop();
+        return;
+    }
+    let option = match state.config.borrow().wallpaper_mode {
+        WallpaperMode::Fit => "--bg-max",
+        WallpaperMode::Stretch | WallpaperMode::Screen => "--bg-scale",
+        WallpaperMode::Center => "--bg-center",
+        WallpaperMode::Tile => "--bg-tile",
+        WallpaperMode::Fill | WallpaperMode::Crop | WallpaperMode::Color => "--bg-fill",
+    };
+    let applied = std::process::Command::new("feh")
+        .arg(option)
+        .arg(image)
+        .status();
+    if !applied.is_ok_and(|status| status.success()) {
+        crate::dialogs::show_error(
+            Some(parent),
+            "The wallpaper was saved but could not be applied. Install feh, \
+             or start the Folnix desktop with: folnix --desktop",
+        );
+    }
+}
+
+/// The picture sized for a `width` x `height` screen.
+fn scaled_wallpaper(
+    picture: &gdk_pixbuf::Pixbuf,
+    mode: WallpaperMode,
+    width: i32,
+    height: i32,
+) -> Option<gdk_pixbuf::Pixbuf> {
+    let (w, h) = (f64::from(picture.width()), f64::from(picture.height()));
+    let (across, down) = (f64::from(width) / w, f64::from(height) / h);
+    let scale = |factor: f64| {
+        picture.scale_simple(
+            ((w * factor).round() as i32).max(1),
+            ((h * factor).round() as i32).max(1),
+            gdk_pixbuf::InterpType::Bilinear,
+        )
+    };
+    match mode {
+        WallpaperMode::Stretch | WallpaperMode::Screen => {
+            picture.scale_simple(width, height, gdk_pixbuf::InterpType::Bilinear)
+        }
+        WallpaperMode::Fit => scale(across.min(down)),
+        WallpaperMode::Center | WallpaperMode::Tile => Some(picture.clone()),
+        // Cover the screen and cut off what sticks out.
+        WallpaperMode::Fill | WallpaperMode::Crop | WallpaperMode::Color => {
+            let cover = scale(across.max(down))?;
+            let (cw, ch) = (cover.width().min(width), cover.height().min(height));
+            Some(cover.new_subpixbuf((cover.width() - cw) / 2, (cover.height() - ch) / 2, cw, ch))
+        }
     }
 }
 
@@ -179,9 +249,22 @@ pub(super) fn create_desktop_window(state: AppState) -> ApplicationWindow {
     let config = state.config.borrow();
     if let Some(wallpaper) = &config.wallpaper {
         if let Ok(pixbuf) = gdk_pixbuf::Pixbuf::from_file(wallpaper) {
+            // Size the picture to the screen: unscaled, a large photo
+            // would force the desktop window to its own size.
+            let screen = gdk::Display::default()
+                .and_then(|display| display.primary_monitor().or_else(|| display.monitor(0)))
+                .map(|monitor| monitor.geometry());
+            let pixbuf = screen
+                .and_then(|area| {
+                    scaled_wallpaper(&pixbuf, config.wallpaper_mode, area.width(), area.height())
+                })
+                .unwrap_or(pixbuf);
             let image = gtk::Image::from_pixbuf(Some(&pixbuf));
             image.set_halign(Align::Fill);
             image.set_valign(Align::Fill);
+            // The icon layer paints a solid background by default,
+            // which would cover the picture.
+            window.style_context().add_class("folnix-wallpaper");
             let overlay = gtk::Overlay::new();
             overlay.add(&image);
             overlay.add_overlay(&background);

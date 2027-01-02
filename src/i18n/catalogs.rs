@@ -120,6 +120,7 @@ pub(super) const TABLE: &[(&str, [&str; 6])] = &[
     ("Safely Remove", ["Lepaskan dengan Aman", "Sicher entfernen", "Extraer con seguridad", "Retirer en toute sécurité", "Remover com segurança", "安全に取り外す"]),
     ("Search", ["Cari", "Suchen", "Buscar", "Rechercher", "Pesquisar", "検索"]),
     ("Select All", ["Pilih Semua", "Alles auswählen", "Seleccionar todo", "Tout sélectionner", "Selecionar tudo", "すべて選択"]),
+    ("Set as Wallpaper", ["Jadikan Wallpaper", "Als Hintergrundbild festlegen", "Establecer como fondo", "Définir comme fond d’écran", "Definir como papel de parede", "壁紙に設定"]),
     ("Show Hidden Files", ["Tampilkan Berkas Tersembunyi", "Verborgene Dateien anzeigen", "Mostrar archivos ocultos", "Afficher les fichiers cachés", "Mostrar arquivos ocultos", "隠しファイルを表示"]),
     ("Show Side Pane", ["Tampilkan Panel Samping", "Seitenbereich anzeigen", "Mostrar panel lateral", "Afficher le panneau latéral", "Mostrar painel lateral", "サイドペインを表示"]),
     ("Show hidden files", ["Tampilkan berkas tersembunyi", "Versteckte Dateien anzeigen", "Mostrar archivos ocultos", "Afficher les fichiers cachés", "Mostrar arquivos ocultos", "隠しファイルを表示"]),

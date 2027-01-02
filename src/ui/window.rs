@@ -60,6 +60,16 @@ impl MainWindow {
         let paste_button = toolbar_button("edit-paste-symbolic", "Paste");
         let new_tab_button = toolbar_button("tab-new-symbolic", "New Tab (Ctrl+T)");
         let new_window_button = toolbar_button("window-new-symbolic", "New Window (Ctrl+N)");
+        // A toggle, so the button shows whether the second pane is open.
+        let new_pane_button = gtk::ToggleButton::new();
+        new_pane_button.set_image(Some(&gtk::Image::from_icon_name(
+            Some("view-dual-symbolic"),
+            IconSize::Menu,
+        )));
+        new_pane_button.set_relief(ReliefStyle::None);
+        new_pane_button.set_focus_on_click(false);
+        new_pane_button.set_tooltip_text(Some("New Pane (F3)"));
+        new_pane_button.set_valign(Align::Center);
         // A toggle, so the button shows whether the side pane is open.
         let side_pane_button = gtk::ToggleButton::new();
         side_pane_button.set_image(Some(&gtk::Image::from_icon_name(
@@ -100,6 +110,7 @@ impl MainWindow {
         toolbar.pack_start(&gtk::Separator::new(Orientation::Vertical), false, false, 4);
         toolbar.pack_start(&new_tab_button, false, false, 0);
         toolbar.pack_start(&new_window_button, false, false, 0);
+        toolbar.pack_start(&new_pane_button, false, false, 0);
         toolbar.pack_start(&gtk::Separator::new(Orientation::Vertical), false, false, 4);
         toolbar.pack_start(&cut_button, false, false, 0);
         toolbar.pack_start(&copy_button, false, false, 0);
@@ -375,6 +386,7 @@ impl MainWindow {
             paste_button,
             new_tab_button,
             new_window_button,
+            new_pane_button,
             side_pane_button,
             search_entry,
             disk_status,
@@ -450,6 +462,14 @@ impl MainWindow {
         let this = self.clone();
         self.new_window_button
             .connect_clicked(move |_| this.state.open_paths(vec![home_dir()], true));
+
+        let this = self.clone();
+        self.new_pane_button.connect_toggled(move |button| {
+            // Also fires when sync_pane_button updates it.
+            if button.is_active() != this.dual.get() {
+                this.toggle_second_pane();
+            }
+        });
 
         let this = self.clone();
         self.side_pane_button.connect_toggled(move |button| {
@@ -1072,6 +1092,10 @@ impl MainWindow {
         // Toggle the side pane (and with it the toolbar, which
         // lives there now). Before the entry-focus guard so it
         // works from the search/location entries too.
+        if key == keyname::F3 {
+            self.toggle_second_pane();
+            return glib::Propagation::Stop;
+        }
         if key == keyname::F9 {
             self.toggle_side_pane();
             return glib::Propagation::Stop;

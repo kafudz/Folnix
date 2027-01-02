@@ -402,6 +402,16 @@ fn list_reload_test() {
     assert_eq!(page.test_path(), home);
     window.open_path(&work, false);
 
+    // Toolbar: New Pane opens and hides the second pane.
+    let panes = window.test_new_pane_button();
+    assert!(!panes.is_active() && !window.test_dual());
+    panes.clicked();
+    assert!(panes.is_active() && window.test_dual());
+    panes.clicked();
+    assert!(!panes.is_active() && !window.test_dual());
+    // Hiding keeps its tabs; drop them before the session checks.
+    window.close_second_pane();
+
     // Tabs and the second pane round-trip through a session.
     let other = root.join("other");
     std::fs::create_dir_all(&other).unwrap();
