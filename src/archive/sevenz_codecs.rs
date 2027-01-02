@@ -101,7 +101,7 @@ pub(super) fn decrypt(
     iv.get_mut(..iv_len)
         .ok_or_else(bad)?
         .copy_from_slice(stored_iv);
-    if data.len() % 16 != 0 || size > data.len() {
+    if !data.len().is_multiple_of(16) || size > data.len() {
         return Err(invalid("7z: bad encrypted stream length"));
     }
     let key = keys.key(power, salt)?;

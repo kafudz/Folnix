@@ -199,7 +199,16 @@ pub fn video_png(path: &Path, px: i32) -> Option<Vec<u8>> {
         let mut ffmpeg = Command::new("ffmpeg");
         ffmpeg
             // A "video" that is really a playlist must not reach the network.
-            .args(["-v", "error", "-y", "-protocol_whitelist", "file", "-ss", seek, "-i"])
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-protocol_whitelist",
+                "file",
+                "-ss",
+                seek,
+                "-i",
+            ])
             .arg(path)
             .args([
                 "-frames:v",
